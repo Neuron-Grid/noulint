@@ -1,187 +1,186 @@
 import { noul } from "@typesafe-ai/sdk";
 
 const violation = (instructions: string) =>
-  noul(instructions, {
-    true: "The staged change introduces or materially worsens this specific violation, with concrete evidence in the supplied change or context.",
-    false:
-      "The staged change does not introduce or materially worsen this specific violation, or the rule is not applicable to the change.",
-  });
+    noul(instructions, {
+        true: "The staged change introduces or materially worsens this specific violation, with concrete evidence in the supplied change or context.",
+        false: "The staged change does not introduce or materially worsen this specific violation, or the rule is not applicable to the change.",
+    });
 
 export const QUESTIONS = {
-  // Functional programming principles
+    // Functional programming principles
 
-  F01_SHARED_MUTABLE_STATE: violation(
-    [
-      "Does the staged change introduce mutable state that is shared",
-      "across multiple functions, objects, components, threads, tasks,",
-      "or execution contexts when that sharing is not reasonably necessary?",
-    ].join(" "),
-  ),
+    F01_SHARED_MUTABLE_STATE: violation(
+        [
+            "Does the staged change introduce mutable state that is shared",
+            "across multiple functions, objects, components, threads, tasks,",
+            "or execution contexts when that sharing is not reasonably necessary?",
+        ].join(" "),
+    ),
 
-  F02_MUTATION_SCOPE: violation(
-    [
-      "Does the staged change allow mutable state to live, escape, or",
-      "propagate beyond the narrowest scope reasonably required for",
-      "the operation?",
-    ].join(" "),
-  ),
+    F02_MUTATION_SCOPE: violation(
+        [
+            "Does the staged change allow mutable state to live, escape, or",
+            "propagate beyond the narrowest scope reasonably required for",
+            "the operation?",
+        ].join(" "),
+    ),
 
-  F03_EFFECT_SEPARATION: violation(
-    [
-      "Does the staged change unnecessarily mix external side effects",
-      "such as I/O, network access, persistence, filesystem operations,",
-      "logging, process interaction, or external mutation with computation",
-      "that could reasonably remain independent of those effects?",
-    ].join(" "),
-  ),
+    F03_EFFECT_SEPARATION: violation(
+        [
+            "Does the staged change unnecessarily mix external side effects",
+            "such as I/O, network access, persistence, filesystem operations,",
+            "logging, process interaction, or external mutation with computation",
+            "that could reasonably remain independent of those effects?",
+        ].join(" "),
+    ),
 
-  F04_EFFECT_LOCALITY: violation(
-    [
-      "Does the staged change perform observable side effects in locations",
-      "where those effects are hidden, surprising, difficult to identify,",
-      "or difficult to control from the calling code?",
-    ].join(" "),
-  ),
+    F04_EFFECT_LOCALITY: violation(
+        [
+            "Does the staged change perform observable side effects in locations",
+            "where those effects are hidden, surprising, difficult to identify,",
+            "or difficult to control from the calling code?",
+        ].join(" "),
+    ),
 
-  F05_HIDDEN_STATE_DEPENDENCY: violation(
-    [
-      "Does the staged change make logic depend on global state, singleton",
-      "state, ambient context, implicit mutable state, or another hidden",
-      "runtime dependency instead of making that dependency explicit?",
-    ].join(" "),
-  ),
+    F05_HIDDEN_STATE_DEPENDENCY: violation(
+        [
+            "Does the staged change make logic depend on global state, singleton",
+            "state, ambient context, implicit mutable state, or another hidden",
+            "runtime dependency instead of making that dependency explicit?",
+        ].join(" "),
+    ),
 
-  F06_NONDETERMINISTIC_INPUT: violation(
-    [
-      "Does the staged change make otherwise deterministic business or",
-      "computational logic directly depend on time, randomness, environment",
-      "state, process state, or another non-deterministic input that could",
-      "reasonably be supplied explicitly?",
-    ].join(" "),
-  ),
+    F06_NONDETERMINISTIC_INPUT: violation(
+        [
+            "Does the staged change make otherwise deterministic business or",
+            "computational logic directly depend on time, randomness, environment",
+            "state, process state, or another non-deterministic input that could",
+            "reasonably be supplied explicitly?",
+        ].join(" "),
+    ),
 
-  F07_EXPLICIT_DATA_FLOW: violation(
-    [
-      "Does the staged change make the flow of data between inputs,",
-      "transformations, and outputs unnecessarily implicit, indirect,",
-      "or difficult to trace?",
-    ].join(" "),
-  ),
+    F07_EXPLICIT_DATA_FLOW: violation(
+        [
+            "Does the staged change make the flow of data between inputs,",
+            "transformations, and outputs unnecessarily implicit, indirect,",
+            "or difficult to trace?",
+        ].join(" "),
+    ),
 
-  F08_VALUE_TRANSFORMATION: violation(
-    [
-      "Does the staged change coordinate computation through mutable",
-      "intermediate state where direct transformations from input values",
-      "to output values would reasonably provide clearer and simpler",
-      "data flow?",
-    ].join(" "),
-  ),
+    F08_VALUE_TRANSFORMATION: violation(
+        [
+            "Does the staged change coordinate computation through mutable",
+            "intermediate state where direct transformations from input values",
+            "to output values would reasonably provide clearer and simpler",
+            "data flow?",
+        ].join(" "),
+    ),
 
-  F09_FUNCTION_COMPOSITION: violation(
-    [
-      "Within a single coherent responsibility, does the staged change",
-      "couple multiple meaningful data transformations into a monolithic",
-      "procedure where composition of smaller operations would reasonably",
-      "improve clarity, testability, or reuse without merely splitting code",
-      "for stylistic reasons?",
-    ].join(" "),
-  ),
+    F09_FUNCTION_COMPOSITION: violation(
+        [
+            "Within a single coherent responsibility, does the staged change",
+            "couple multiple meaningful data transformations into a monolithic",
+            "procedure where composition of smaller operations would reasonably",
+            "improve clarity, testability, or reuse without merely splitting code",
+            "for stylistic reasons?",
+        ].join(" "),
+    ),
 
-  F10_FAILURE_AS_DATA: violation(
-    [
-      "Does the staged change hide an expected and recoverable failure",
-      "behind exceptions, sentinel values, null-like values, implicit state,",
-      "or another indirect mechanism where the failure could reasonably",
-      "be represented explicitly in the return value or type system?",
-    ].join(" "),
-  ),
+    F10_FAILURE_AS_DATA: violation(
+        [
+            "Does the staged change hide an expected and recoverable failure",
+            "behind exceptions, sentinel values, null-like values, implicit state,",
+            "or another indirect mechanism where the failure could reasonably",
+            "be represented explicitly in the return value or type system?",
+        ].join(" "),
+    ),
 
-  // SOLID principles
+    // SOLID principles
 
-  // Single Responsibility Principle
-  S01_TYPE_MODULE_RESPONSIBILITY: violation(
-    [
-      "Does the staged change cause a type, class, struct, object, or module",
-      "to contain multiple distinct responsibilities that have different",
-      "reasons to change independently of one another?",
-    ].join(" "),
-  ),
+    // Single Responsibility Principle
+    S01_TYPE_MODULE_RESPONSIBILITY: violation(
+        [
+            "Does the staged change cause a type, class, struct, object, or module",
+            "to contain multiple distinct responsibilities that have different",
+            "reasons to change independently of one another?",
+        ].join(" "),
+    ),
 
-  S02_FUNCTION_RESPONSIBILITY: violation(
-    [
-      "Irrespective of function size or coding style, does the staged change",
-      "cause a function or method to own or coordinate multiple distinct",
-      "responsibilities that have different reasons to change?",
-    ].join(" "),
-  ),
+    S02_FUNCTION_RESPONSIBILITY: violation(
+        [
+            "Irrespective of function size or coding style, does the staged change",
+            "cause a function or method to own or coordinate multiple distinct",
+            "responsibilities that have different reasons to change?",
+        ].join(" "),
+    ),
 
-  // Open/Closed Principle
-  S03_VARIANT_EXTENSION: violation(
-    [
-      "Does the staged change create or expand conditional branches,",
-      "type checks, switch statements, or equivalent dispatch logic that",
-      "must repeatedly be modified whenever another variant of the same",
-      "concept is introduced?",
-    ].join(" "),
-  ),
+    // Open/Closed Principle
+    S03_VARIANT_EXTENSION: violation(
+        [
+            "Does the staged change create or expand conditional branches,",
+            "type checks, switch statements, or equivalent dispatch logic that",
+            "must repeatedly be modified whenever another variant of the same",
+            "concept is introduced?",
+        ].join(" "),
+    ),
 
-  S04_BEHAVIOR_EXTENSION: violation(
-    [
-      "Does the staged change make adding another implementation of an",
-      "established behavior require modification of stable consumers or",
-      "core logic where an appropriate extension boundary could reasonably",
-      "allow the new behavior to be added without those modifications?",
-    ].join(" "),
-  ),
+    S04_BEHAVIOR_EXTENSION: violation(
+        [
+            "Does the staged change make adding another implementation of an",
+            "established behavior require modification of stable consumers or",
+            "core logic where an appropriate extension boundary could reasonably",
+            "allow the new behavior to be added without those modifications?",
+        ].join(" "),
+    ),
 
-  // Liskov Substitution Principle
-  S05_LSP_PRECONDITIONS: violation(
-    [
-      "Does the staged change introduce an implementation or subtype that",
-      "requires stronger preconditions than the abstraction or contract",
-      "that it is expected to satisfy?",
-    ].join(" "),
-  ),
+    // Liskov Substitution Principle
+    S05_LSP_PRECONDITIONS: violation(
+        [
+            "Does the staged change introduce an implementation or subtype that",
+            "requires stronger preconditions than the abstraction or contract",
+            "that it is expected to satisfy?",
+        ].join(" "),
+    ),
 
-  S06_LSP_POSTCONDITIONS: violation(
-    [
-      "Does the staged change introduce an implementation or subtype that",
-      "provides weaker postconditions, guarantees, or results than the",
-      "abstraction or contract that it is expected to satisfy?",
-    ].join(" "),
-  ),
+    S06_LSP_POSTCONDITIONS: violation(
+        [
+            "Does the staged change introduce an implementation or subtype that",
+            "provides weaker postconditions, guarantees, or results than the",
+            "abstraction or contract that it is expected to satisfy?",
+        ].join(" "),
+    ),
 
-  S07_LSP_BEHAVIORAL_COMPATIBILITY: violation(
-    [
-      "Does the staged change introduce an implementation or subtype whose",
-      "observable behavior violates invariants or reasonable behavioral",
-      "expectations established by the abstraction it implements?",
-    ].join(" "),
-  ),
+    S07_LSP_BEHAVIORAL_COMPATIBILITY: violation(
+        [
+            "Does the staged change introduce an implementation or subtype whose",
+            "observable behavior violates invariants or reasonable behavioral",
+            "expectations established by the abstraction it implements?",
+        ].join(" "),
+    ),
 
-  // Interface Segregation Principle
-  S08_CONSUMER_INTERFACE: violation(
-    [
-      "Does the staged change make a consumer depend on interface methods,",
-      "operations, data, or capabilities that the consumer does not need?",
-    ].join(" "),
-  ),
+    // Interface Segregation Principle
+    S08_CONSUMER_INTERFACE: violation(
+        [
+            "Does the staged change make a consumer depend on interface methods,",
+            "operations, data, or capabilities that the consumer does not need?",
+        ].join(" "),
+    ),
 
-  S09_IMPLEMENTATION_INTERFACE: violation(
-    [
-      "Does the staged change make an implementation provide interface",
-      "methods or capabilities that are irrelevant, unsupported,",
-      "meaningless, or inappropriate for that implementation?",
-    ].join(" "),
-  ),
+    S09_IMPLEMENTATION_INTERFACE: violation(
+        [
+            "Does the staged change make an implementation provide interface",
+            "methods or capabilities that are irrelevant, unsupported,",
+            "meaningless, or inappropriate for that implementation?",
+        ].join(" "),
+    ),
 
-  // Dependency Inversion Principle
-  S10_DEPENDENCY_INVERSION: violation(
-    [
-      "Does the staged change make high-level policy depend directly on a",
-      "concrete low-level implementation that can vary independently of",
-      "that policy, where introducing or using an appropriate abstraction",
-      "would reasonably reduce meaningful structural coupling?",
-    ].join(" "),
-  ),
+    // Dependency Inversion Principle
+    S10_DEPENDENCY_INVERSION: violation(
+        [
+            "Does the staged change make high-level policy depend directly on a",
+            "concrete low-level implementation that can vary independently of",
+            "that policy, where introducing or using an appropriate abstraction",
+            "would reasonably reduce meaningful structural coupling?",
+        ].join(" "),
+    ),
 } as const;
