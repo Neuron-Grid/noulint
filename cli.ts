@@ -39,6 +39,11 @@ type CliOptions = {
     source: ReviewSourceName;
 };
 
+type ParsedCwdOption = {
+    cwd: string;
+    nextIndex: number;
+};
+
 const optionValue = (
     argument: string,
     option: string,
@@ -49,12 +54,39 @@ const optionValue = (
         : undefined;
 };
 
+const parseCwdOption = (
+    argument: string,
+    args: readonly string[],
+    index: number,
+): ParsedCwdOption | undefined => {
+    if (argument === "-C" || argument === "--cwd") {
+        const cwd = args[index + 1];
+
+        if (!cwd || cwd.startsWith("-")) {
+            throw new Error(`${argument} requires a path.`);
+        }
+
+        return { cwd, nextIndex: index + 1 };
+    }
+
+    const cwd = optionValue(argument, "--cwd") ?? optionValue(argument, "-C");
+
+    if (cwd === undefined) {
+        return undefined;
+    }
+
+    if (cwd.length === 0) {
+        throw new Error("--cwd requires a path.");
+    }
+
+    return { cwd, nextIndex: index };
+};
+
 const parseArgs = (
     args: readonly string[],
     defaultCwd: string,
 ): CliOptions => {
-    let cwd: string | undefined;
-    let positionalCwd: string | undefined;
+    let targetCwd: string | undefined;
     let source: ReviewSourceName = "staged";
 
     for (let index = 0; index < args.length; index += 1) {
@@ -73,35 +105,15 @@ const parseArgs = (
             continue;
         }
 
-        if (argument === "-C" || argument === "--cwd") {
-            const value = args[index + 1];
+        const cwdOption = parseCwdOption(argument, args, index);
 
-            if (!value || value.startsWith("-")) {
-                throw new Error(`${argument} requires a path.`);
-            }
-
-            if (cwd !== undefined || positionalCwd !== undefined) {
+        if (cwdOption !== undefined) {
+            if (targetCwd !== undefined) {
                 throw new Error("Specify the target repository only once.");
             }
 
-            cwd = value;
-            index += 1;
-            continue;
-        }
-
-        const inlineCwd =
-            optionValue(argument, "--cwd") ?? optionValue(argument, "-C");
-
-        if (inlineCwd !== undefined) {
-            if (inlineCwd.length === 0) {
-                throw new Error("--cwd requires a path.");
-            }
-
-            if (cwd !== undefined || positionalCwd !== undefined) {
-                throw new Error("Specify the target repository only once.");
-            }
-
-            cwd = inlineCwd;
+            targetCwd = cwdOption.cwd;
+            index = cwdOption.nextIndex;
             continue;
         }
 
@@ -109,15 +121,15 @@ const parseArgs = (
             throw new Error(`Unknown option: ${argument}`);
         }
 
-        if (positionalCwd !== undefined || cwd !== undefined) {
+        if (targetCwd !== undefined) {
             throw new Error("Specify the target repository only once.");
         }
 
-        positionalCwd = argument;
+        targetCwd = argument;
     }
 
     return {
-        cwd: cwd ?? positionalCwd ?? defaultCwd,
+        cwd: targetCwd ?? defaultCwd,
         help: false,
         source,
     };

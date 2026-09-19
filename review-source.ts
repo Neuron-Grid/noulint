@@ -211,26 +211,7 @@ const stagedDiffForPath = (path: string, cwd: string): string =>
         cwd,
     ).toString("utf8");
 
-const workingTreeDiffForPath = (
-    path: string,
-    cwd: string,
-    untracked: ReadonlySet<string>,
-): string => {
-    if (!untracked.has(path)) {
-        return runGit(
-            [
-                "diff",
-                "HEAD",
-                "--no-ext-diff",
-                `--unified=${DIFF_CONTEXT_LINES}`,
-                "--diff-filter=ACMR",
-                "--",
-                path,
-            ],
-            cwd,
-        ).toString("utf8");
-    }
-
+const untrackedDiffForPath = (path: string, cwd: string): string => {
     try {
         return runGit(
             [
@@ -254,6 +235,26 @@ const workingTreeDiffForPath = (
         throw error;
     }
 };
+
+const workingTreeDiffForPath = (
+    path: string,
+    cwd: string,
+    untracked: ReadonlySet<string>,
+): string =>
+    untracked.has(path)
+        ? untrackedDiffForPath(path, cwd)
+        : runGit(
+              [
+                  "diff",
+                  "HEAD",
+                  "--no-ext-diff",
+                  `--unified=${DIFF_CONTEXT_LINES}`,
+                  "--diff-filter=ACMR",
+                  "--",
+                  path,
+              ],
+              cwd,
+          ).toString("utf8");
 
 const sourceStrategies: Record<ReviewSourceName, ReviewSourceStrategy> = {
     staged: {

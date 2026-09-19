@@ -18,6 +18,12 @@ export type ReviewResult = {
     };
 };
 
+type ReviewRow = {
+    rule: string;
+    probability: number;
+    status: ReviewStatus;
+};
+
 const PASS_MAX = 0.30;
 const WARN_THRESHOLD = 0.70;
 const BLOCK_THRESHOLD = 0.90;
@@ -38,8 +44,8 @@ export const classify = (probability: number): ReviewStatus => {
     return "UNCERTAIN";
 };
 
-export const printReviewResult = (result: ReviewResult): ReviewOutcome => {
-    const rows = Object.entries(result.answers)
+const buildReviewRows = (result: ReviewResult): ReviewRow[] =>
+    Object.entries(result.answers)
         .map(([rule, answer]) => ({
             rule,
             probability: answer.noul,
@@ -47,26 +53,30 @@ export const printReviewResult = (result: ReviewResult): ReviewOutcome => {
         }))
         .sort((left, right) => right.probability - left.probability);
 
-    let blocked = false;
+const printReviewRow = (row: ReviewRow): void => {
+    const probability = row.probability.toFixed(3);
+
+    switch (row.status) {
+        case "BLOCK":
+            console.error(`BLOCK     ${row.rule}: ${probability}`);
+            break;
+        case "WARN":
+            console.warn(`WARN      ${row.rule}: ${probability}`);
+            break;
+        case "UNCERTAIN":
+            console.warn(`UNCERTAIN ${row.rule}: ${probability}`);
+            break;
+        case "PASS":
+            console.log(`PASS      ${row.rule}: ${probability}`);
+            break;
+    }
+};
+
+export const printReviewResult = (result: ReviewResult): ReviewOutcome => {
+    const rows = buildReviewRows(result);
 
     for (const row of rows) {
-        const probability = row.probability.toFixed(3);
-
-        switch (row.status) {
-            case "BLOCK":
-                blocked = true;
-                console.error(`BLOCK     ${row.rule}: ${probability}`);
-                break;
-            case "WARN":
-                console.warn(`WARN      ${row.rule}: ${probability}`);
-                break;
-            case "UNCERTAIN":
-                console.warn(`UNCERTAIN ${row.rule}: ${probability}`);
-                break;
-            case "PASS":
-                console.log(`PASS      ${row.rule}: ${probability}`);
-                break;
-        }
+        printReviewRow(row);
     }
 
     console.log(`Model: ${result.model}`);
@@ -74,7 +84,7 @@ export const printReviewResult = (result: ReviewResult): ReviewOutcome => {
         `Tokens: input=${result.usage.input_tokens}, output=${result.usage.output_tokens}`,
     );
 
-    return blocked
+    return rows.some((row) => row.status === "BLOCK")
         ? { status: "BLOCK", exitCode: 1 }
         : { status: "PASS", exitCode: 0 };
 };
