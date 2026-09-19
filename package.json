@@ -1,18 +1,33 @@
 {
-    "name": "plumbline",
-    "module": "index.ts",
-    "type": "module",
-    "private": true,
-    "devDependencies": {
-        "@types/bun": "latest",
-        "typescript": "^7.0.2"
-    },
-    "dependencies": {
-        "@typesafe-ai/sdk": "^0.6.0",
-        "tsx": "^4.23.13"
-    },
-    "scripts": {
-        "review": "bun review.ts",
-        "typecheck": "bunx tsc --noEmit"
-    }
+  "name": "plumbline",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "plumbline": "./cli.ts"
+  },
+  "files": [
+    "cli.ts",
+    "index.ts",
+    "review.ts",
+    "review-request.ts",
+    "review-result.ts",
+    "review-source.ts",
+    "rules.ts",
+    "README.md",
+    ".env.example"
+  ],
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@typesafe-ai/sdk": "^0.6.0",
+    "tsx": "^4.23.13"
+  },
+  "scripts": {
+    "review": "bun cli.ts",
+    "audit": "bun cli.ts --working-tree",
+    "typecheck": "bunx tsc --noEmit"
+  }
 }
