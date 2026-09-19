@@ -276,6 +276,7 @@ const state: EntryType = {
 };
 
 const client = new TypeSafeClient({
+    apiKey: process.env.TYPESAFE_API_KEY,
     logLevel: "warn",
 });
 
