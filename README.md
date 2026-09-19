@@ -17,7 +17,7 @@ All questions use the same polarity: a Noul value near `1.0` means stronger evid
 
 The TypeSafe JavaScript SDK requires a server-side runtime. The CLI looks for the key in this order:
 
-1. `.env` next to this project's `cli.ts`;
+1. `.env` in this project's root directory;
 2. `TYPESAFE_API_KEY` already present in the environment.
 
 This makes the Plumbline project's `.env` the default even when the target repository has its own `.env`. Use an environment variable as a fallback when the tool `.env` is unavailable.
@@ -67,14 +67,14 @@ cd /path/to/another-project
 git add <files>
 
 bun --no-env-file \
-  /Users/neurongrid/Filen/Git/Individual_Projects/plumbline/cli.ts
+  /Users/neurongrid/Filen/Git/Individual_Projects/plumbline/src/cli.ts
 ```
 
 A repository can also be selected explicitly:
 
 ```bash
 bun --no-env-file \
-  /Users/neurongrid/Filen/Git/Individual_Projects/plumbline/cli.ts \
+  /Users/neurongrid/Filen/Git/Individual_Projects/plumbline/src/cli.ts \
   --cwd /path/to/another-project
 ```
 
@@ -82,7 +82,7 @@ The positional form is equivalent:
 
 ```bash
 bun --no-env-file \
-  /Users/neurongrid/Filen/Git/Individual_Projects/plumbline/cli.ts \
+  /Users/neurongrid/Filen/Git/Individual_Projects/plumbline/src/cli.ts \
   /path/to/another-project
 ```
 
@@ -90,12 +90,12 @@ To audit another repository without changing its Git state:
 
 ```bash
 bun --no-env-file \
-  /Users/neurongrid/Filen/Git/Individual_Projects/plumbline/cli.ts \
+  /Users/neurongrid/Filen/Git/Individual_Projects/plumbline/src/cli.ts \
   --working-tree \
   --cwd /path/to/another-project
 ```
 
-`--no-env-file` prevents Bun from automatically loading an unrelated `.env` from the target repository. Plumbline explicitly reads its own `.env` next to `cli.ts`, so the key source remains stable.
+`--no-env-file` prevents Bun from automatically loading an unrelated `.env` from the target repository. Plumbline explicitly reads `.env` from its own project root, so the key source remains stable.
 
 ## Install the `plumbline` command locally
 

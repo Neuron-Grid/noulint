@@ -1,19 +1,13 @@
 {
   "name": "plumbline",
-  "module": "index.ts",
+  "module": "src/index.ts",
   "type": "module",
   "private": true,
   "bin": {
-    "plumbline": "./cli.ts"
+    "plumbline": "./src/cli.ts"
   },
   "files": [
-    "cli.ts",
-    "index.ts",
-    "review.ts",
-    "review-request.ts",
-    "review-result.ts",
-    "review-source.ts",
-    "rules.ts",
+    "src",
     "README.md",
     ".env.example"
   ],
@@ -26,8 +20,8 @@
     "tsx": "^4.23.13"
   },
   "scripts": {
-    "review": "bun cli.ts",
-    "audit": "bun cli.ts --working-tree",
+    "review": "bun src/cli.ts",
+    "audit": "bun src/cli.ts --working-tree",
     "typecheck": "bunx tsc --noEmit"
   }
 }

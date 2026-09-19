@@ -5,10 +5,11 @@ import { join } from "node:path";
 
 import { expect, spyOn, test } from "bun:test";
 
-import { printReviewResult, type ReviewResult } from "./review-result.ts";
-import { collectReviewInput } from "./review-source.ts";
+import { printReviewResult, type ReviewResult } from "../src/review-result.ts";
+import { collectReviewInput } from "../src/review-source.ts";
 
-const CLI_PATH = join(import.meta.dir, "cli.ts");
+const PROJECT_ROOT = join(import.meta.dir, "..");
+const CLI_PATH = join(PROJECT_ROOT, "src", "cli.ts");
 
 const runGit = (cwd: string, args: readonly string[]): void => {
     execFileSync("git", [...args], { cwd, stdio: "pipe" });
@@ -40,7 +41,7 @@ const withTemporaryRepository = <T>(run: (cwd: string) => T): T => {
 
 const runCli = (args: readonly string[]) =>
     spawnSync(process.execPath, [CLI_PATH, ...args], {
-        cwd: import.meta.dir,
+        cwd: PROJECT_ROOT,
         encoding: "utf8",
     });
 
