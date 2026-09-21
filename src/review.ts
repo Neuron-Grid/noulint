@@ -59,7 +59,7 @@ export const runReview = async ({
 
     if (!resolvedApiKey) {
         return reviewError(
-            "Missing TYPESAFE_API_KEY. Put it in Plumbline's .env file or set it in the environment.",
+            'Missing TYPESAFE_API_KEY. Set it in the environment (for example, export TYPESAFE_API_KEY="...").',
         );
     }
 

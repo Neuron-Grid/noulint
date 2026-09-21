@@ -1,4 +1,4 @@
-import { type EntryType, TypeSafeClient } from "@typesafe-ai/sdk";
+import { type EntryType, type Fetch, TypeSafeClient } from "@typesafe-ai/sdk";
 import {
     printReviewResult,
     type ReviewOutcome,
@@ -10,10 +10,17 @@ import { QUESTIONS } from "./rules.ts";
 type ReviewRequestOptions = {
     input: ReviewInput;
     apiKey: string;
+    fetch?: Fetch;
 };
+
+const TYPESAFE_BASE_URL = "https://api.typesafe.ai";
+const TYPESAFE_MODEL = "jev-latest";
 
 const errorMessage = (error: unknown): string =>
     error instanceof Error ? error.message : String(error);
+
+const redactSecret = (message: string, secret: string): string =>
+    secret.length > 0 ? message.replaceAll(secret, "[REDACTED]") : message;
 
 const buildReviewState = (input: ReviewInput): EntryType => ({
     task: `Review only the supplied ${input.labels.change} code change against the supplied Functional and SOLID design questions.`,
@@ -51,15 +58,19 @@ const buildReviewState = (input: ReviewInput): EntryType => ({
 export const runReviewRequest = async ({
     input,
     apiKey,
+    fetch,
 }: ReviewRequestOptions): Promise<ReviewOutcome> => {
-    const client = new TypeSafeClient({
-        apiKey,
-        logLevel: "warn",
-    });
-
+    const resolvedApiKey = apiKey.trim();
     let result: ReviewResult;
 
     try {
+        const client = new TypeSafeClient({
+            apiKey: resolvedApiKey,
+            baseURL: TYPESAFE_BASE_URL,
+            defaultModel: TYPESAFE_MODEL,
+            fetch,
+            logLevel: "off",
+        });
         result = await client.systemOne({
             state: buildReviewState(input),
             questions: QUESTIONS,
@@ -68,7 +79,10 @@ export const runReviewRequest = async ({
         return {
             status: "ERROR",
             exitCode: 2,
-            message: `Review request failed: ${errorMessage(error)}`,
+            message: `Review request failed: ${redactSecret(
+                errorMessage(error),
+                resolvedApiKey,
+            )}`,
         };
     }
 

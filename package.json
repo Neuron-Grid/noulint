@@ -1,27 +1,36 @@
 {
-  "name": "plumbline",
-  "module": "src/index.ts",
-  "type": "module",
-  "private": true,
-  "bin": {
-    "plumbline": "./src/cli.ts"
-  },
-  "files": [
-    "src",
-    "README.md",
-    ".env.example"
-  ],
-  "devDependencies": {
-    "@types/bun": "latest",
-    "typescript": "^7.0.2"
-  },
-  "dependencies": {
-    "@typesafe-ai/sdk": "^0.6.0",
-    "tsx": "^4.23.13"
-  },
-  "scripts": {
-    "review": "bun src/cli.ts",
-    "audit": "bun src/cli.ts --working-tree",
-    "typecheck": "bunx tsc --noEmit"
-  }
+    "name": "plumbline",
+    "version": "0.1.0",
+    "description": "TypeSafe AI semantic design review CLI for Git changes",
+    "module": "src/index.ts",
+    "type": "module",
+    "private": true,
+    "license": "UNLICENSED",
+    "bin": {
+        "plumbline": "./src/cli.ts"
+    },
+    "files": [
+        "src",
+        "README.md"
+    ],
+    "engines": {
+        "bun": ">=1.4.0"
+    },
+    "devDependencies": {
+        "@types/bun": "latest",
+        "typescript": "^7.0.2"
+    },
+    "dependencies": {
+        "@typesafe-ai/sdk": "^0.6.0",
+        "tsx": "^4.23.15"
+    },
+    "scripts": {
+        "review": "bun --no-env-file src/cli.ts",
+        "audit": "bun --no-env-file src/cli.ts --working-tree",
+        "build": "bun --no-env-file scripts/build.ts",
+        "build:release": "bun --no-env-file scripts/build.ts --all",
+        "checksums": "bun --no-env-file scripts/checksums.ts",
+        "test": "bun --no-env-file test",
+        "typecheck": "tsc --noEmit"
+    }
 }

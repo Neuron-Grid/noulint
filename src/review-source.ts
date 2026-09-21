@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
+import { devNull } from "node:os";
 import { resolve } from "node:path";
 import type {
     ReviewFileContext,
@@ -25,6 +26,7 @@ type SourcePaths = {
 };
 
 type GitExecError = {
+    code?: string;
     status?: number;
     stdout?: unknown;
 };
@@ -40,16 +42,44 @@ type ReviewSourceStrategy = {
     ) => string;
 };
 
-const runGit = (args: readonly string[], cwd: string): Buffer =>
-    execFileSync("git", [...args], {
-        cwd,
-        encoding: "buffer",
-        maxBuffer: 32 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "pipe"],
-    });
+const runGit = (args: readonly string[], cwd: string): Buffer => {
+    try {
+        return execFileSync("git", [...args], {
+            cwd,
+            encoding: "buffer",
+            maxBuffer: 32 * 1024 * 1024,
+            stdio: ["ignore", "pipe", "pipe"],
+        });
+    } catch (error) {
+        if ((error as GitExecError).code === "ENOENT") {
+            throw new Error("Git is required but was not found in PATH.");
+        }
 
-export const resolveGitRoot = (cwd: string): string =>
-    runGit(["rev-parse", "--show-toplevel"], cwd).toString("utf8").trim();
+        throw error;
+    }
+};
+
+export const resolveGitRoot = (cwd: string): string => {
+    let stats: ReturnType<typeof statSync>;
+
+    try {
+        stats = statSync(cwd);
+    } catch (error) {
+        if ((error as GitExecError).code === "ENOENT") {
+            throw new Error(`Target path does not exist: ${cwd}`);
+        }
+
+        throw error;
+    }
+
+    if (!stats.isDirectory()) {
+        throw new Error(`Target path is not a directory: ${cwd}`);
+    }
+
+    return runGit(["rev-parse", "--show-toplevel"], cwd)
+        .toString("utf8")
+        .trim();
+};
 
 const parseGitPaths = (output: Buffer): string[] =>
     output
@@ -108,7 +138,8 @@ const hasSensitivePathComponent = (path: string): boolean => {
 
 const isGeneratedOrDependencyMetadata = (path: string): boolean => {
     const normalized = path.toLowerCase().replaceAll("\\", "/");
-    const basename = normalized.split("/").at(-1) ?? normalized;
+    const components = normalized.split("/");
+    const basename = components.at(-1) ?? normalized;
 
     return (
         [
@@ -125,10 +156,9 @@ const isGeneratedOrDependencyMetadata = (path: string): boolean => {
         ].includes(basename) ||
         basename.endsWith(".min.js") ||
         basename.endsWith(".min.css") ||
-        normalized.includes("/vendor/") ||
-        normalized.includes("/node_modules/") ||
-        normalized.includes("/dist/") ||
-        normalized.includes("/build/")
+        components.some((component) =>
+            ["vendor", "node_modules", "dist", "build"].includes(component),
+        )
     );
 };
 
@@ -175,6 +205,7 @@ const stagedDiffForPath = (path: string, cwd: string): string =>
             "diff",
             "--cached",
             "--no-ext-diff",
+            "--no-textconv",
             `--unified=${DIFF_CONTEXT_LINES}`,
             "--diff-filter=ACMR",
             "--",
@@ -190,9 +221,10 @@ const untrackedDiffForPath = (path: string, cwd: string): string => {
                 "diff",
                 "--no-index",
                 "--no-ext-diff",
+                "--no-textconv",
                 `--unified=${DIFF_CONTEXT_LINES}`,
                 "--",
-                "/dev/null",
+                devNull,
                 path,
             ],
             cwd,
@@ -220,6 +252,7 @@ const workingTreeDiffForPath = (
                   "diff",
                   "HEAD",
                   "--no-ext-diff",
+                  "--no-textconv",
                   `--unified=${DIFF_CONTEXT_LINES}`,
                   "--diff-filter=ACMR",
                   "--",

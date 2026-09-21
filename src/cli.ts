@@ -1,9 +1,8 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file
 
-import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 
+import packageMetadata from "../package.json" with { type: "json" };
 import {
     type ReviewOutcome,
     type ReviewSourceName,
@@ -11,11 +10,7 @@ import {
     runReview,
 } from "./review.ts";
 
-const TOOL_ENV_PATH = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "..",
-    ".env",
-);
+const VERSION = `plumbline ${packageMetadata.version}`;
 
 const HELP = `Usage:
   plumbline [path]
@@ -29,10 +24,9 @@ Options:
   -C, --cwd <path>  Review the repository at <path>
   --working-tree    Review the current working tree read-only
   -h, --help        Show this help
+  --version         Show the Plumbline version
 
-The API key is read from this file first, then from TYPESAFE_API_KEY:
-  ${TOOL_ENV_PATH}
-
+Set TYPESAFE_API_KEY in the environment before a review is required.
 Sensitive paths, generated files, dependency metadata, and binaries are skipped.
 `;
 
@@ -40,6 +34,7 @@ type CliOptions = {
     cwd: string;
     help: boolean;
     source: ReviewSourceName;
+    version: boolean;
 };
 
 type ParsedCwdOption = {
@@ -94,7 +89,21 @@ const parseArgs = (args: readonly string[], defaultCwd: string): CliOptions => {
         }
 
         if (argument === "-h" || argument === "--help") {
-            return { cwd: defaultCwd, help: true, source };
+            return {
+                cwd: defaultCwd,
+                help: true,
+                source,
+                version: false,
+            };
+        }
+
+        if (argument === "--version") {
+            return {
+                cwd: defaultCwd,
+                help: false,
+                source,
+                version: true,
+            };
         }
 
         if (argument === "--working-tree") {
@@ -129,73 +138,32 @@ const parseArgs = (args: readonly string[], defaultCwd: string): CliOptions => {
         cwd: targetCwd ?? defaultCwd,
         help: false,
         source,
+        version: false,
     };
 };
 
-const parseEnvValue = (rawValue: string): string => {
-    const value = rawValue.trim();
-
-    if (value.length >= 2) {
-        const first = value[0];
-        const last = value.at(-1);
-
-        if (
-            (first === '"' && last === '"') ||
-            (first === "'" && last === "'")
-        ) {
-            return value.slice(1, -1);
-        }
-    }
-
-    return value.replace(/\s+#.*$/, "").trim();
-};
-
-const readApiKeyFromToolEnv = async (): Promise<string | undefined> => {
-    let contents: string;
-
-    try {
-        contents = await readFile(TOOL_ENV_PATH, "utf8");
-    } catch {
-        return undefined;
-    }
-
-    let apiKey: string | undefined;
-
-    for (const line of contents.split(/\r?\n/)) {
-        const match = /^\s*(?:export\s+)?TYPESAFE_API_KEY\s*=\s*(.*)$/.exec(
-            line,
-        );
-
-        const rawValue = match?.[1];
-
-        if (rawValue !== undefined) {
-            const value = parseEnvValue(rawValue);
-            apiKey = value.length > 0 ? value : undefined;
-        }
-    }
-
-    return apiKey;
-};
-
-const resolveApiKey = async (
-    environment: Readonly<Record<string, string | undefined>>,
-): Promise<string | undefined> =>
-    (await readApiKeyFromToolEnv()) || environment.TYPESAFE_API_KEY?.trim();
-
-const main = async (): Promise<ReviewOutcome> => {
-    const processCwd = process.cwd();
-    const options = parseArgs(process.argv.slice(2), processCwd);
+export const main = async (
+    args: readonly string[] = process.argv.slice(2),
+    processCwd: string = process.cwd(),
+    review: typeof runReview = runReview,
+): Promise<ReviewOutcome> => {
+    const options = parseArgs(args, processCwd);
 
     if (options.help) {
         console.log(HELP);
         return { status: "PASS", exitCode: 0 };
     }
 
+    if (options.version) {
+        console.log(VERSION);
+        return { status: "PASS", exitCode: 0 };
+    }
+
     const requestedCwd = resolve(processCwd, options.cwd);
     const repositoryRoot = resolveGitRoot(requestedCwd);
-    const apiKey = await resolveApiKey(process.env);
+    const apiKey = process.env.TYPESAFE_API_KEY?.trim();
 
-    return runReview({
+    return review({
         cwd: repositoryRoot,
         apiKey,
         source: options.source,
