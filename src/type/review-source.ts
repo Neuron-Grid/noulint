@@ -1,0 +1,35 @@
+export type ReviewSourceName =
+    | "diff"
+    | "project"
+    | "staged"
+    | "working-tree";
+
+export type ReviewFileContext = {
+    path: string;
+    content: string;
+    truncated: boolean;
+};
+
+export type ReviewLabels = {
+    change: string;
+    noChanges: string;
+    noReviewableChanges: string;
+    noDiff: string;
+};
+
+export type ReviewInput = {
+    source: ReviewSourceName;
+    labels: ReviewLabels;
+    changedPaths: string[];
+    reviewablePaths: string[];
+    diff: string;
+    sourceContext: ReviewFileContext[];
+    skippedSensitive: string[];
+    skippedGenerated: string[];
+};
+
+export type ReviewOptions = {
+    cwd: string;
+    apiKey?: string;
+    source: ReviewSourceName;
+};

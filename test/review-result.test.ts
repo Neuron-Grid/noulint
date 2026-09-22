@@ -1,24 +1,116 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 
-import { printReviewResult, type ReviewResult } from "../src/review-result.ts";
+import {
+    analyzeReviewResult,
+    type ReviewRow,
+} from "../src/review-analysis.ts";
+import {
+    buildReviewReport,
+    type ReviewReportLine,
+} from "../src/review-report.ts";
+import {
+    classify,
+    printReviewResult,
+    type ReviewOutput,
+    type ReviewResult,
+} from "../src/review-result.ts";
 
-test("review output remains sorted and preserves status channels", () => {
-    const output: Array<{ channel: string; message: string }> = [];
-    const log = spyOn(console, "log").mockImplementation((message) => {
-        output.push({ channel: "log", message: String(message) });
+const BLOCKING_RESULT: ReviewResult = {
+    answers: {
+        PASS_RULE: { noul: 0.2 },
+        BLOCK_RULE: { noul: 0.95 },
+        UNCERTAIN_RULE: { noul: 0.5 },
+        WARN_RULE: { noul: 0.8 },
+    },
+    model: "test-model",
+    usage: {
+        input_tokens: 10,
+        output_tokens: 20,
+    },
+};
+
+const EXPECTED_ROWS = [
+    {
+        rule: "BLOCK_RULE",
+        probability: 0.95,
+        status: "BLOCK",
+        channel: "error",
+    },
+    {
+        rule: "WARN_RULE",
+        probability: 0.8,
+        status: "WARN",
+        channel: "warn",
+    },
+    {
+        rule: "UNCERTAIN_RULE",
+        probability: 0.5,
+        status: "UNCERTAIN",
+        channel: "warn",
+    },
+    {
+        rule: "PASS_RULE",
+        probability: 0.2,
+        status: "PASS",
+        channel: "log",
+    },
+] satisfies ReviewRow[];
+
+const EXPECTED_LINES = [
+    { channel: "error", message: "BLOCK     BLOCK_RULE: 0.950" },
+    { channel: "warn", message: "WARN      WARN_RULE: 0.800" },
+    { channel: "warn", message: "UNCERTAIN UNCERTAIN_RULE: 0.500" },
+    { channel: "log", message: "PASS      PASS_RULE: 0.200" },
+    { channel: "log", message: "Model: test-model" },
+    { channel: "log", message: "Tokens: input=10, output=20" },
+] satisfies ReviewReportLine[];
+
+test("classification preserves status thresholds", () => {
+    expect([
+        classify(0.9),
+        classify(0.7),
+        classify(0.3),
+        classify(0.5),
+    ]).toEqual(["BLOCK", "WARN", "PASS", "UNCERTAIN"]);
+});
+
+test("review analysis sorts rows and derives the blocking outcome", () => {
+    expect(analyzeReviewResult(BLOCKING_RESULT)).toEqual({
+        rows: EXPECTED_ROWS,
+        outcome: {
+            status: "BLOCK",
+            exitCode: 1,
+        },
     });
-    const warn = spyOn(console, "warn").mockImplementation((message) => {
-        output.push({ channel: "warn", message: String(message) });
+});
+
+test("review report preserves formatted output ordering and channels", () => {
+    expect(buildReviewReport(BLOCKING_RESULT)).toEqual({
+        lines: EXPECTED_LINES,
+        outcome: {
+            status: "BLOCK",
+            exitCode: 1,
+        },
     });
-    const error = spyOn(console, "error").mockImplementation((message) => {
-        output.push({ channel: "error", message: String(message) });
+});
+
+test("printReviewResult writes through its single-operation output", () => {
+    const writtenLines: ReviewReportLine[] = [];
+    const write: ReviewOutput = (line) => writtenLines.push(line);
+
+    expect(printReviewResult(BLOCKING_RESULT, write)).toEqual({
+        status: "BLOCK",
+        exitCode: 1,
     });
+    expect(writtenLines).toEqual(EXPECTED_LINES);
+});
+
+test("review outcome passes when no rule blocks", () => {
     const result: ReviewResult = {
         answers: {
-            PASS_RULE: { noul: 0.2 },
-            BLOCK_RULE: { noul: 0.95 },
-            UNCERTAIN_RULE: { noul: 0.5 },
             WARN_RULE: { noul: 0.8 },
+            UNCERTAIN_RULE: { noul: 0.5 },
+            PASS_RULE: { noul: 0.2 },
         },
         model: "test-model",
         usage: {
@@ -27,23 +119,8 @@ test("review output remains sorted and preserves status channels", () => {
         },
     };
 
-    try {
-        expect(printReviewResult(result)).toEqual({
-            status: "BLOCK",
-            exitCode: 1,
-        });
-    } finally {
-        log.mockRestore();
-        warn.mockRestore();
-        error.mockRestore();
-    }
-
-    expect(output).toEqual([
-        { channel: "error", message: "BLOCK     BLOCK_RULE: 0.950" },
-        { channel: "warn", message: "WARN      WARN_RULE: 0.800" },
-        { channel: "warn", message: "UNCERTAIN UNCERTAIN_RULE: 0.500" },
-        { channel: "log", message: "PASS      PASS_RULE: 0.200" },
-        { channel: "log", message: "Model: test-model" },
-        { channel: "log", message: "Tokens: input=10, output=20" },
-    ]);
+    expect(analyzeReviewResult(result).outcome).toEqual({
+        status: "PASS",
+        exitCode: 0,
+    });
 });

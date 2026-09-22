@@ -3,7 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { runReview } from "../src/review.ts";
-import { withTemporaryRepository } from "./test-helpers.ts";
+import { withTemporaryRepository } from "./git-test-helpers.ts";
 
 const expectsApiKey = (message: string | undefined): void => {
     expect(message).toContain("Missing TYPESAFE_API_KEY");

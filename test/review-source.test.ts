@@ -4,7 +4,10 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { collectReviewInput } from "../src/review-source.ts";
-import { runGit, withTemporaryRepository } from "./test-helpers.ts";
+import {
+    runGit,
+    withTemporaryRepository,
+} from "./git-test-helpers.ts";
 
 test("diff input is exactly the output of git diff", () => {
     withTemporaryRepository((cwd) => {

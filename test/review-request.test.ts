@@ -31,8 +31,6 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
     const requestUrls: string[] = [];
     const requestModels: string[] = [];
     const output: string[] = [];
-    const previousBaseUrl = process.env.TYPESAFE_BASE_URL;
-    const previousModel = process.env.TYPESAFE_DEFAULT_MODEL;
     const log = spyOn(console, "log").mockImplementation((message) => {
         output.push(String(message));
     });
@@ -60,9 +58,6 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
         };
 
     try {
-        process.env.TYPESAFE_BASE_URL = "https://example.invalid";
-        process.env.TYPESAFE_DEFAULT_MODEL = "untrusted-model";
-
         const pass = await runReviewRequest({
             input: REVIEW_INPUT,
             apiKey: `  ${apiKey}  `,
@@ -101,18 +96,6 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
         log.mockRestore();
         warn.mockRestore();
         error.mockRestore();
-
-        if (previousBaseUrl === undefined) {
-            delete process.env.TYPESAFE_BASE_URL;
-        } else {
-            process.env.TYPESAFE_BASE_URL = previousBaseUrl;
-        }
-
-        if (previousModel === undefined) {
-            delete process.env.TYPESAFE_DEFAULT_MODEL;
-        } else {
-            process.env.TYPESAFE_DEFAULT_MODEL = previousModel;
-        }
     }
 });
 

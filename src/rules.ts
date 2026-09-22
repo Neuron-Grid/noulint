@@ -2,28 +2,35 @@ import { noul } from "@typesafe-ai/sdk";
 
 type ReviewTarget = "change" | "project";
 
-const describeReviewTarget = (
-    instructions: string,
-    target: ReviewTarget,
-): string =>
-    instructions.replaceAll(
-        "the staged change",
-        target === "project"
-            ? "the supplied project source"
-            : "the supplied change",
-    );
+type ReviewTargetPolicy = {
+    subject: string;
+    violation: string;
+    noViolation: string;
+};
+
+const REVIEW_TARGET_POLICIES = {
+    change: {
+        subject: "the supplied change",
+        violation:
+            "The supplied change introduces or materially worsens this specific violation, with concrete evidence in the supplied diff or context.",
+        noViolation:
+            "The supplied change does not introduce or materially worsen this specific violation, or the rule is not applicable to the change.",
+    },
+    project: {
+        subject: "the supplied project source",
+        violation:
+            "The supplied project source exhibits this specific violation, with concrete evidence in the supplied code.",
+        noViolation:
+            "The supplied project source does not exhibit this specific violation, or the rule is not applicable to the project.",
+    },
+} as const satisfies Record<ReviewTarget, ReviewTargetPolicy>;
 
 const buildQuestions = (target: ReviewTarget) => {
+    const policy = REVIEW_TARGET_POLICIES[target];
     const violation = (instructions: string) =>
-        noul(describeReviewTarget(instructions, target), {
-            true:
-                target === "project"
-                    ? "The supplied project source exhibits this specific violation, with concrete evidence in the supplied code."
-                    : "The supplied change introduces or materially worsens this specific violation, with concrete evidence in the supplied diff or context.",
-            false:
-                target === "project"
-                    ? "The supplied project source does not exhibit this specific violation, or the rule is not applicable to the project."
-                    : "The supplied change does not introduce or materially worsen this specific violation, or the rule is not applicable to the change.",
+        noul(instructions.replaceAll("the staged change", policy.subject), {
+            true: policy.violation,
+            false: policy.noViolation,
         });
 
     return {

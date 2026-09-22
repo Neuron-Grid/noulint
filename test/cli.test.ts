@@ -5,12 +5,18 @@ import { join } from "node:path";
 
 import packageMetadata from "../package.json" with { type: "json" };
 import { main } from "../src/cli.ts";
+import { createCliRunner } from "./cli-test-helpers.ts";
 import {
-    PROJECT_ROOT,
-    runCli,
     runGit,
     withTemporaryRepository,
-} from "./test-helpers.ts";
+} from "./git-test-helpers.ts";
+
+const PROJECT_ROOT = join(import.meta.dir, "..");
+const runCli = createCliRunner({
+    environment: process.env,
+    executable: process.execPath,
+    projectRoot: PROJECT_ROOT,
+});
 
 test("CLI target options preserve their existing behavior", () => {
     withTemporaryRepository((cwd) => {
@@ -107,28 +113,22 @@ test("help and version succeed without Git, an API key, or .env loading", () => 
 });
 
 test("CLI reads and trims TYPESAFE_API_KEY from the process environment", async () => {
-    const previousApiKey = process.env.TYPESAFE_API_KEY;
     let receivedApiKey: string | undefined;
-
-    try {
-        process.env.TYPESAFE_API_KEY = "  test-api-key  ";
-
-        const outcome = await withTemporaryRepository((cwd) =>
-            main(["--cwd", cwd], PROJECT_ROOT, async (options) => {
+    const environment = { TYPESAFE_API_KEY: "  test-api-key  " };
+    const outcome = await withTemporaryRepository((cwd) =>
+        main(
+            ["--cwd", cwd],
+            PROJECT_ROOT,
+            async (options) => {
                 receivedApiKey = options.apiKey;
                 return { status: "PASS", exitCode: 0 };
-            }),
-        );
+            },
+            environment,
+        ),
+    );
 
-        expect(outcome.exitCode).toBe(0);
-        expect(receivedApiKey).toBe("test-api-key");
-    } finally {
-        if (previousApiKey === undefined) {
-            delete process.env.TYPESAFE_API_KEY;
-        } else {
-            process.env.TYPESAFE_API_KEY = previousApiKey;
-        }
-    }
+    expect(outcome.exitCode).toBe(0);
+    expect(receivedApiKey).toBe("test-api-key");
 });
 
 test("missing, blank, and .env-only API keys fail a required review safely", () => {
