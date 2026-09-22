@@ -1,6 +1,6 @@
-# Plumbline
+# Noulint
 
-Plumbline is a read-only Git diff and project-source reviewer that uses the TypeSafe AI API and Jev to evaluate Functional Programming and SOLID design questions.
+Noulint is a read-only Git diff and project-source reviewer that uses the TypeSafe AI API and Jev to evaluate Functional Programming and SOLID design questions.
 
 A Noul value near `1.0` means stronger evidence of a violation, a value near `0.0` means stronger evidence of no violation, and a value near `0.5` means uncertainty.
 
@@ -23,8 +23,8 @@ Download the executable and its matching `.sha256` file from the project's GitLa
 mkdir -p "$HOME/.local/bin"
 
 install -m 0755 \
-    "./plumbline-darwin-arm64" \
-    "$HOME/.local/bin/plumbline"
+    "./noulint-darwin-arm64" \
+    "$HOME/.local/bin/noulint"
 
 export PATH="$HOME/.local/bin:$PATH"
 ```
@@ -34,30 +34,30 @@ Add the `export PATH=...` line to `~/.zshrc` if `$HOME/.local/bin` is not alread
 Verify the installation without an API key:
 
 ```zsh
-plumbline --version
-plumbline --help
+noulint --version
+noulint --help
 ```
 
 Release artifact names are:
 
-- `plumbline-darwin-arm64`
-- `plumbline-darwin-x64`
-- `plumbline-linux-x64`
-- `plumbline-windows-x64.exe`
+- `noulint-darwin-arm64`
+- `noulint-darwin-x64`
+- `noulint-linux-x64`
+- `noulint-windows-x64.exe`
 
 ### Verify the download
 
 Keep the executable and its matching checksum file in the same directory, then run on macOS or Linux:
 
 ```zsh
-shasum -a 256 -c plumbline-darwin-arm64.sha256
+shasum -a 256 -c noulint-darwin-arm64.sha256
 ```
 
 For Windows PowerShell:
 
 ```powershell
-$expected = (Get-Content .\plumbline-windows-x64.exe.sha256).Split()[0]
-$actual = (Get-FileHash .\plumbline-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+$expected = (Get-Content .\noulint-windows-x64.exe.sha256).Split()[0]
+$actual = (Get-FileHash .\noulint-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actual -ne $expected) { throw "SHA-256 checksum mismatch" }
 ```
 
@@ -67,7 +67,7 @@ Public macOS binaries should be signed with an Apple Developer ID and notarized 
 
 ## Configure the API key
 
-Plumbline reads the key only from the `TYPESAFE_API_KEY` process environment variable. It does not accept an API key argument and the standalone build does not auto-load `.env` or `bunfig.toml`. The API endpoint is pinned to `https://api.typesafe.ai` and the model alias to `jev-latest`; environment variables cannot redirect the key or review payload to another endpoint.
+Noulint reads the key only from the `TYPESAFE_API_KEY` process environment variable. It does not accept an API key argument and the standalone build does not auto-load `.env` or `bunfig.toml`. The API endpoint is pinned to `https://api.typesafe.ai` and the model alias to `jev-latest`; environment variables cannot redirect the key or review payload to another endpoint.
 
 For a safe temporary zsh input that does not place the key in shell history:
 
@@ -84,13 +84,13 @@ For continued use, provide `TYPESAFE_API_KEY` through an existing secret manager
 Review the current unstaged tracked changes. The transmitted diff is the UTF-8 text emitted by `git diff`, without filtering or rewriting:
 
 ```zsh
-plumbline
+noulint
 ```
 
 Review the whole project source:
 
 ```zsh
-plumbline --project
+noulint --project
 ```
 
 The project review includes tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
@@ -98,7 +98,7 @@ The project review includes tracked files and non-ignored untracked files from `
 Review staged changes using the exact output of `git diff --cached`:
 
 ```zsh
-plumbline --staged
+noulint --staged
 ```
 
 `--working-tree` is retained as an alias for the default `git diff` review.
@@ -106,20 +106,20 @@ plumbline --staged
 Select another repository:
 
 ```zsh
-plumbline --cwd "/path/to/project"
-plumbline --project --cwd "/path/to/project"
+noulint --cwd "/path/to/project"
+noulint --project --cwd "/path/to/project"
 ```
 
 Display metadata without Git or an API key:
 
 ```zsh
-plumbline --help
-plumbline --version
+noulint --help
+noulint --version
 ```
 
-All review modes are read-only with respect to the target repository: Plumbline does not stage, reset, commit, checkout, or modify target files. The default diff excludes staged and untracked files, matching `git diff`; use `--staged` for staged changes and `--project` when the complete current project source is required.
+All review modes are read-only with respect to the target repository: Noulint does not stage, reset, commit, checkout, or modify target files. The default diff excludes staged and untracked files, matching `git diff`; use `--staged` for staged changes and `--project` when the complete current project source is required.
 
-To preserve Git's output, diff reviews honor configured Git diff and text-conversion drivers. Run Plumbline only with trusted repository and user Git configuration, because those helpers may execute programs. Git command output is buffered up to 32 MiB; larger diffs fail instead of being partially sent.
+To preserve Git's output, diff reviews honor configured Git diff and text-conversion drivers. Run Noulint only with trusted repository and user Git configuration, because those helpers may execute programs. Git command output is buffered up to 32 MiB; larger diffs fail instead of being partially sent.
 
 An API key is required only when reviewable content must be sent to TypeSafe AI. A diff review with no corresponding Git diff, or a project with no reviewable source files, exits successfully without making an API request.
 
@@ -138,7 +138,7 @@ An API key is required only when reviewable content must be sent to TypeSafe AI.
 | `1` | At least one question produced a `BLOCK` result. |
 | `2` | Configuration, Git, CLI input, or the TypeSafe API request failed. |
 
-Only `BLOCK` exits with status `1`. The thresholds are Plumbline policy rather than TypeSafe defaults and should be calibrated before use as a hard merge gate.
+Only `BLOCK` exits with status `1`. The thresholds are Noulint policy rather than TypeSafe defaults and should be calibrated before use as a hard merge gate.
 
 ## Privacy and data sent to TypeSafe AI
 
@@ -151,11 +151,11 @@ A review sends external service TypeSafe AI the review target and related code c
 - for diff reviews, related source context up to 128 KiB per file and 512 KiB in total;
 - the evaluation policy and Functional/SOLID questions.
 
-In other words, the diff and source code or other review target content leave the local machine and are processed by the TypeSafe API. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Plumbline.
+In other words, the diff and source code or other review target content leave the local machine and are processed by the TypeSafe API. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Noulint.
 
 Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from source-context and project-source collection. Common lockfiles, generated directories, minified files, symlinks, and binary files are also skipped there. The exact Git diff is deliberately not filtered or rewritten, so it can still contain sensitive or generated content changed in a tracked file. This filtering is not a substitute for secret scanning: inspect `git diff` or `git diff --cached` before sending it, and do not place credentials in otherwise reviewable source files.
 
-The TypeSafe SDK is configured with logging disabled. Plumbline does not print the API key, and API failure messages are redacted against the configured key.
+The TypeSafe SDK is configured with logging disabled. Noulint does not print the API key, and API failure messages are redacted against the configured key.
 
 ## Build standalone executables
 
@@ -203,7 +203,7 @@ bun --no-env-file build \
     --no-compile-autoload-tsconfig \
     --no-compile-autoload-package-json \
     "./src/cli.ts" \
-    --outfile "./dist/plumbline-darwin-arm64"
+    --outfile "./dist/noulint-darwin-arm64"
 ```
 
 `--env=disable` prevents build-time environment values from being inlined. The autoload flags prevent the resulting executable from loading project-local `.env`, `bunfig.toml`, `tsconfig.json`, or `package.json` at runtime. The package version is imported and bundled from this repository's `package.json`; the executable does not need a source checkout or `node_modules` at runtime.
@@ -213,10 +213,10 @@ bun --no-env-file build \
 The package already defines a Bun-compatible `bin`, a restricted `files` list, a version, and a Bun engine requirement. A published package can therefore be installed by Bun users with the final registry name, for example after an organization-owned scope is selected:
 
 ```zsh
-bun add --global "@scope/plumbline"
+bun add --global "@scope/noulint"
 ```
 
-No npm publication is performed by this repository's build commands. The current package remains `private` because the unscoped npm name `plumbline` is already owned by an unrelated package. Before publishing, the maintainer must choose a registry name or owned scope, update `name`, remove `private`, choose and add the intended distribution license (the current metadata is `UNLICENSED`), run a package dry-run, and then publish explicitly.
+No npm publication is performed by this repository's build commands. The current `noulint` package remains `private`; before publishing, the maintainer must verify that the registry name is available or choose an owned scope, remove `private`, choose and add the intended distribution license (the current metadata is `UNLICENSED`), run a package dry-run, and then publish explicitly.
 
 The Bun package route requires Bun on the user's machine. The standalone executable remains the primary distribution method.
 

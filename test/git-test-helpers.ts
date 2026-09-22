@@ -8,11 +8,11 @@ export const runGit = (cwd: string, args: readonly string[]): void => {
 };
 
 const createTemporaryRepository = (): string => {
-    const cwd = mkdtempSync(join(tmpdir(), "plumbline-test-"));
+    const cwd = mkdtempSync(join(tmpdir(), "noulint-test-"));
 
     runGit(cwd, ["init", "--quiet"]);
-    runGit(cwd, ["config", "user.email", "plumbline@example.invalid"]);
-    runGit(cwd, ["config", "user.name", "Plumbline Test"]);
+    runGit(cwd, ["config", "user.email", "noulint@example.invalid"]);
+    runGit(cwd, ["config", "user.name", "Noulint Test"]);
     writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 1;\n");
     runGit(cwd, ["add", "tracked.ts"]);
     runGit(cwd, [

@@ -1,5 +1,5 @@
 {
-    "name": "plumbline",
+    "name": "noulint",
     "version": "0.1.0",
     "description": "TypeSafe AI semantic design review CLI for Git diffs and project source",
     "module": "src/index.ts",
@@ -7,7 +7,7 @@
     "private": true,
     "license": "UNLICENSED",
     "bin": {
-        "plumbline": "./src/cli.ts"
+        "noulint": "./src/cli.ts"
     },
     "files": [
         "src",

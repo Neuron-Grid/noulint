@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "plumbline",
+      "name": "noulint",
       "dependencies": {
         "@typesafe-ai/sdk": "^0.6.0",
         "tsx": "^4.23.15",

@@ -39,15 +39,15 @@ test("CLI target options preserve their existing behavior", () => {
         expect(help.stdout).toStartWith("Usage:\n");
 
         for (const [args, message] of [
-            [["--cwd"], "plumbline: --cwd requires a path."],
+            [["--cwd"], "noulint: --cwd requires a path."],
             [
                 [cwd, "--cwd", cwd],
-                "plumbline: Specify the target repository only once.",
+                "noulint: Specify the target repository only once.",
             ],
-            [["--unknown"], "plumbline: Unknown option: --unknown"],
+            [["--unknown"], "noulint: Unknown option: --unknown"],
             [
                 ["--project", "--staged"],
-                "plumbline: Specify only one review mode.",
+                "noulint: Specify only one review mode.",
             ],
         ] as const) {
             const result = runCli(args);
@@ -82,7 +82,7 @@ test("CLI selects diff, staged, project, and working-tree alias modes", async ()
 });
 
 test("help and version succeed without Git, an API key, or .env loading", () => {
-    const cwd = mkdtempSync(join(tmpdir(), "plumbline-cli-test-"));
+    const cwd = mkdtempSync(join(tmpdir(), "noulint-cli-test-"));
     const dotenvKey = "dotenv-key-must-not-be-loaded";
 
     try {
@@ -103,7 +103,7 @@ test("help and version succeed without Git, an API key, or .env loading", () => 
         });
         expect(version.status).toBe(0);
         expect(version.stdout.trim()).toBe(
-            `plumbline ${packageMetadata.version}`,
+            `noulint ${packageMetadata.version}`,
         );
         expect(version.stdout).not.toContain(dotenvKey);
         expect(version.stderr).toBe("");
@@ -154,18 +154,18 @@ test("missing, blank, and .env-only API keys fail a required review safely", () 
 
 test("a missing Git executable produces an actionable error", () => {
     const result = runCli([], {
-        environment: { PATH: "/nonexistent/plumbline-no-git" },
+        environment: { PATH: "/nonexistent/noulint-no-git" },
     });
 
     expect(result.status).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr.trim()).toBe(
-        "plumbline: Git is required but was not found in PATH.",
+        "noulint: Git is required but was not found in PATH.",
     );
 });
 
 test("a nonexistent target path is not misreported as missing Git", () => {
-    const parent = mkdtempSync(join(tmpdir(), "plumbline-missing-path-test-"));
+    const parent = mkdtempSync(join(tmpdir(), "noulint-missing-path-test-"));
     const missing = join(parent, "missing");
 
     try {

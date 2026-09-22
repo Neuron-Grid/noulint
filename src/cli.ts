@@ -10,7 +10,7 @@ import {
     runReview,
 } from "./review.ts";
 
-const VERSION = `plumbline ${packageMetadata.version}`;
+const VERSION = `noulint ${packageMetadata.version}`;
 
 const errorMessage = (error: unknown): string =>
     error instanceof Error ? error.message : String(error);
@@ -60,7 +60,7 @@ export const main = async (
 
 const reportOutcome = (outcome: ReviewOutcome): number => {
     if (outcome.status === "ERROR") {
-        console.error(`plumbline: ${outcome.message}`);
+        console.error(`noulint: ${outcome.message}`);
     }
 
     return outcome.exitCode;

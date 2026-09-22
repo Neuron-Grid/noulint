@@ -9,7 +9,7 @@ const artifacts =
     releaseChecksumFilesystem.discoverArtifactFiles(RELEASE_DIRECTORY);
 
 if (artifacts.length === 0) {
-    throw new Error("No Plumbline release artifacts found in dist.");
+    throw new Error("No Noulint release artifacts found in dist.");
 }
 
 const contents = releaseChecksumFilesystem.readArtifactContents(artifacts);

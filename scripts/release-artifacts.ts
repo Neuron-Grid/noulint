@@ -15,25 +15,25 @@ export const RELEASE_ARTIFACTS = [
         target: "bun-darwin-arm64",
         platform: "darwin",
         arch: "arm64",
-        outputName: "plumbline-darwin-arm64",
+        outputName: "noulint-darwin-arm64",
     },
     {
         target: "bun-darwin-x64",
         platform: "darwin",
         arch: "x64",
-        outputName: "plumbline-darwin-x64",
+        outputName: "noulint-darwin-x64",
     },
     {
         target: "bun-linux-x64",
         platform: "linux",
         arch: "x64",
-        outputName: "plumbline-linux-x64",
+        outputName: "noulint-linux-x64",
     },
     {
         target: "bun-windows-x64",
         platform: "win32",
         arch: "x64",
-        outputName: "plumbline-windows-x64.exe",
+        outputName: "noulint-windows-x64.exe",
     },
 ] as const satisfies readonly ReleaseArtifactDefinition[];
 

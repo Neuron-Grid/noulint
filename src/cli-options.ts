@@ -1,10 +1,10 @@
 import type { ReviewSourceName } from "./review.ts";
 
 export const HELP = `Usage:
-  plumbline [path]
-  plumbline --cwd <path>
-  plumbline --project [path]
-  plumbline --staged [path]
+  noulint [path]
+  noulint --cwd <path>
+  noulint --project [path]
+  noulint --staged [path]
 
 Review the exact output of git diff by default. Use --project to review all
 tracked and non-ignored project source files without modifying Git state.
@@ -15,7 +15,7 @@ Options:
   --staged          Review the exact output of git diff --cached
   --working-tree    Alias for the default git diff review
   -h, --help        Show this help
-  --version         Show the Plumbline version
+  --version         Show the Noulint version
 
 Set TYPESAFE_API_KEY in the environment before a review is required.
 Sensitive paths, generated files, dependency metadata, and binaries are excluded
