@@ -9,7 +9,7 @@ export type GitRunner = (
     cwd: string,
 ) => Buffer;
 
-export const runGit: GitRunner = = (args: readonly string[], cwd: string): Buffer => {
+export const runGit: GitRunner = (args, cwd) => {
     try {
         return execFileSync("git", [...args], {
             cwd,
