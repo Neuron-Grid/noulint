@@ -208,6 +208,28 @@ bun --no-env-file build \
 
 `--env=disable` prevents build-time environment values from being inlined. The autoload flags prevent the resulting executable from loading project-local `.env`, `bunfig.toml`, `tsconfig.json`, or `package.json` at runtime. The package version is imported and bundled from this repository's `package.json`; the executable does not need a source checkout or `node_modules` at runtime.
 
+## GitLab CI/CD distribution
+
+The repository-level `.gitlab-ci.yml` uses container-based GitLab runners and provides two pipeline paths:
+
+- branch and merge request pipelines install from `bun.lock`, run the typecheck and test suite, build the Linux x64 executable, and smoke-test `--version` and `--help`;
+- protected SemVer tags such as `v0.1.0` additionally build all four release targets in parallel, generate and verify SHA-256 files, upload the complete set to the GitLab Generic Package Registry, and create a GitLab Release whose assets link to those package files.
+
+Publishing authenticates with the automatically provided `CI_JOB_TOKEN`; no personal access token or custom CI/CD secret is required. The project must have the Package Registry enabled and a Linux x86-64 Docker or Kubernetes runner capable of using the configured container images.
+
+Before the first release, protect the `v*` tag pattern in **Settings > Repository > Protected tags** and restrict tag creation to release maintainers. Release jobs reject unprotected SemVer tags. The tag must exactly match `v` followed by the version in `package.json`.
+
+For example, after updating and merging `package.json` to version `0.1.0`:
+
+```zsh
+git tag -a v0.1.0 -m "Noulint v0.1.0"
+git push origin v0.1.0
+```
+
+The package version in the Generic Package Registry is the complete tag, including the leading `v`. Build-job artifacts expire after one week; the uploaded package files and GitLab Release links are the durable distribution channel.
+
+The default release jobs cross-compile macOS and Windows targets on Linux and runtime-test only the Linux x64 executable. They do not sign, notarize, or staple macOS binaries and do not prove the macOS or Windows executables on their destination systems. Before a public production release, add native signing and destination-runtime test jobs between `release:build` and `release:checksums`; checksums and publication must operate on the final signed bytes.
+
 ## Bun package distribution
 
 The package already defines a Bun-compatible `bin`, a restricted `files` list, a version, and a Bun engine requirement. A published package can therefore be installed by Bun users with the final registry name, for example after an organization-owned scope is selected:
@@ -222,7 +244,7 @@ The Bun package route requires Bun on the user's machine. The standalone executa
 
 ## Release checklist
 
-Before creating a GitLab Release or uploading to a Generic Package Registry:
+Before pushing a release tag, creating a GitLab Release manually, or uploading to a Generic Package Registry:
 
 1. Run the frozen install, tests, typecheck, and formatter/linter checks.
 2. Build all intended targets.
@@ -232,4 +254,4 @@ Before creating a GitLab Release or uploading to a Generic Package Registry:
 6. Upload binaries and checksums to the GitLab Release or Generic Package Registry.
 7. If publishing to npm, complete the package naming and licensing work described above.
 
-The build scripts do not publish, upload, sign, or notarize anything.
+The build scripts themselves do not publish, upload, sign, or notarize anything. The GitLab pipeline performs publication only for matching protected release tags.
