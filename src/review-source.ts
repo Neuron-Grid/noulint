@@ -11,11 +11,13 @@ import {
     type ReviewFileReader,
     type SourceContextLimits,
 } from "./review-files.ts";
+import { isGeneratedPath, isSensitivePath } from "./review-path-policy.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewLabels,
     ReviewSourceName,
+    SkippedReviewFile,
 } from "./type/review.ts";
 
 export { resolveGitRoot } from "./git-repository.ts";
@@ -24,6 +26,7 @@ export type {
     ReviewInput,
     ReviewLabels,
     ReviewSourceName,
+    SkippedReviewFile,
 } from "./type/review.ts";
 
 const MAX_FILE_BYTES = 128 * 1024;
@@ -95,11 +98,11 @@ export const collectReviewInput = (
 ): ReviewInput => {
     const strategy = sourceStrategies[source];
     const paths = strategy.collectPaths(cwd);
-    const reviewable = collectReviewableFiles(
-        paths.contextPaths,
-        cwd,
-        strategy.readFile,
-    );
+    const reviewable = collectReviewableFiles(paths.contextPaths, cwd, {
+        readFile: strategy.readFile,
+        isGeneratedPath,
+        isSensitivePath,
+    });
 
     return {
         source,
@@ -113,6 +116,7 @@ export const collectReviewInput = (
         ),
         skippedSensitive: reviewable.skippedSensitive,
         skippedGenerated: reviewable.skippedGenerated,
+        skippedUnsupported: reviewable.skippedUnsupported,
     };
 };
 

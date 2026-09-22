@@ -4,6 +4,7 @@ export type {
     ReviewLabels,
     ReviewOptions,
     ReviewSourceName,
+    SkippedReviewFile,
 } from "./review-source.ts";
 export type {
     ReviewOutcome,

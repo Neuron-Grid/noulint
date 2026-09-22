@@ -35,6 +35,7 @@ test("request payload keeps git diff unchanged and sends whole-project source", 
         ],
         skippedSensitive: [],
         skippedGenerated: [],
+        skippedUnsupported: [],
     };
     const projectInput: ReviewInput = {
         source: "project",
@@ -48,6 +49,7 @@ test("request payload keeps git diff unchanged and sends whole-project source", 
         ],
         skippedSensitive: [],
         skippedGenerated: [],
+        skippedUnsupported: [],
     };
 
     try {

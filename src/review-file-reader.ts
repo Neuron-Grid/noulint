@@ -1,70 +1,37 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import type { ReviewableFile } from "./review-context.ts";
-import { isGeneratedPath, isSensitivePath } from "./review-path-policy.ts";
-
 export type ReviewFileReadResult =
     | { kind: "content"; content: Buffer }
-    | { kind: "unsupported"; reason: "not-regular-file" | "symbolic-link" };
+    | {
+          kind: "unsupported";
+          reason: "not-regular-file" | "symbolic-link";
+      }
+    | { kind: "read-error"; message: string };
 
 export type ReviewFileReader = (
     path: string,
     cwd: string,
 ) => ReviewFileReadResult;
 
-export type ReviewableFiles = {
-    files: ReviewableFile[];
-    skippedSensitive: string[];
-    skippedGenerated: string[];
-};
-
-const looksBinary = (buffer: Buffer): boolean => buffer.includes(0);
+const errorMessage = (error: unknown): string =>
+    error instanceof Error ? error.message : String(error);
 
 export const readWorkingTreeFile: ReviewFileReader = (path, cwd) => {
-    const absolutePath = resolve(cwd, path);
-    const stats = lstatSync(absolutePath);
+    try {
+        const absolutePath = resolve(cwd, path);
+        const stats = lstatSync(absolutePath);
 
-    if (stats.isSymbolicLink()) {
-        return { kind: "unsupported", reason: "symbolic-link" };
-    }
-
-    if (!stats.isFile()) {
-        return { kind: "unsupported", reason: "not-regular-file" };
-    }
-
-    return { kind: "content", content: readFileSync(absolutePath) };
-};
-
-export const collectReviewableFiles = (
-    paths: readonly string[],
-    cwd: string,
-    readFile: ReviewFileReader,
-): ReviewableFiles => {
-    const files: ReviewableFile[] = [];
-    const skippedSensitive: string[] = [];
-    const skippedGenerated: string[] = [];
-
-    for (const path of paths) {
-        if (isSensitivePath(path)) {
-            skippedSensitive.push(path);
-            continue;
+        if (stats.isSymbolicLink()) {
+            return { kind: "unsupported", reason: "symbolic-link" };
         }
 
-        if (isGeneratedPath(path)) {
-            skippedGenerated.push(path);
-            continue;
+        if (!stats.isFile()) {
+            return { kind: "unsupported", reason: "not-regular-file" };
         }
 
-        const result = readFile(path, cwd);
-
-        if (result.kind === "unsupported" || looksBinary(result.content)) {
-            skippedGenerated.push(path);
-            continue;
-        }
-
-        files.push({ path, content: result.content });
+        return { kind: "content", content: readFileSync(absolutePath) };
+    } catch (error) {
+        return { kind: "read-error", message: errorMessage(error) };
     }
-
-    return { files, skippedSensitive, skippedGenerated };
 };

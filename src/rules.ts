@@ -82,7 +82,9 @@ const buildQuestions = (target: ReviewTarget) => {
                 "Does the staged change make otherwise deterministic business or",
                 "computational logic directly depend on time, randomness, environment",
                 "state, process state, or another non-deterministic input that could",
-                "reasonably be supplied explicitly?",
+                "reasonably be supplied explicitly? Do not count an executable",
+                "entrypoint that reads those values and passes them explicitly into",
+                "the operation that uses them.",
             ].join(" "),
         ),
 
@@ -118,7 +120,9 @@ const buildQuestions = (target: ReviewTarget) => {
                 "Does the staged change hide an expected and recoverable failure",
                 "behind exceptions, sentinel values, null-like values, implicit state,",
                 "or another indirect mechanism where the failure could reasonably",
-                "be represented explicitly in the return value or type system?",
+                "be represented explicitly in the return value or type system? Do not",
+                "count an infrastructure adapter that propagates an operational error",
+                "to a workflow boundary which converts it to an explicit outcome.",
             ].join(" "),
         ),
 
@@ -137,7 +141,9 @@ const buildQuestions = (target: ReviewTarget) => {
             [
                 "Irrespective of function size or coding style, does the staged change",
                 "cause a function or method to own or coordinate multiple distinct",
-                "responsibilities that have different reasons to change?",
+                "responsibilities that have different reasons to change? Validation,",
+                "setup, ordered steps, and cleanup serving one named operation count",
+                "as that operation rather than separate responsibilities.",
             ].join(" "),
         ),
 
@@ -145,9 +151,10 @@ const buildQuestions = (target: ReviewTarget) => {
         S03_VARIANT_EXTENSION: violation(
             [
                 "Does the staged change create or expand conditional branches,",
-                "type checks, switch statements, or equivalent dispatch logic that",
-                "must repeatedly be modified whenever another variant of the same",
-                "concept is introduced?",
+                "type checks, switch statements, or equivalent dispatch logic over an",
+                "open-ended family that must repeatedly be modified whenever another",
+                "variant of the same concept is introduced? Do not count a finite",
+                "protocol, CLI grammar, status mapping, or input-state distinction.",
             ].join(" "),
         ),
 
@@ -181,7 +188,9 @@ const buildQuestions = (target: ReviewTarget) => {
             [
                 "Does the staged change introduce an implementation or subtype whose",
                 "observable behavior violates invariants or reasonable behavioral",
-                "expectations established by the abstraction it implements?",
+                "expectations established by the abstraction it implements? A callback",
+                "that returns one of the result variants allowed by its function type",
+                "is compatible unless the caller contract promises otherwise.",
             ].join(" "),
         ),
 
@@ -207,7 +216,11 @@ const buildQuestions = (target: ReviewTarget) => {
                 "Does the staged change make high-level policy depend directly on a",
                 "concrete low-level implementation that can vary independently of",
                 "that policy, where introducing or using an appropriate abstraction",
-                "would reasonably reduce meaningful structural coupling?",
+                "would reasonably reduce meaningful structural coupling? A parameter",
+                "object of callback capabilities or a structural function type is an",
+                "abstraction boundary; do not require a class or nominal interface.",
+                "Do not count an executable composition root whose responsibility is",
+                "to select and wire concrete implementations to those abstractions.",
             ].join(" "),
         ),
     } as const;

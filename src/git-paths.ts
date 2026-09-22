@@ -1,4 +1,4 @@
-import { runGit } from "./git-command.ts";
+import type { GitRunner } from "./git-command.ts";
 
 export type SourcePaths = {
     changedPaths: string[];
@@ -13,7 +13,8 @@ const parseGitPaths = (output: Buffer): string[] =>
 
 export const collectDiffPaths = (
     cwd: string,
-    cached: boolean = false,
+    cached: boolean,
+    runGit: GitRunner,
 ): SourcePaths => {
     const baseArgs = cached ? ["diff", "--cached"] : ["diff"];
 
@@ -30,7 +31,10 @@ export const collectDiffPaths = (
     };
 };
 
-export const collectProjectPaths = (cwd: string): SourcePaths => {
+export const collectProjectPaths = (
+    cwd: string,
+    runGit: GitRunner,
+): SourcePaths => {
     const deletedPaths = new Set(
         parseGitPaths(runGit(["ls-files", "--deleted", "-z"], cwd)),
     );

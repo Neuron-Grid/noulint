@@ -46,6 +46,13 @@ export const runReview = async ({
         );
     }
 
+    for (const file of input.skippedUnsupported) {
+        const detail = file.reason === "read-error" ? `: ${file.message}` : "";
+        console.warn(
+            `SKIP unsupported source path (${file.reason}): ${file.path}${detail}`,
+        );
+    }
+
     if (input.changedPaths.length === 0) {
         console.log(input.labels.noChanges);
         return { status: "PASS", exitCode: 0 };

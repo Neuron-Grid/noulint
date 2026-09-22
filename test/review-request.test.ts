@@ -23,6 +23,7 @@ const REVIEW_INPUT: ReviewInput = {
     ],
     skippedSensitive: [],
     skippedGenerated: [],
+    skippedUnsupported: [],
 };
 
 test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {

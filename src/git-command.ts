@@ -4,7 +4,12 @@ type GitExecError = {
     code?: string;
 };
 
-export const runGit = (args: readonly string[], cwd: string): Buffer => {
+export type GitRunner = (
+    args: readonly string[],
+    cwd: string,
+) => Buffer;
+
+export const runGit: GitRunner = = (args: readonly string[], cwd: string): Buffer => {
     try {
         return execFileSync("git", [...args], {
             cwd,

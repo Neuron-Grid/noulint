@@ -1,7 +1,23 @@
-export { runGit } from "./git-command.ts";
-export {
-    collectDiffPaths,
-    collectProjectPaths,
+import { statSync } from "node:fs";
+
+import { runGit } from "./git-command.ts";
+import {
+    collectDiffPaths as collectDiffPathsWith,
+    collectProjectPaths as collectProjectPathsWith,
     type SourcePaths,
 } from "./git-paths.ts";
-export { resolveGitRoot } from "./git-root.ts";
+import { resolveGitRoot as resolveGitRootWith } from "./git-root.ts";
+
+export { runGit } from "./git-command.ts";
+export type { SourcePaths } from "./git-paths.ts";
+
+export const resolveGitRoot = (cwd: string): string =>
+    resolveGitRootWith(cwd, { runGit, stat: statSync });
+
+export const collectDiffPaths = (
+    cwd: string,
+    cached: boolean = false,
+): SourcePaths => collectDiffPathsWith(cwd, cached, runGit);
+
+export const collectProjectPaths = (cwd: string): SourcePaths =>
+    collectProjectPathsWith(cwd, runGit);

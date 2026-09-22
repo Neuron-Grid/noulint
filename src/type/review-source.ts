@@ -17,6 +17,17 @@ export type ReviewLabels = {
     noDiff: string;
 };
 
+export type SkippedReviewFile =
+    | {
+          path: string;
+          reason: "not-regular-file" | "symbolic-link";
+      }
+    | {
+          path: string;
+          reason: "read-error";
+          message: string;
+      };
+
 export type ReviewInput = {
     source: ReviewSourceName;
     labels: ReviewLabels;
@@ -26,6 +37,7 @@ export type ReviewInput = {
     sourceContext: ReviewFileContext[];
     skippedSensitive: string[];
     skippedGenerated: string[];
+    skippedUnsupported: SkippedReviewFile[];
 };
 
 export type ReviewOptions = {
