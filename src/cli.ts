@@ -15,19 +15,23 @@ const VERSION = `plumbline ${packageMetadata.version}`;
 const HELP = `Usage:
   plumbline [path]
   plumbline --cwd <path>
-  plumbline --working-tree [path]
+  plumbline --project [path]
+  plumbline --staged [path]
 
-Review staged changes by default. Use --working-tree to inspect staged,
-unstaged, and non-ignored untracked changes without modifying Git state.
+Review the exact output of git diff by default. Use --project to review all
+tracked and non-ignored project source files without modifying Git state.
 
 Options:
   -C, --cwd <path>  Review the repository at <path>
-  --working-tree    Review the current working tree read-only
+  --project         Review the whole project source
+  --staged          Review the exact output of git diff --cached
+  --working-tree    Alias for the default git diff review
   -h, --help        Show this help
   --version         Show the Plumbline version
 
 Set TYPESAFE_API_KEY in the environment before a review is required.
-Sensitive paths, generated files, dependency metadata, and binaries are skipped.
+Sensitive paths, generated files, dependency metadata, and binaries are excluded
+from source context. The git diff itself is sent unchanged.
 `;
 
 type CliOptions = {
@@ -79,7 +83,8 @@ const parseCwdOption = (
 
 const parseArgs = (args: readonly string[], defaultCwd: string): CliOptions => {
     let targetCwd: string | undefined;
-    let source: ReviewSourceName = "staged";
+    let source: ReviewSourceName = "diff";
+    let sourceOption: string | undefined;
 
     for (let index = 0; index < args.length; index += 1) {
         const argument = args[index];
@@ -106,8 +111,25 @@ const parseArgs = (args: readonly string[], defaultCwd: string): CliOptions => {
             };
         }
 
-        if (argument === "--working-tree") {
-            source = "working-tree";
+        if (
+            argument === "--project" ||
+            argument === "--staged" ||
+            argument === "--working-tree"
+        ) {
+            if (sourceOption !== undefined) {
+                throw new Error("Specify only one review mode.");
+            }
+
+            sourceOption = argument;
+
+            if (argument === "--project") {
+                source = "project";
+            } else if (argument === "--staged") {
+                source = "staged";
+            } else {
+                source = "diff";
+            }
+
             continue;
         }
 

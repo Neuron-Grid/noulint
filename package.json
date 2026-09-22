@@ -1,7 +1,7 @@
 {
     "name": "plumbline",
     "version": "0.1.0",
-    "description": "TypeSafe AI semantic design review CLI for Git changes",
+    "description": "TypeSafe AI semantic design review CLI for Git diffs and project source",
     "module": "src/index.ts",
     "type": "module",
     "private": true,
@@ -26,7 +26,7 @@
     },
     "scripts": {
         "review": "bun --no-env-file src/cli.ts",
-        "audit": "bun --no-env-file src/cli.ts --working-tree",
+        "audit": "bun --no-env-file src/cli.ts --project",
         "build": "bun --no-env-file scripts/build.ts",
         "build:release": "bun --no-env-file scripts/build.ts --all",
         "checksums": "bun --no-env-file scripts/checksums.ts",

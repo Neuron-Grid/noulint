@@ -5,7 +5,11 @@ import type { ReviewInput, ReviewOptions } from "./type/review.ts";
 
 export type { ReviewOutcome } from "./review-result.ts";
 export type { ReviewSourceName } from "./review-source.ts";
-export { resolveGitRoot } from "./review-source.ts";
+export {
+    collectGitDiffReviewInput,
+    collectProjectReviewInput,
+    resolveGitRoot,
+} from "./review-source.ts";
 export type { ReviewOptions } from "./type/review.ts";
 
 const errorMessage = (error: unknown): string =>
@@ -33,11 +37,13 @@ export const runReview = async ({
     }
 
     for (const path of input.skippedSensitive) {
-        console.warn(`SKIP sensitive path: ${path}`);
+        console.warn(`SKIP source context for sensitive path: ${path}`);
     }
 
     for (const path of input.skippedGenerated) {
-        console.warn(`SKIP generated/binary/dependency metadata: ${path}`);
+        console.warn(
+            `SKIP source context for generated/binary/dependency metadata: ${path}`,
+        );
     }
 
     if (input.changedPaths.length === 0) {
@@ -45,12 +51,12 @@ export const runReview = async ({
         return { status: "PASS", exitCode: 0 };
     }
 
-    if (input.reviewablePaths.length === 0) {
-        console.log(input.labels.noReviewableChanges);
-        return { status: "PASS", exitCode: 0 };
-    }
-
-    if (input.diff.trim().length === 0) {
+    if (input.source === "project") {
+        if (input.reviewablePaths.length === 0) {
+            console.log(input.labels.noReviewableChanges);
+            return { status: "PASS", exitCode: 0 };
+        }
+    } else if (input.diff.length === 0) {
         console.log(input.labels.noDiff);
         return { status: "PASS", exitCode: 0 };
     }

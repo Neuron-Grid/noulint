@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, statSync } from "node:fs";
-import { devNull } from "node:os";
 import { resolve } from "node:path";
 import type {
     ReviewFileContext,
@@ -18,28 +17,27 @@ export type {
 
 const MAX_FILE_BYTES = 128 * 1024;
 const MAX_TOTAL_SOURCE_CONTEXT_BYTES = 512 * 1024;
-const DIFF_CONTEXT_LINES = 80;
 
 type SourcePaths = {
-    paths: string[];
-    untracked: ReadonlySet<string>;
+    changedPaths: string[];
+    contextPaths: string[];
+};
+
+type SourceContextLimits = {
+    maxFileBytes: number;
+    maxTotalBytes: number;
 };
 
 type GitExecError = {
     code?: string;
-    status?: number;
-    stdout?: unknown;
 };
 
 type ReviewSourceStrategy = {
     labels: ReviewLabels;
     collectPaths: (cwd: string) => SourcePaths;
     readFile: (path: string, cwd: string) => Buffer | null;
-    diffForPath: (
-        path: string,
-        cwd: string,
-        untracked: ReadonlySet<string>,
-    ) => string;
+    readDiff: (cwd: string) => string;
+    sourceContextLimits: SourceContextLimits | null;
 };
 
 const runGit = (args: readonly string[], cwd: string): Buffer => {
@@ -87,43 +85,76 @@ const parseGitPaths = (output: Buffer): string[] =>
         .split("\0")
         .filter((path) => path.length > 0);
 
-const collectStagedPaths = (cwd: string): SourcePaths => ({
-    paths: parseGitPaths(
-        runGit(
-            ["diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
-            cwd,
-        ),
-    ),
-    untracked: new Set<string>(),
-});
-
-const collectWorkingTreePaths = (cwd: string): SourcePaths => {
-    const tracked = parseGitPaths(
-        runGit(
-            ["diff", "HEAD", "--name-only", "--diff-filter=ACMR", "-z"],
-            cwd,
-        ),
-    );
-    const untracked = parseGitPaths(
-        runGit(["ls-files", "--others", "--exclude-standard", "-z"], cwd),
-    );
+const collectDiffPaths = (
+    cwd: string,
+    cached: boolean = false,
+): SourcePaths => {
+    const baseArgs = cached ? ["diff", "--cached"] : ["diff"];
 
     return {
-        paths: [...new Set([...tracked, ...untracked])],
-        untracked: new Set(untracked),
+        changedPaths: parseGitPaths(
+            runGit([...baseArgs, "--name-only", "-z"], cwd),
+        ),
+        contextPaths: parseGitPaths(
+            runGit(
+                [...baseArgs, "--name-only", "--diff-filter=ACMR", "-z"],
+                cwd,
+            ),
+        ),
+    };
+};
+
+const collectProjectPaths = (cwd: string): SourcePaths => {
+    const deletedPaths = new Set(
+        parseGitPaths(runGit(["ls-files", "--deleted", "-z"], cwd)),
+    );
+    const paths = [
+        ...new Set(
+            parseGitPaths(
+                runGit(
+                    [
+                        "ls-files",
+                        "--cached",
+                        "--others",
+                        "--exclude-standard",
+                        "-z",
+                    ],
+                    cwd,
+                ),
+            ).filter((path) => !deletedPaths.has(path)),
+        ),
+    ];
+
+    return {
+        changedPaths: paths,
+        contextPaths: paths,
     };
 };
 
 const hasSensitivePathComponent = (path: string): boolean => {
     const normalized = path.toLowerCase().replaceAll("\\", "/");
-    const basename = normalized.split("/").at(-1) ?? normalized;
+    const components = normalized.split("/");
+    const basename = components.at(-1) ?? normalized;
+    const hasSensitiveComponent = components.some(
+        (component) =>
+            component === ".env" ||
+            component.startsWith(".env.") ||
+            [
+                ".aws",
+                ".gnupg",
+                ".ssh",
+                "credentials",
+                "secrets",
+            ].includes(component),
+    );
 
     if (
-        basename === ".env" ||
-        basename.startsWith(".env.") ||
-        basename === "credentials" ||
+        hasSensitiveComponent ||
+        basename === ".git-credentials" ||
+        basename === ".netrc" ||
+        basename === ".npmrc" ||
+        basename === ".pypirc" ||
         basename === "credentials.json" ||
-        basename === "secrets" ||
         basename === "secrets.json" ||
         basename === "id_rsa" ||
         basename === "id_ed25519"
@@ -173,117 +204,61 @@ const readIndexFile = (path: string, cwd: string): Buffer | null => {
 };
 
 const readWorkingTreeFile = (path: string, cwd: string): Buffer | null => {
-    try {
-        const absolutePath = resolve(cwd, path);
-        const stats = lstatSync(absolutePath);
+    const absolutePath = resolve(cwd, path);
+    const stats = lstatSync(absolutePath);
 
-        if (!stats.isFile() || stats.isSymbolicLink()) {
-            return null;
-        }
-
-        return readFileSync(absolutePath);
-    } catch {
-        return null;
-    }
-};
-
-const expectedNoIndexDiffOutput = (error: unknown): Buffer | null => {
-    if (typeof error !== "object" || error === null) {
+    if (!stats.isFile() || stats.isSymbolicLink()) {
         return null;
     }
 
-    const gitError = error as GitExecError;
-
-    return gitError.status === 1 && Buffer.isBuffer(gitError.stdout)
-        ? gitError.stdout
-        : null;
+    return readFileSync(absolutePath);
 };
 
-const stagedDiffForPath = (path: string, cwd: string): string =>
-    runGit(
-        [
-            "diff",
-            "--cached",
-            "--no-ext-diff",
-            "--no-textconv",
-            `--unified=${DIFF_CONTEXT_LINES}`,
-            "--diff-filter=ACMR",
-            "--",
-            path,
-        ],
-        cwd,
-    ).toString("utf8");
-
-const untrackedDiffForPath = (path: string, cwd: string): string => {
-    try {
-        return runGit(
-            [
-                "diff",
-                "--no-index",
-                "--no-ext-diff",
-                "--no-textconv",
-                `--unified=${DIFF_CONTEXT_LINES}`,
-                "--",
-                devNull,
-                path,
-            ],
-            cwd,
-        ).toString("utf8");
-    } catch (error) {
-        const output = expectedNoIndexDiffOutput(error);
-
-        if (output !== null) {
-            return output.toString("utf8");
-        }
-
-        throw error;
-    }
+const DIFF_SOURCE_CONTEXT_LIMITS: SourceContextLimits = {
+    maxFileBytes: MAX_FILE_BYTES,
+    maxTotalBytes: MAX_TOTAL_SOURCE_CONTEXT_BYTES,
 };
 
-const workingTreeDiffForPath = (
-    path: string,
-    cwd: string,
-    untracked: ReadonlySet<string>,
-): string =>
-    untracked.has(path)
-        ? untrackedDiffForPath(path, cwd)
-        : runGit(
-              [
-                  "diff",
-                  "HEAD",
-                  "--no-ext-diff",
-                  "--no-textconv",
-                  `--unified=${DIFF_CONTEXT_LINES}`,
-                  "--diff-filter=ACMR",
-                  "--",
-                  path,
-              ],
-              cwd,
-          ).toString("utf8");
+const gitDiffStrategy: ReviewSourceStrategy = {
+    labels: {
+        change: "git diff",
+        noChanges: "No git diff changes.",
+        noReviewableChanges: "No reviewable git diff source changes.",
+        noDiff: "Git diff produced no output.",
+    },
+    collectPaths: (cwd) => collectDiffPaths(cwd),
+    readFile: readWorkingTreeFile,
+    readDiff: (cwd) => runGit(["diff"], cwd).toString("utf8"),
+    sourceContextLimits: DIFF_SOURCE_CONTEXT_LIMITS,
+};
 
 const sourceStrategies: Record<ReviewSourceName, ReviewSourceStrategy> = {
+    diff: gitDiffStrategy,
+    project: {
+        labels: {
+            change: "project",
+            noChanges: "No project files.",
+            noReviewableChanges: "No reviewable project source files.",
+            noDiff: "Project review does not use a diff.",
+        },
+        collectPaths: collectProjectPaths,
+        readFile: readWorkingTreeFile,
+        readDiff: () => "",
+        sourceContextLimits: null,
+    },
     staged: {
         labels: {
             change: "staged",
             noChanges: "No staged changes.",
             noReviewableChanges: "No reviewable staged source changes.",
-            noDiff: "No reviewable staged diff.",
+            noDiff: "Git diff --cached produced no output.",
         },
-        collectPaths: collectStagedPaths,
+        collectPaths: (cwd) => collectDiffPaths(cwd, true),
         readFile: readIndexFile,
-        diffForPath: (path, cwd) => stagedDiffForPath(path, cwd),
+        readDiff: (cwd) => runGit(["diff", "--cached"], cwd).toString("utf8"),
+        sourceContextLimits: DIFF_SOURCE_CONTEXT_LIMITS,
     },
-    "working-tree": {
-        labels: {
-            change: "working-tree",
-            noChanges: "No working-tree changes.",
-            noReviewableChanges: "No reviewable working-tree source changes.",
-            noDiff: "No reviewable working-tree diff.",
-        },
-        collectPaths: collectWorkingTreePaths,
-        readFile: readWorkingTreeFile,
-        diffForPath: workingTreeDiffForPath,
-    },
+    "working-tree": gitDiffStrategy,
 };
 
 const collectReviewablePaths = (
@@ -331,20 +306,10 @@ const collectReviewablePaths = (
     };
 };
 
-const buildDiff = (
-    paths: readonly string[],
-    cwd: string,
-    strategy: ReviewSourceStrategy,
-    untracked: ReadonlySet<string>,
-): string =>
-    paths
-        .map((path) => strategy.diffForPath(path, cwd, untracked))
-        .filter((diff) => diff.length > 0)
-        .join("\n");
-
 const readSourceContext = (
     paths: readonly string[],
     contents: ReadonlyMap<string, Buffer>,
+    limits: SourceContextLimits | null,
 ): ReviewFileContext[] => {
     const files: ReviewFileContext[] = [];
     let totalBytes = 0;
@@ -356,19 +321,24 @@ const readSourceContext = (
             continue;
         }
 
-        const remaining = MAX_TOTAL_SOURCE_CONTEXT_BYTES - totalBytes;
+        if (limits !== null) {
+            const remaining = limits.maxTotalBytes - totalBytes;
 
-        if (remaining <= 0) {
-            break;
-        }
+            if (remaining <= 0) {
+                break;
+            }
 
-        if (content.length > MAX_FILE_BYTES || content.length > remaining) {
-            files.push({
-                path,
-                content: "",
-                truncated: true,
-            });
-            continue;
+            if (
+                content.length > limits.maxFileBytes ||
+                content.length > remaining
+            ) {
+                files.push({
+                    path,
+                    content: "",
+                    truncated: true,
+                });
+                continue;
+            }
         }
 
         files.push({
@@ -390,16 +360,26 @@ export const collectReviewInput = (
     const strategy = sourceStrategies[source];
     const paths = strategy.collectPaths(cwd);
     const { reviewable, skippedSensitive, skippedGenerated, contents } =
-        collectReviewablePaths(paths.paths, cwd, strategy);
+        collectReviewablePaths(paths.contextPaths, cwd, strategy);
 
     return {
         source,
         labels: strategy.labels,
-        changedPaths: paths.paths,
+        changedPaths: paths.changedPaths,
         reviewablePaths: reviewable,
-        diff: buildDiff(reviewable, cwd, strategy, paths.untracked),
-        sourceContext: readSourceContext(reviewable, contents),
+        diff: strategy.readDiff(cwd),
+        sourceContext: readSourceContext(
+            reviewable,
+            contents,
+            strategy.sourceContextLimits,
+        ),
         skippedSensitive,
         skippedGenerated,
     };
 };
+
+export const collectGitDiffReviewInput = (cwd: string): ReviewInput =>
+    collectReviewInput(cwd, "diff");
+
+export const collectProjectReviewInput = (cwd: string): ReviewInput =>
+    collectReviewInput(cwd, "project");

@@ -1,4 +1,8 @@
-export type ReviewSourceName = "staged" | "working-tree";
+export type ReviewSourceName =
+    | "diff"
+    | "project"
+    | "staged"
+    | "working-tree";
 
 export type ReviewFileContext = {
     path: string;

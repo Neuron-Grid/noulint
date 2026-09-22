@@ -1,6 +1,6 @@
 # Plumbline
 
-Plumbline is a read-only Git change reviewer that uses the TypeSafe AI API and Jev to evaluate Functional Programming and SOLID design questions.
+Plumbline is a read-only Git diff and project-source reviewer that uses the TypeSafe AI API and Jev to evaluate Functional Programming and SOLID design questions.
 
 A Noul value near `1.0` means stronger evidence of a violation, a value near `0.0` means stronger evidence of no violation, and a value near `0.5` means uncertainty.
 
@@ -81,23 +81,33 @@ For continued use, provide `TYPESAFE_API_KEY` through an existing secret manager
 
 ## Usage
 
-Review staged changes in the current Git repository:
+Review the current unstaged tracked changes. The transmitted diff is the UTF-8 text emitted by `git diff`, without filtering or rewriting:
 
 ```zsh
 plumbline
 ```
 
-Review tracked changes relative to `HEAD` plus non-ignored untracked files:
+Review the whole project source:
 
 ```zsh
-plumbline --working-tree
+plumbline --project
 ```
+
+The project review includes tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
+
+Review staged changes using the exact output of `git diff --cached`:
+
+```zsh
+plumbline --staged
+```
+
+`--working-tree` is retained as an alias for the default `git diff` review.
 
 Select another repository:
 
 ```zsh
 plumbline --cwd "/path/to/project"
-plumbline --working-tree --cwd "/path/to/project"
+plumbline --project --cwd "/path/to/project"
 ```
 
 Display metadata without Git or an API key:
@@ -107,9 +117,11 @@ plumbline --help
 plumbline --version
 ```
 
-The default command reviews the Git index. `--working-tree` remains a change review, not a whole-repository audit. Both modes are read-only: Plumbline does not stage, reset, commit, checkout, or modify target files. The working-tree mode assumes that `HEAD` exists.
+All review modes are read-only with respect to the target repository: Plumbline does not stage, reset, commit, checkout, or modify target files. The default diff excludes staged and untracked files, matching `git diff`; use `--staged` for staged changes and `--project` when the complete current project source is required.
 
-An API key is required only when reviewable content must be sent to TypeSafe AI. A repository with no applicable changes exits successfully without making an API request.
+To preserve Git's output, diff reviews honor configured Git diff and text-conversion drivers. Run Plumbline only with trusted repository and user Git configuration, because those helpers may execute programs. Git command output is buffered up to 32 MiB; larger diffs fail instead of being partially sent.
+
+An API key is required only when reviewable content must be sent to TypeSafe AI. A diff review with no corresponding Git diff, or a project with no reviewable source files, exits successfully without making an API request.
 
 ## Results and exit codes
 
@@ -133,13 +145,15 @@ Only `BLOCK` exits with status `1`. The thresholds are Plumbline policy rather t
 A review sends external service TypeSafe AI the review target and related code content, including:
 
 - reviewable file paths;
-- the staged or working-tree diff with 80 lines of unified context;
-- source code for reviewable files up to 128 KiB each and a 512 KiB total source-context budget;
+- in the default mode, the unmodified UTF-8 output of `git diff`;
+- in staged mode, the unmodified UTF-8 output of `git diff --cached`;
+- in project mode, all reviewable tracked and non-ignored source files without the per-file or total source-context truncation used by diff reviews;
+- for diff reviews, related source context up to 128 KiB per file and 512 KiB in total;
 - the evaluation policy and Functional/SOLID questions.
 
-In other words, the diff and source code or other review target content leave the local machine and are processed by the TypeSafe API. Confirm that this is permitted for the repository before running Plumbline.
+In other words, the diff and source code or other review target content leave the local machine and are processed by the TypeSafe API. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Plumbline.
 
-Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded. Common lockfiles, generated directories, minified files, and binary files are also skipped. This filtering is not a substitute for secret scanning: do not place credentials in otherwise reviewable source files.
+Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from source-context and project-source collection. Common lockfiles, generated directories, minified files, symlinks, and binary files are also skipped there. The exact Git diff is deliberately not filtered or rewritten, so it can still contain sensitive or generated content changed in a tracked file. This filtering is not a substitute for secret scanning: inspect `git diff` or `git diff --cached` before sending it, and do not place credentials in otherwise reviewable source files.
 
 The TypeSafe SDK is configured with logging disabled. Plumbline does not print the API key, and API failure messages are redacted against the configured key.
 
