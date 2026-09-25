@@ -18,10 +18,10 @@ export const RELEASE_ARTIFACTS = [
         outputName: "noulint-darwin-arm64",
     },
     {
-        target: "bun-darwin-x64",
-        platform: "darwin",
-        arch: "x64",
-        outputName: "noulint-darwin-x64",
+        target: "bun-linux-arm64",
+        platform: "linux",
+        arch: "arm64",
+        outputName: "noulint-linux-arm64",
     },
     {
         target: "bun-linux-x64",
