@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-
 import {
     releaseChecksumManifestPath,
     type ReleaseArtifact,
@@ -29,7 +27,7 @@ export const calculateReleaseArtifactChecksums = (
     artifacts.map(({ artifact, path, bytes }) => ({
         artifact,
         path,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
+        sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex"),
     }));
 
 export const formatReleaseArtifactChecksum = (

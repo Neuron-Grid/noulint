@@ -4,66 +4,80 @@ Noulint is a read-only Git diff and project-source reviewer that uses the TypeSa
 
 A Noul value near `1.0` means stronger evidence of a violation, a value near `0.0` means stronger evidence of no violation, and a value near `0.5` means uncertainty.
 
+## Supported Platforms
+
+The standalone release supports exactly these OS, architecture, and libc combinations:
+
+| OS | Architecture | libc | Support | Release artifact |
+| --- | --- | --- | --- | --- |
+| macOS | arm64 / Apple Silicon | - | Supported | `noulint-darwin-arm64` |
+| Windows | x64 | - | Supported | `noulint-windows-x64.exe` |
+| Linux | x64 | glibc | Supported | `noulint-linux-x64` |
+| Linux | arm64 / AArch64 | glibc | Supported | `noulint-linux-arm64` |
+| macOS | x64 / Intel | - | Unsupported | - |
+| Linux | x64 | musl | Unsupported | - |
+| Linux | arm64 | musl | Unsupported | - |
+
+Other OSes and CPU architectures, including Windows ARM64, are unsupported. macOS support is **Apple Silicon only**; Intel Macs are not supported, including via Rosetta 2. Linux support is **glibc only**; Alpine Linux/musl is not supported. No minimum OS or glibc version is specified or verified by this repository; a matching artifact is not a guarantee of compatibility with every OS release.
+
 ## Requirements
 
-For the recommended standalone executable:
+To perform a review with the standalone executable, you need Git on `PATH` and access to the target Git repository (a local checkout or a reachable `--cwd` directory). Git is not bundled; Noulint does not enforce a minimum Git version. A review that sends content to TypeSafe AI also needs outbound network access to `https://api.typesafe.ai` and a valid `TYPESAFE_API_KEY` process environment variable. `--version` and `--help` need neither Git nor an API key. Bun and Node.js are **not** needed for the standalone executable or the installers.
 
-- Git available on `PATH`;
-- a TypeSafe API key;
-- network access to the TypeSafe API at `https://api.typesafe.ai`;
-- a binary matching the operating system and architecture.
-
-Bun and Node.js are **not** required to run the standalone executable. Git remains an external dependency and is not embedded in the binary.
+The installers additionally need access to this project's GitLab Release assets over HTTPS (and `curl` plus `shasum` on macOS, or `curl` plus `sha256sum` on Linux). Anonymous downloads require a publicly accessible Release and package assets; a private/restricted GitLab project may require a separate authenticated manual download. The installers do not request credentials.
 
 ## Install a standalone executable
 
-Download the executable and its matching `.sha256` file from the project's GitLab Release. For Apple Silicon macOS with zsh:
+Use the installer from a trusted checkout of this repository and specify an **existing, published** protected release tag. For example, substitute the desired tag for `v0.1.0` (the example does not imply that this tag is already published):
 
-```zsh
-mkdir -p "$HOME/.local/bin"
-
-install -m 0755 \
-    "./noulint-darwin-arm64" \
-    "$HOME/.local/bin/noulint"
-
-export PATH="$HOME/.local/bin:$PATH"
+```sh
+sh scripts/install.sh v0.1.0
 ```
 
-Add the `export PATH=...` line to `~/.zshrc` if `$HOME/.local/bin` is not already on your persistent `PATH`.
+On Windows PowerShell:
 
-Verify the installation without an API key:
+```powershell
+.\scripts\install.ps1 -Version v0.1.0
+```
 
-```zsh
+The shell installer accepts only Apple Silicon macOS or glibc Linux x64/AArch64 and installs to `$HOME/.local/bin/noulint` without sudo. If `$HOME/.local/bin` is not already on `PATH`, it prints an instruction; for example, add `export PATH="$HOME/.local/bin:$PATH"` to your own shell configuration. It does not edit shell configuration. The PowerShell installer accepts Windows x64 only, installs to `$env:LOCALAPPDATA\Noulint\bin\noulint.exe`, and adds that directory to **User PATH** only if not already registered; open a new terminal for the updated PATH. It leaves Machine PATH unchanged.
+
+Both installers download the version-specific GitLab Release executable and its matching `.sha256` file, validate the SHA-256 checksum and version, then replace the installed executable. Failed downloads, unsupported platforms, malformed/mismatched checksums, or invalid tags do not replace an existing executable. They run the installed binary with `--version` and attempt to restore the previous installation if this check fails. They require no Bun, Node.js, or npm.
+
+Verify that the installation is on your PATH (no API key needed):
+
+```sh
 noulint --version
 noulint --help
 ```
 
-Release artifact names are:
+### Manual installation and checksum verification
 
-- `noulint-darwin-arm64`
-- `noulint-darwin-x64`
-- `noulint-linux-x64`
-- `noulint-windows-x64.exe`
+For a manual install, choose **only** the artifact matching the Supported Platforms table, download both that artifact and its `.sha256` sidecar from the same version's [GitLab Release](https://gitlab.com/neuron-grid/noulint/-/releases), and verify them **before** copying the executable into your PATH. For example, on Apple Silicon macOS with the two downloaded files in the current directory:
 
-### Verify the download
-
-Keep the executable and its matching checksum file in the same directory, then run on macOS or Linux:
-
-```zsh
+```sh
 shasum -a 256 -c noulint-darwin-arm64.sha256
+mkdir -p "$HOME/.local/bin"
+install -m 0755 noulint-darwin-arm64 "$HOME/.local/bin/noulint"
+"$HOME/.local/bin/noulint" --version
 ```
 
-For Windows PowerShell:
+On glibc Linux, use `sha256sum -c noulint-linux-x64.sha256` for x64 or `sha256sum -c noulint-linux-arm64.sha256` for AArch64, then `install -m 0755` the verified file as `$HOME/.local/bin/noulint`. Add that directory to PATH yourself if needed. On Windows x64 PowerShell, with both files downloaded to the current directory:
 
 ```powershell
-$expected = (Get-Content .\noulint-windows-x64.exe.sha256).Split()[0]
-$actual = (Get-FileHash .\noulint-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actual -ne $expected) { throw "SHA-256 checksum mismatch" }
+$artifact = 'noulint-windows-x64.exe'
+$line = (Get-Content -LiteralPath "$artifact.sha256" -Raw) -replace '\r?\n\z', ''
+$actual = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($line -cne "$actual  $artifact") { throw 'SHA-256 checksum mismatch or malformed checksum file' }
+$bin = Join-Path $env:LOCALAPPDATA 'Noulint\bin'
+New-Item -ItemType Directory -Force -Path $bin | Out-Null
+Copy-Item -LiteralPath $artifact -Destination (Join-Path $bin 'noulint.exe')
+& (Join-Path $bin 'noulint.exe') --version
 ```
 
-`SHA256SUMS` is also provided for users who download the complete release artifact set. Only trust checksums obtained from the corresponding GitLab Release over a trusted connection.
+For manual Windows installation, add `$env:LOCALAPPDATA\Noulint\bin` to your User PATH if it is not already present. `SHA256SUMS` is also available for the complete release set. Only trust checksums obtained from the corresponding Release over a trusted connection. For replacement/rollback safety, prefer the installers to manual copying.
 
-Public macOS binaries should be signed with an Apple Developer ID and notarized before release. This repository can build the binary, but signing and notarization are intentionally not performed by the build script and require release-owner credentials.
+The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper may require separate release-owner signing/notarization and target-device testing before public production distribution; those steps are outside this release pipeline.
 
 ## Configure the API key
 
@@ -172,8 +186,8 @@ bun --no-env-file run build
 
 ```zsh
 bun --no-env-file run build -- bun-darwin-arm64
-bun --no-env-file run build -- bun-darwin-x64
 bun --no-env-file run build -- bun-linux-x64
+bun --no-env-file run build -- bun-linux-arm64
 bun --no-env-file run build -- bun-windows-x64
 ```
 
@@ -183,13 +197,13 @@ Build every release target with:
 bun --no-env-file run build:release
 ```
 
-After any signing, notarization, stapling, and final runtime tests, generate per-artifact checksum files and `dist/SHA256SUMS` from the final bytes:
+After any optional signing and final runtime tests, generate per-artifact checksum files and `dist/SHA256SUMS` from the final bytes:
 
 ```zsh
 bun --no-env-file run checksums
 ```
 
-Do not modify an artifact after generating its checksum. Cross-compilation can require Bun to download the matching runtime. A successful cross-compile does not prove that the executable works on the destination operating system; each artifact must be tested on that target before publication.
+Do not modify an artifact after generating its checksum. CI cross-builds Linux AArch64 (glibc target `bun-linux-arm64`) on an x64 Linux runner, using Bun's standalone `--compile --target` support. Bun may need to download the target runtime during cross-compilation. A successful build or cross-build is not a successful test of installer behavior or execution on the destination OS/architecture; validate on each target before claiming native runtime support.
 
 The shared build script invokes the equivalent of:
 
@@ -208,6 +222,28 @@ bun --no-env-file build \
 
 `--env=disable` prevents build-time environment values from being inlined. The autoload flags prevent the resulting executable from loading project-local `.env`, `bunfig.toml`, `tsconfig.json`, or `package.json` at runtime. The package version is imported and bundled from this repository's `package.json`; the executable does not need a source checkout or `node_modules` at runtime.
 
+## GitLab CI/CD distribution
+
+The repository-level `.gitlab-ci.yml` uses container-based GitLab runners and provides two pipeline paths:
+
+- branch and merge request pipelines install from `bun.lock`, run the typecheck and test suite, build the Linux x64 executable, and smoke-test `--version` and `--help`;
+- protected version tags such as `v0.1.0` additionally build all four supported release targets in parallel, generate and verify a SHA-256 sidecar for each plus `SHA256SUMS`, upload the complete set to the GitLab Generic Package Registry, and create a GitLab Release whose version-specific assets link to those package files. macOS x64 is not built.
+
+Publishing authenticates with the automatically provided `CI_JOB_TOKEN`; no personal access token or custom CI/CD secret is required. The project must have the Package Registry enabled and a Linux x86-64 Docker or Kubernetes runner capable of using the configured container images.
+
+Before the first release, protect the `v*` tag pattern in **Settings > Repository > Protected tags** and restrict tag creation to release maintainers. Release jobs reject unprotected SemVer tags. The tag must exactly match `v` followed by the version in `package.json`.
+
+For example, after updating and merging `package.json` to version `0.1.0`:
+
+```zsh
+git tag -a v0.1.0 -m "Noulint v0.1.0"
+git push origin v0.1.0
+```
+
+The package version in the Generic Package Registry is the complete tag, including the leading `v`. Build-job artifacts expire after one week; the uploaded package files and GitLab Release links are the durable distribution channel.
+
+The release jobs cross-compile macOS arm64, Windows x64, and Linux AArch64 on Linux x64; CI smoke-tests only the Linux x64 executable. The pipeline verifies builds/checksums, **not** native execution of the other three platforms. It does not sign, notarize, or staple macOS binaries. Destination runtime testing (and signing where applicable) must be performed separately before claiming an executable is verified on that platform; generate checksums from the final bytes.
+
 ## Bun package distribution
 
 The package already defines a Bun-compatible `bin`, a restricted `files` list, a version, and a Bun engine requirement. A published package can therefore be installed by Bun users with the final registry name, for example after an organization-owned scope is selected:
@@ -222,14 +258,14 @@ The Bun package route requires Bun on the user's machine. The standalone executa
 
 ## Release checklist
 
-Before creating a GitLab Release or uploading to a Generic Package Registry:
+Before pushing a release tag, creating a GitLab Release manually, or uploading to a Generic Package Registry:
 
 1. Run the frozen install, tests, typecheck, and formatter/linter checks.
 2. Build all intended targets.
-3. Sign, notarize, and staple public macOS binaries with release-owner credentials.
+3. If macOS signing/notarization is required for your distribution, complete it separately with release-owner credentials before hashing; CI does not do this.
 4. Test each final executable on its actual destination OS/architecture; do not label cross-compilation alone as runtime verification.
 5. Generate and verify each per-artifact `.sha256` file plus `dist/SHA256SUMS`; do not alter artifacts afterward.
 6. Upload binaries and checksums to the GitLab Release or Generic Package Registry.
 7. If publishing to npm, complete the package naming and licensing work described above.
 
-The build scripts do not publish, upload, sign, or notarize anything.
+The build scripts themselves do not publish, upload, sign, or notarize anything. The GitLab pipeline performs publication only for matching protected release tags.

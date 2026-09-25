@@ -1,0 +1,226 @@
+workflow:
+    rules:
+        - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+        - if: "$CI_COMMIT_TAG"
+        - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+          when: never
+        - if: "$CI_COMMIT_BRANCH"
+
+stages:
+    - verify
+    - build
+    - checksum
+    - publish
+    - release
+
+variables:
+    PACKAGE_NAME: "noulint"
+    RELEASE_TAG_PATTERN: '/^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/'
+
+default:
+    image: "oven/bun:1.4.2"
+    interruptible: true
+    before_script:
+        - bun install --frozen-lockfile --cache-dir .cache/bun
+    cache:
+        key:
+            files:
+                - bun.lock
+        paths:
+            - .cache/bun/
+
+.release-only:
+    interruptible: false
+    rules:
+        - if: '$CI_COMMIT_TAG =~ $RELEASE_TAG_PATTERN && $CI_COMMIT_REF_PROTECTED == "true"'
+
+verify:
+    stage: verify
+    script:
+        - bun --no-env-file run typecheck
+        - bun --no-env-file test
+
+release:validate:
+    stage: verify
+    image: "oven/bun:1.4.2"
+    interruptible: false
+    before_script: []
+    rules:
+        - if: "$CI_COMMIT_TAG =~ $RELEASE_TAG_PATTERN"
+    script:
+        - |
+            if [ "$CI_COMMIT_REF_PROTECTED" != "true" ]; then
+                echo "Release tags must be protected. Protect v* in the GitLab project settings." >&2
+                exit 1
+            fi
+        - |
+            bun --no-env-file -e '
+                const metadata = await Bun.file("package.json").json();
+                const expectedTag = `v${metadata.version}`;
+                const actualTag = process.env.CI_COMMIT_TAG;
+
+                if (actualTag !== expectedTag) {
+                    console.error(
+                        `Release tag ${actualTag} does not match package.json version ${expectedTag}.`,
+                    );
+                    process.exit(1);
+                }
+            '
+
+build:linux:
+    stage: build
+    needs:
+        - job: verify
+          artifacts: false
+    rules:
+        - if: "$CI_COMMIT_TAG"
+          when: never
+        - when: on_success
+    script:
+        - bun --no-env-file run build -- bun-linux-x64
+        - ./dist/noulint-linux-x64 --version
+        - ./dist/noulint-linux-x64 --help >/dev/null
+
+release:build:
+    extends: .release-only
+    stage: build
+    needs:
+        - job: verify
+          artifacts: false
+        - job: release:validate
+          artifacts: false
+    parallel:
+        matrix:
+            - BUN_TARGET: "bun-darwin-arm64"
+              ARTIFACT_NAME: "noulint-darwin-arm64"
+            - BUN_TARGET: "bun-linux-arm64"
+              ARTIFACT_NAME: "noulint-linux-arm64"
+            - BUN_TARGET: "bun-linux-x64"
+              ARTIFACT_NAME: "noulint-linux-x64"
+            - BUN_TARGET: "bun-windows-x64"
+              ARTIFACT_NAME: "noulint-windows-x64.exe"
+    script:
+        - bun --no-env-file run build -- "$BUN_TARGET"
+        - test -s "dist/$ARTIFACT_NAME"
+        - |
+            if [ "$BUN_TARGET" = "bun-linux-x64" ]; then
+                test "$(./dist/noulint-linux-x64 --version)" = "noulint ${CI_COMMIT_TAG#v}"
+                ./dist/noulint-linux-x64 --help >/dev/null
+            fi
+    artifacts:
+        name: "$CI_PROJECT_NAME-$CI_COMMIT_TAG-$BUN_TARGET"
+        paths:
+            - "dist/$ARTIFACT_NAME"
+        expire_in: 1 week
+
+release:checksums:
+    extends: .release-only
+    stage: checksum
+    needs:
+        - job: release:build
+          artifacts: true
+    script:
+        - bun --no-env-file run checksums
+        - (cd dist && sha256sum --check SHA256SUMS)
+    artifacts:
+        name: "$CI_PROJECT_NAME-$CI_COMMIT_TAG-checksums"
+        paths:
+            - dist/*.sha256
+            - dist/SHA256SUMS
+        expire_in: 1 week
+
+publish:package:
+    extends: .release-only
+    inherit:
+        default: false
+    stage: publish
+    image:
+        name: "curlimages/curl:8.12.1"
+        entrypoint: [""]
+    needs:
+        - job: release:build
+          artifacts: true
+        - job: release:checksums
+          artifacts: true
+    resource_group: "release-$CI_COMMIT_TAG"
+    script:
+        - |
+            for file in \
+                dist/noulint-darwin-arm64 \
+                dist/noulint-darwin-arm64.sha256 \
+                dist/noulint-linux-arm64 \
+                dist/noulint-linux-arm64.sha256 \
+                dist/noulint-linux-x64 \
+                dist/noulint-linux-x64.sha256 \
+                dist/noulint-windows-x64.exe \
+                dist/noulint-windows-x64.exe.sha256 \
+                dist/SHA256SUMS
+            do
+                if [ ! -s "$file" ]; then
+                    echo "Missing release artifact: $file" >&2
+                    exit 1
+                fi
+
+                filename="${file##*/}"
+                echo "Uploading $filename"
+                curl --fail-with-body --location \
+                    --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+                    --upload-file "$file" \
+                    "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/$filename"
+            done
+
+release:gitlab:
+    extends: .release-only
+    inherit:
+        default: false
+    stage: release
+    image:
+        name: "registry.gitlab.com/gitlab-org/cli:latest"
+        entrypoint: [""]
+    needs:
+        - job: publish:package
+          artifacts: false
+    script:
+        - echo "Creating GitLab Release $CI_COMMIT_TAG"
+    release:
+        tag_name: "$CI_COMMIT_TAG"
+        name: "Noulint $CI_COMMIT_TAG"
+        description: "Standalone executables and SHA-256 checksums for Noulint $CI_COMMIT_TAG. See the README release checklist for macOS signing requirements."
+        assets:
+            links:
+                - name: "noulint-darwin-arm64"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/noulint-darwin-arm64"
+                  filepath: "/noulint-darwin-arm64"
+                  link_type: "package"
+                - name: "noulint-darwin-arm64.sha256"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/noulint-darwin-arm64.sha256"
+                  filepath: "/noulint-darwin-arm64.sha256"
+                  link_type: "package"
+                - name: "noulint-linux-arm64"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/noulint-linux-arm64"
+                  filepath: "/noulint-linux-arm64"
+                  link_type: "package"
+                - name: "noulint-linux-arm64.sha256"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/noulint-linux-arm64.sha256"
+                  filepath: "/noulint-linux-arm64.sha256"
+                  link_type: "package"
+                - name: "noulint-linux-x64"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/noulint-linux-x64"
+                  filepath: "/noulint-linux-x64"
+                  link_type: "package"
+                - name: "noulint-linux-x64.sha256"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/noulint-linux-x64.sha256"
+                  filepath: "/noulint-linux-x64.sha256"
+                  link_type: "package"
+                - name: "noulint-windows-x64.exe"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/noulint-windows-x64.exe"
+                  filepath: "/noulint-windows-x64.exe"
+                  link_type: "package"
+                - name: "noulint-windows-x64.exe.sha256"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/noulint-windows-x64.exe.sha256"
+                  filepath: "/noulint-windows-x64.exe.sha256"
+                  link_type: "package"
+                - name: "SHA256SUMS"
+                  url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/$PACKAGE_NAME/$CI_COMMIT_TAG/SHA256SUMS"
+                  filepath: "/SHA256SUMS"
+                  link_type: "package"
