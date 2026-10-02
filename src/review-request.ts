@@ -1,4 +1,5 @@
 import { type EntryType, type Fetch, TypeSafeClient } from "@typesafe-ai/sdk";
+import { resolveApiUrl } from "./api-config.ts";
 import {
     printReviewResult,
     type ReviewOutcome,
@@ -10,10 +11,10 @@ import { PROJECT_QUESTIONS, QUESTIONS } from "./rules.ts";
 type ReviewRequestOptions = {
     input: ReviewInput;
     apiKey: string;
+    apiUrl?: string;
     fetch?: Fetch;
 };
 
-const TYPESAFE_BASE_URL = "https://api.typesafe.ai";
 const TYPESAFE_MODEL = "jev-latest";
 
 const errorMessage = (error: unknown): string =>
@@ -86,17 +87,22 @@ const buildReviewState = (input: ReviewInput): EntryType => {
 export const runReviewRequest = async ({
     input,
     apiKey,
+    apiUrl,
     fetch,
 }: ReviewRequestOptions): Promise<ReviewOutcome> => {
     const resolvedApiKey = apiKey.trim();
     let result: ReviewResult;
 
     try {
+        const requestFetch: Fetch =
+            fetch ?? ((input, init) => globalThis.fetch(input, init));
+        const safeFetch: Fetch = (input, init) =>
+            requestFetch(input, { ...init, redirect: "error" });
         const client = new TypeSafeClient({
             apiKey: resolvedApiKey,
-            baseURL: TYPESAFE_BASE_URL,
+            baseURL: resolveApiUrl(apiUrl),
             defaultModel: TYPESAFE_MODEL,
-            fetch,
+            fetch: safeFetch,
             logLevel: "off",
         });
         result = await client.systemOne({

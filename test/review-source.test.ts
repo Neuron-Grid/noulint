@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { collectReviewInput } from "../src/review-source.ts";
+import { runReview } from "../src/review.ts";
 import {
     runGit,
     withTemporaryRepository,
@@ -123,6 +124,188 @@ test("project input includes all reviewable source without diff context limits",
         expect(input.skippedSensitive).toContain("secrets/token.ts");
         expect(input.skippedGenerated).toContain("dist/generated.js");
         expect(input.skippedGenerated).toContain("binary.dat");
+    });
+});
+
+test("Git ignore rules exclude tracked and untracked content in every source mode", () => {
+    withTemporaryRepository((cwd) => {
+        mkdirSync(join(cwd, "nested"));
+        writeFileSync(join(cwd, ".gitignore"), "tracked.ts\nforced.ts\nuntracked-ignore.ts\n");
+        writeFileSync(join(cwd, "nested", ".gitignore"), "*.ts\n!keep.ts\n");
+        const ignoredPaths = ["tracked.ts", "forced.ts", "nested/hidden.ts"];
+        const allowedPaths = ["public.ts", "nested/keep.ts"];
+
+        for (const path of ignoredPaths) {
+            writeFileSync(join(cwd, path), "IGNORED_INDEX_CONTENT\n");
+        }
+        for (const path of allowedPaths) {
+            writeFileSync(join(cwd, path), "export const visible = 2;\n");
+        }
+        runGit(cwd, ["add", "-f", "--", ...ignoredPaths, ...allowedPaths]);
+        for (const path of ignoredPaths) {
+            writeFileSync(join(cwd, path), "IGNORED_WORKTREE_CONTENT\n");
+        }
+        for (const path of allowedPaths) {
+            writeFileSync(join(cwd, path), "export const visible = 3;\n");
+        }
+        writeFileSync(join(cwd, "untracked-ignore.ts"), "IGNORED_UNTRACKED_CONTENT\n");
+
+        for (const source of ["diff", "staged", "project", "working-tree"] as const) {
+            const input = collectReviewInput(cwd, source);
+
+            for (const path of [...ignoredPaths, "untracked-ignore.ts"]) {
+                expect(input.changedPaths).not.toContain(path);
+                expect(input.reviewablePaths).not.toContain(path);
+            }
+            for (const path of allowedPaths) {
+                expect(input.reviewablePaths).toContain(path);
+            }
+            expect(JSON.stringify(input)).not.toContain("IGNORED_INDEX_CONTENT");
+            expect(JSON.stringify(input)).not.toContain("IGNORED_WORKTREE_CONTENT");
+            expect(JSON.stringify(input)).not.toContain("IGNORED_UNTRACKED_CONTENT");
+            expect(input.sourceContext.find((file) => file.path === "public.ts")?.content)
+                .toBe(source === "staged" ? "export const visible = 2;\n" : "export const visible = 3;\n");
+        }
+    });
+});
+
+test("standard Git excludes also apply to tracked project files", () => {
+    withTemporaryRepository((cwd) => {
+        const globalExcludes = join(cwd, ".git", "test-excludes");
+        writeFileSync(globalExcludes, "global-private.ts\n");
+        writeFileSync(join(cwd, ".git", "info", "exclude"), "info-private.ts\n");
+        runGit(cwd, ["config", "core.excludesFile", globalExcludes]);
+        for (const path of ["global-private.ts", "info-private.ts"]) {
+            writeFileSync(join(cwd, path), "IGNORED_STANDARD_CONTENT\n");
+            runGit(cwd, ["add", "-f", "--", path]);
+        }
+
+        const input = collectReviewInput(cwd, "project");
+
+        expect(input.reviewablePaths).toEqual(["tracked.ts"]);
+        expect(JSON.stringify(input)).not.toContain("IGNORED_STANDARD_CONTENT");
+    });
+});
+
+test("ignored-only diffs do not invoke textconv or require an API key", async () => {
+    for (const source of ["diff", "staged", "working-tree"] as const) {
+        const outcome = await withTemporaryRepository((cwd) => {
+            writeFileSync(join(cwd, ".gitignore"), "tracked.ts\n");
+            writeFileSync(join(cwd, ".gitattributes"), "tracked.ts diff=forbidden\n");
+            runGit(cwd, ["config", "diff.forbidden.textconv", "noulint-must-not-read-ignored-content"]);
+            writeFileSync(join(cwd, "tracked.ts"), "IGNORED_CONTENT\n");
+            if (source === "staged") {
+                runGit(cwd, ["add", "-f", "tracked.ts"]);
+            }
+
+            const input = collectReviewInput(cwd, source);
+            expect(input.changedPaths).toEqual([]);
+            expect(input.sourceContext).toEqual([]);
+            expect(input.diff).toBe("");
+            return runReview({ cwd, source });
+        });
+
+        expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+    }
+});
+
+test("mixed diffs never invoke a textconv driver for an ignored path", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, ".gitignore"), "tracked.ts\n");
+        writeFileSync(join(cwd, ".gitattributes"), "tracked.ts diff=forbidden\n");
+        runGit(cwd, ["config", "diff.forbidden.textconv", "noulint-must-not-read-ignored-content"]);
+        writeFileSync(join(cwd, "tracked.ts"), "IGNORED_INDEX_CONTENT\n");
+        writeFileSync(join(cwd, "public.ts"), "export const visible = 2;\n");
+        runGit(cwd, ["add", "-f", "--", "tracked.ts", "public.ts"]);
+        writeFileSync(join(cwd, "tracked.ts"), "IGNORED_WORKTREE_CONTENT\n");
+        writeFileSync(join(cwd, "public.ts"), "export const visible = 3;\n");
+
+        for (const source of ["diff", "staged"] as const) {
+            const input = collectReviewInput(cwd, source);
+
+            expect(input.changedPaths).toEqual(["public.ts"]);
+            expect(input.diff).toContain("export const visible");
+            expect(input.diff).not.toContain("IGNORED_");
+        }
+    });
+});
+
+test("a project containing only ignored files needs no API key", async () => {
+    const outcome = await withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, ".gitignore"), "*\n");
+        const input = collectReviewInput(cwd, "project");
+
+        expect(input.changedPaths).toEqual([]);
+        expect(input.sourceContext).toEqual([]);
+        return runReview({ cwd, source: "project" });
+    });
+
+    expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+});
+
+test("ignored deletions are excluded even after removal from the index", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, ".gitignore"), "tracked.ts\n");
+        rmSync(join(cwd, "tracked.ts"));
+
+        expect(collectReviewInput(cwd, "diff").diff).toBe("");
+        runGit(cwd, ["add", "--update"]);
+        const staged = collectReviewInput(cwd, "staged");
+
+        expect(staged.changedPaths).toEqual([]);
+        expect(staged.sourceContext).toEqual([]);
+        expect(staged.diff).toBe("");
+    });
+});
+
+test("renames check both the old and new path against ignore rules", () => {
+    for (const ignored of ["tracked.ts", "renamed.ts"]) {
+        withTemporaryRepository((cwd) => {
+            writeFileSync(join(cwd, ".gitignore"), `${ignored}\n`);
+            renameSync(join(cwd, "tracked.ts"), join(cwd, "renamed.ts"));
+            runGit(cwd, ["add", "-f", "--", "tracked.ts", "renamed.ts"]);
+
+            const input = collectReviewInput(cwd, "staged");
+            const allowed = ignored === "tracked.ts" ? "renamed.ts" : "tracked.ts";
+
+            expect(input.changedPaths).toEqual([allowed]);
+            expect(input.diff).toContain(`diff --git a/${allowed} b/${allowed}`);
+            expect(input.diff).not.toContain(ignored);
+            expect(input.diff).not.toContain("rename from");
+        });
+    }
+});
+
+test("an allowed file replaced by a directory cannot include ignored descendants", () => {
+    withTemporaryRepository((cwd) => {
+        rmSync(join(cwd, "tracked.ts"));
+        mkdirSync(join(cwd, "tracked.ts"));
+        writeFileSync(join(cwd, ".gitignore"), "/tracked.ts/private.ts\n");
+        writeFileSync(join(cwd, "tracked.ts", "private.ts"), "IGNORED_DESCENDANT_CONTENT\n");
+        runGit(cwd, ["add", "-f", "--", "tracked.ts"]);
+
+        const input = collectReviewInput(cwd, "staged");
+
+        expect(input.changedPaths).toEqual(["tracked.ts"]);
+        expect(input.diff).toContain("deleted file mode");
+        expect(input.diff).not.toContain("private.ts");
+        expect(JSON.stringify(input)).not.toContain("IGNORED_DESCENDANT_CONTENT");
+    });
+});
+
+test("ignored pathspecs are literal and do not exclude similarly named allowed files", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, ".gitignore"), "odd*.ts\n!odd1.ts\nspace name.ts\n");
+        writeFileSync(join(cwd, "odd[1].ts"), "IGNORED_LITERAL_CONTENT\n");
+        writeFileSync(join(cwd, "space name.ts"), "IGNORED_SPACE_CONTENT\n");
+        writeFileSync(join(cwd, "odd1.ts"), "export const visible = true;\n");
+        runGit(cwd, ["add", "-f", "--", "odd[1].ts", "odd1.ts", "space name.ts"]);
+
+        const input = collectReviewInput(cwd, "staged");
+
+        expect(input.changedPaths).toEqual(["odd1.ts"]);
+        expect(input.diff).toContain("export const visible = true;");
+        expect(input.diff).not.toContain("IGNORED_");
     });
 });
 

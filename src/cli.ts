@@ -3,6 +3,7 @@
 import { resolve } from "node:path";
 
 import packageMetadata from "../package.json" with { type: "json" };
+import { resolveApiConfig } from "./api-config.ts";
 import { HELP, parseCliOptions } from "./cli-options.ts";
 import {
     type ReviewOutcome,
@@ -44,14 +45,14 @@ export const main = async (
     }
 
     try {
+        const apiConfig = resolveApiConfig(environment);
         const requestedCwd = resolve(processCwd, parsed.options.cwd);
         const repositoryRoot = resolveGitRoot(requestedCwd);
-        const apiKey = environment.TYPESAFE_API_KEY?.trim();
 
         return await review({
             cwd: repositoryRoot,
-            apiKey,
             source: parsed.options.source,
+            ...apiConfig,
         });
     } catch (error) {
         return cliError(errorMessage(error));

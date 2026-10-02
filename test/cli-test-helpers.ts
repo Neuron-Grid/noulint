@@ -12,15 +12,19 @@ type RunCliOptions = {
     environment?: NodeJS.ProcessEnv;
 };
 
-const withoutApiKey = (environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+export const withoutApiCredentials = (
+    environment: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv => {
     const sanitized = { ...environment };
     delete sanitized.TYPESAFE_API_KEY;
+    delete sanitized.NOULINT_API_URL;
+    delete sanitized.NOULINT_API_KEY;
     return sanitized;
 };
 
 export const createCliRunner = (runtime: CliRuntime) => {
     const cliPath = join(runtime.projectRoot, "src", "cli.ts");
-    const baseEnvironment = withoutApiKey(runtime.environment);
+    const baseEnvironment = withoutApiCredentials(runtime.environment);
 
     return (args: readonly string[], options: RunCliOptions = {}) =>
         spawnSync(runtime.executable, ["--no-env-file", cliPath, ...args], {

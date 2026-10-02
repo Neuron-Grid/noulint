@@ -1,3 +1,5 @@
+import type { ApiKeyEnvironmentVariable } from "../api-config.ts";
+
 export type ReviewSourceName =
     | "diff"
     | "project"
@@ -43,5 +45,7 @@ export type ReviewInput = {
 export type ReviewOptions = {
     cwd: string;
     apiKey?: string;
+    apiKeyEnvironmentVariable?: ApiKeyEnvironmentVariable;
+    apiUrl?: string;
     source: ReviewSourceName;
 };

@@ -6,20 +6,24 @@ export const HELP = `Usage:
   noulint --project [path]
   noulint --staged [path]
 
-Review the exact output of git diff by default. Use --project to review all
-tracked and non-ignored project source files without modifying Git state.
+Review git diff by default, excluding Git-ignored paths. Use --project to review
+all non-ignored project source files without modifying Git state.
 
 Options:
   -C, --cwd <path>  Review the repository at <path>
   --project         Review the whole project source
-  --staged          Review the exact output of git diff --cached
+  --staged          Review git diff --cached, excluding ignored paths
   --working-tree    Alias for the default git diff review
   -h, --help        Show this help
   --version         Show the Noulint version
 
-Set TYPESAFE_API_KEY in the environment before a review is required.
-Sensitive paths, generated files, dependency metadata, and binaries are excluded
-from source context. The git diff itself is sent unchanged.
+By default, use TYPESAFE_API_KEY with https://api.typesafe.ai (jev-latest).
+To change the endpoint, set NOULINT_API_URL (HTTPS base URL) and NOULINT_API_KEY.
+Custom endpoints must support the TypeSafe API; redirects are not followed.
+Review targets resolve to a Git root containing a .git directory or file.
+Git ignore rules apply to all diff and source content, including tracked files.
+Sensitive paths, generated files, dependency metadata, and binaries are also
+excluded from source context, but can still appear in non-ignored diffs.
 `;
 
 type CliAction = "help" | "review" | "version";

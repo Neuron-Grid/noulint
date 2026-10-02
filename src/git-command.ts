@@ -7,15 +7,17 @@ type GitExecError = {
 export type GitRunner = (
     args: readonly string[],
     cwd: string,
+    input?: Buffer,
 ) => Buffer;
 
-export const runGit: GitRunner = (args, cwd) => {
+export const runGit: GitRunner = (args, cwd, input) => {
     try {
         return execFileSync("git", [...args], {
             cwd,
             encoding: "buffer",
             maxBuffer: 32 * 1024 * 1024,
-            stdio: ["ignore", "pipe", "pipe"],
+            input,
+            stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
     } catch (error) {
         if ((error as GitExecError).code === "ENOENT") {

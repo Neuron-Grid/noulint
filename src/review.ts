@@ -24,6 +24,8 @@ const reviewError = (message: string): ReviewOutcome => ({
 export const runReview = async ({
     cwd,
     apiKey,
+    apiKeyEnvironmentVariable,
+    apiUrl,
     source,
 }: ReviewOptions): Promise<ReviewOutcome> => {
     let input: ReviewInput;
@@ -71,13 +73,17 @@ export const runReview = async ({
     const resolvedApiKey = apiKey?.trim();
 
     if (!resolvedApiKey) {
+        const keyEnvironmentVariable =
+            apiKeyEnvironmentVariable ??
+            (apiUrl === undefined ? "TYPESAFE_API_KEY" : "NOULINT_API_KEY");
         return reviewError(
-            'Missing TYPESAFE_API_KEY. Set it in the environment (for example, export TYPESAFE_API_KEY="...").',
+            `Missing ${keyEnvironmentVariable}. Set it in the environment before a review is required.`,
         );
     }
 
     return runReviewRequest({
         input,
         apiKey: resolvedApiKey,
+        apiUrl,
     });
 };

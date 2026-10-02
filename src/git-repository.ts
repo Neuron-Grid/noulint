@@ -3,6 +3,7 @@ import { statSync } from "node:fs";
 import { runGit } from "./git-command.ts";
 import {
     collectDiffPaths as collectDiffPathsWith,
+    collectIgnoredPaths as collectIgnoredPathsWith,
     collectProjectPaths as collectProjectPathsWith,
     type SourcePaths,
 } from "./git-paths.ts";
@@ -21,3 +22,6 @@ export const collectDiffPaths = (
 
 export const collectProjectPaths = (cwd: string): SourcePaths =>
     collectProjectPathsWith(cwd, runGit);
+
+export const collectIgnoredPaths = (paths: readonly string[], cwd: string) =>
+    collectIgnoredPathsWith(paths, cwd, runGit);

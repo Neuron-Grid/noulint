@@ -1,6 +1,6 @@
 # Noulint
 
-Noulint is a read-only Git diff and project-source reviewer that uses the TypeSafe AI API and Jev to evaluate Functional Programming and SOLID design questions.
+Noulint is a read-only Git diff and project-source reviewer that uses the TypeSafe AI API and Jev by default to evaluate Functional Programming and SOLID design questions.
 
 A Noul value near `1.0` means stronger evidence of a violation, a value near `0.0` means stronger evidence of no violation, and a value near `0.5` means uncertainty.
 
@@ -22,7 +22,7 @@ Other OSes and CPU architectures, including Windows ARM64, are unsupported. macO
 
 ## Requirements
 
-To perform a review with the standalone executable, you need Git on `PATH` and access to the target Git repository (a local checkout or a reachable `--cwd` directory). Git is not bundled; Noulint does not enforce a minimum Git version. A review that sends content to TypeSafe AI also needs outbound network access to `https://api.typesafe.ai` and a valid `TYPESAFE_API_KEY` process environment variable. `--version` and `--help` need neither Git nor an API key. Bun and Node.js are **not** needed for the standalone executable or the installers.
+To perform a review with the standalone executable, you need Git on `PATH` and access to the target Git repository (a local checkout or a reachable `--cwd` directory). Git is not bundled; Noulint does not enforce a minimum Git version. A review that sends content also needs outbound network access to the configured API endpoint and its API key. The defaults are `https://api.typesafe.ai` and the `TYPESAFE_API_KEY` process environment variable. `--version` and `--help` need neither Git nor an API key. Bun and Node.js are **not** needed for the standalone executable or the installers.
 
 The installers additionally need access to this project's GitLab Release assets over HTTPS (and `curl` plus `shasum` on macOS, or `curl` plus `sha256sum` on Linux). Anonymous downloads require a publicly accessible Release and package assets; a private/restricted GitLab project may require a separate authenticated manual download. The installers do not request credentials.
 
@@ -79,9 +79,9 @@ For manual Windows installation, add `$env:LOCALAPPDATA\Noulint\bin` to your Use
 
 The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper may require separate release-owner signing/notarization and target-device testing before public production distribution; those steps are outside this release pipeline.
 
-## Configure the API key
+## Configure the API endpoint and key
 
-Noulint reads the key only from the `TYPESAFE_API_KEY` process environment variable. It does not accept an API key argument and the standalone build does not auto-load `.env` or `bunfig.toml`. The API endpoint is pinned to `https://api.typesafe.ai` and the model alias to `jev-latest`; environment variables cannot redirect the key or review payload to another endpoint.
+By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY`. The model remains `jev-latest`. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`.
 
 For a safe temporary zsh input that does not place the key in shell history:
 
@@ -91,11 +91,24 @@ printf '\n'
 export TYPESAFE_API_KEY
 ```
 
-For continued use, provide `TYPESAFE_API_KEY` through an existing secret manager, CI/CD protected variable, or another environment-injection mechanism appropriate to your system. Do not commit the key or put it in command-line arguments.
+For continued use, provide the key through an existing secret manager, CI/CD protected variable, or another environment-injection mechanism appropriate to your system. Do not commit the key or put it in command-line arguments.
+
+You can choose any trusted endpoint that meets the HTTPS URL requirements and API protocol below. There is no provider allowlist. Explicitly set both of these process environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `NOULINT_API_URL` | HTTPS base URL, optionally including a port and a base path. |
+| `NOULINT_API_KEY` | Key for that endpoint. `TYPESAFE_API_KEY` is never used as a fallback when `NOULINT_API_URL` is set. |
+
+A nonempty `NOULINT_API_KEY` without `NOULINT_API_URL` is a configuration error. An explicitly empty or invalid URL is also an error. A missing or blank key is an error only when content needs sending.
+
+The URL must be absolute HTTPS. Credentials in the URL, queries, fragments, whitespace, control characters, backslashes, and invalid ports are rejected. Redirects are not followed, including redirects from the default endpoint. HTTPS IP literals, private-network hosts, valid custom ports, and base paths are allowed; DNS destinations are not restricted. Use only an endpoint you trust to receive both its key and the repository's code. Plain HTTP, including local HTTP development servers, is not supported.
+
+The endpoint must accept the TypeSafe SDK protocol: a Bearer-authenticated `POST` to `<base URL>/v1/systemone`, with `model`, `state`, and `questions`, returning TypeSafe-compatible answers with Noul values, model, and usage. Trailing slashes on the base URL are removed. Endpoints implementing this protocol need no provider-specific integration. Changing the URL and key does not translate other request or response formats.
 
 ## Usage
 
-Review the current unstaged tracked changes. The transmitted diff is the UTF-8 text emitted by `git diff`, without filtering or rewriting:
+Review the current unstaged tracked changes, excluding paths matched by Git ignore rules before Git reads their contents. The transmitted diff is the UTF-8 text emitted by Git for the remaining paths:
 
 ```zsh
 noulint
@@ -107,9 +120,9 @@ Review the whole project source:
 noulint --project
 ```
 
-The project review includes tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
+The project review starts with tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Git ignore rules also exclude tracked files, including files added with `git add -f`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
 
-Review staged changes using the exact output of `git diff --cached`:
+Review staged changes using `git diff --cached`, with ignored paths excluded:
 
 ```zsh
 noulint --staged
@@ -117,12 +130,16 @@ noulint --staged
 
 `--working-tree` is retained as an alias for the default `git diff` review.
 
+All review modes use the current working tree's Git ignore rules, even when reviewing staged contents. Nested `.gitignore` files, negation rules, `.git/info/exclude`, and configured global excludes follow Git's own semantics. Ignored paths are excluded from both diff text and supplementary source context. When ignored paths must be excluded from a diff, rename/copy detection is disabled to avoid reading them as similarity sources; an allowed rename can appear as a deletion and an addition. Non-UTF-8 file paths cause an error rather than an unreliable ignore match.
+
 Select another repository:
 
 ```zsh
 noulint --cwd "/path/to/project"
 noulint --project --cwd "/path/to/project"
 ```
+
+A review target must resolve to a Git working-tree root containing a `.git` directory or file. Subdirectory targets resolve to the enclosing repository root and review that whole repository, not only the subdirectory. Git worktrees with a `.git` file are accepted; non-repositories, bare repositories, and roots without `.git` fail with exit code `2` in every review mode.
 
 Display metadata without Git or an API key:
 
@@ -133,9 +150,9 @@ noulint --version
 
 All review modes are read-only with respect to the target repository: Noulint does not stage, reset, commit, checkout, or modify target files. The default diff excludes staged and untracked files, matching `git diff`; use `--staged` for staged changes and `--project` when the complete current project source is required.
 
-To preserve Git's output, diff reviews honor configured Git diff and text-conversion drivers. Run Noulint only with trusted repository and user Git configuration, because those helpers may execute programs. Git command output is buffered up to 32 MiB; larger diffs fail instead of being partially sent.
+For included paths, diff reviews honor configured Git diff and text-conversion drivers. Run Noulint only with trusted repository and user Git configuration, because those helpers may execute programs. Git command output is buffered up to 32 MiB; larger diffs fail instead of being partially sent.
 
-An API key is required only when reviewable content must be sent to TypeSafe AI. A diff review with no corresponding Git diff, or a project with no reviewable source files, exits successfully without making an API request.
+An API key is required only when reviewable content must be sent to the configured endpoint. A diff review with no remaining Git diff after ignore filtering, or a project with no reviewable source files, exits successfully without making an API request.
 
 ## Results and exit codes
 
@@ -150,24 +167,25 @@ An API key is required only when reviewable content must be sent to TypeSafe AI.
 | ---: | --- |
 | `0` | The command completed without a blocking result. |
 | `1` | At least one question produced a `BLOCK` result. |
-| `2` | Configuration, Git, CLI input, or the TypeSafe API request failed. |
+| `2` | Configuration, Git, CLI input, or the API request failed. |
 
 Only `BLOCK` exits with status `1`. The thresholds are Noulint policy rather than TypeSafe defaults and should be calibrated before use as a hard merge gate.
 
-## Privacy and data sent to TypeSafe AI
+## Privacy and data sent to the API
 
-A review sends external service TypeSafe AI the review target and related code content, including:
+A review sends the configured endpoint (TypeSafe AI by default) the review target and related code content, including:
 
 - reviewable file paths;
-- in the default mode, the unmodified UTF-8 output of `git diff`;
-- in staged mode, the unmodified UTF-8 output of `git diff --cached`;
-- in project mode, all reviewable tracked and non-ignored source files without the per-file or total source-context truncation used by diff reviews;
+- in diff modes, Git's UTF-8 diff output after excluding ignored paths (unstaged by default, cached with `--staged`);
+- in project mode, all reviewable, non-ignored source files without the per-file or total source-context truncation used by diff reviews;
 - for diff reviews, related source context up to 128 KiB per file and 512 KiB in total;
 - the evaluation policy and Functional/SOLID questions.
 
-In other words, the diff and source code or other review target content leave the local machine and are processed by the TypeSafe API. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Noulint.
+The diff and source code leave the local machine and are processed by the configured API. Setting `NOULINT_API_URL` changes where the code and its configured API key are sent. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Noulint.
 
-Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from source-context and project-source collection. Common lockfiles, generated directories, minified files, symlinks, and binary files are also skipped there. The exact Git diff is deliberately not filtered or rewritten, so it can still contain sensitive or generated content changed in a tracked file. This filtering is not a substitute for secret scanning: inspect `git diff` or `git diff --cached` before sending it, and do not place credentials in otherwise reviewable source files.
+Paths matched by Git ignore rules are excluded before source contents or diff text are collected. Paths named like `.env`, credentials, private keys, keystores, and secret files are also excluded from source-context and project-source collection. Common lockfiles, generated directories, minified files, and binary files are skipped there. Working-tree symlinks are skipped; staged context reads index entries, which can include a symlink's link text without following it.
+
+The filename-based sensitive/generated exclusions apply to supplementary source and project source, not to diff text. A non-ignored tracked file's diff can still contain sensitive or generated content. Ignore filtering is not a substitute for secret scanning: inspect `git diff` or `git diff --cached` before sending it, and do not place credentials in otherwise reviewable source files.
 
 The TypeSafe SDK is configured with logging disabled. Noulint does not print the API key, and API failure messages are redacted against the configured key.
 

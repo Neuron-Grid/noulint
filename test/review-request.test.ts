@@ -3,6 +3,24 @@ import { expect, spyOn, test } from "bun:test";
 import { runReviewRequest } from "../src/review-request.ts";
 import type { ReviewInput } from "../src/review-source.ts";
 
+const captureReviewOutput = (output: string[]) => {
+    const log = spyOn(console, "log").mockImplementation((message) => {
+        output.push(String(message));
+    });
+    const warn = spyOn(console, "warn").mockImplementation((message) => {
+        output.push(String(message));
+    });
+    const error = spyOn(console, "error").mockImplementation((message) => {
+        output.push(String(message));
+    });
+
+    return () => {
+        log.mockRestore();
+        warn.mockRestore();
+        error.mockRestore();
+    };
+};
+
 const REVIEW_INPUT: ReviewInput = {
     source: "staged",
     labels: {
@@ -32,15 +50,7 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
     const requestUrls: string[] = [];
     const requestModels: string[] = [];
     const output: string[] = [];
-    const log = spyOn(console, "log").mockImplementation((message) => {
-        output.push(String(message));
-    });
-    const warn = spyOn(console, "warn").mockImplementation((message) => {
-        output.push(String(message));
-    });
-    const error = spyOn(console, "error").mockImplementation((message) => {
-        output.push(String(message));
-    });
+    const restoreOutput = captureReviewOutput(output);
     const response =
         (probability: number) =>
         async (input: string, init?: RequestInit): Promise<Response> => {
@@ -48,9 +58,10 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
                 new Headers(init?.headers).get("authorization") ?? "",
             );
             requestUrls.push(input);
-            requestModels.push(
-                (JSON.parse(String(init?.body)) as { model: string }).model,
+            const requestBody: { model: string } = JSON.parse(
+                String(init?.body),
             );
+            requestModels.push(requestBody.model);
             return Response.json({
                 answers: { TEST_RULE: { noul: probability } },
                 model: "mock-model",
@@ -94,9 +105,133 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
         expect(JSON.stringify(failed)).not.toContain(apiKey);
         expect(output.join("\n")).not.toContain(apiKey);
     } finally {
-        log.mockRestore();
-        warn.mockRestore();
-        error.mockRestore();
+        restoreOutput();
     }
+});
+
+test("custom HTTPS endpoint uses its key and preserves the SDK path and model", async () => {
+    const apiKey = "custom-endpoint-secret-key";
+    const apiUrl = "https://127.0.0.1:8443/proxy/";
+    const authorizationHeaders: string[] = [];
+    const requestUrls: string[] = [];
+    const requestModels: string[] = [];
+    const redirects: Array<RequestInit["redirect"]> = [];
+    const output: string[] = [];
+    const restoreOutput = captureReviewOutput(output);
+    const fetchResponse = async (
+        input: string,
+        init?: RequestInit,
+    ): Promise<Response> => {
+        authorizationHeaders.push(
+            new Headers(init?.headers).get("authorization") ?? "",
+        );
+        requestUrls.push(input);
+        redirects.push(init?.redirect);
+        const requestBody: { model: string } = JSON.parse(
+            String(init?.body),
+        );
+        requestModels.push(requestBody.model);
+        return Response.json({
+            answers: { TEST_RULE: { noul: 0.1 } },
+            model: "mock-model",
+            usage: { input_tokens: 1, output_tokens: 1 },
+        });
+    };
+
+    let failed: Awaited<ReturnType<typeof runReviewRequest>>;
+    try {
+        const passed = await runReviewRequest({
+            input: REVIEW_INPUT,
+            apiKey,
+            apiUrl,
+            fetch: fetchResponse,
+        });
+        failed = await runReviewRequest({
+            input: REVIEW_INPUT,
+            apiKey,
+            apiUrl,
+            fetch: async () =>
+                Response.json(
+                    { error: `request rejected for ${apiKey}` },
+                    { status: 400 },
+                ),
+        });
+
+        expect(passed.exitCode).toBe(0);
+        expect(failed.exitCode).toBe(2);
+    } finally {
+        restoreOutput();
+    }
+
+    expect(requestUrls).toEqual([
+        "https://127.0.0.1:8443/proxy/v1/systemone",
+    ]);
+    expect(authorizationHeaders).toEqual([`Bearer ${apiKey}`]);
+    expect(requestModels).toEqual(["jev-latest"]);
+    expect(redirects).toEqual(["error"]);
+    expect(JSON.stringify(failed)).not.toContain(apiKey);
+    expect(output.join("\n")).not.toContain(apiKey);
+});
+
+test("unsafe API URLs fail before fetch and do not echo their raw value", async () => {
+    const unsafeApiUrls = [
+        "",
+        "http://proxy.example",
+        "https://user:do-not-echo@proxy.example",
+        "https://@proxy.example",
+        "https://proxy.example:99999",
+        "https://proxy.example/path with whitespace",
+        "https://proxy.example/path\\segment",
+        "https://proxy.example/path\tsegment",
+        "https://proxy.example?",
+        "https://proxy.example#",
+    ];
+    let fetchCalls = 0;
+
+    for (const apiUrl of unsafeApiUrls) {
+        const outcome = await runReviewRequest({
+            input: REVIEW_INPUT,
+            apiKey: "test-api-key",
+            apiUrl,
+            fetch: async () => {
+                fetchCalls += 1;
+                return Response.json({});
+            },
+        });
+
+        expect(outcome.status).toBe("ERROR");
+        expect(outcome.exitCode).toBe(2);
+        if (outcome.status !== "ERROR") {
+            throw new Error("Expected an unsafe API URL to fail.");
+        }
+        expect(outcome.message).not.toContain("do-not-echo");
+        if (apiUrl.length > 0) {
+            expect(outcome.message).not.toContain(apiUrl);
+        }
+    }
+
+    expect(fetchCalls).toBe(0);
+});
+
+test("redirect failures use error mode and become redacted request errors", async () => {
+    const apiKey = "redirect-secret-key";
+    let redirectMode: RequestInit["redirect"];
+    const outcome = await runReviewRequest({
+        input: REVIEW_INPUT,
+        apiKey,
+        fetch: async (_input, init) => {
+            redirectMode = init?.redirect;
+            if (init?.redirect === "error") {
+                throw new Error(`redirect rejected for ${apiKey}`);
+            }
+
+            return Response.redirect("https://redirect.example");
+        },
+    });
+
+    expect(redirectMode).toBe("error");
+    expect(outcome.status).toBe("ERROR");
+    expect(outcome.exitCode).toBe(2);
+    expect(JSON.stringify(outcome)).not.toContain(apiKey);
 });
 
