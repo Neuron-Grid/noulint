@@ -36,6 +36,11 @@ default:
 
 verify:
     stage: verify
+    before_script:
+        - apt-get update
+        - apt-get install -y --no-install-recommends git
+        - rm -rf /var/lib/apt/lists/*
+        - bun install --frozen-lockfile --cache-dir .cache/bun
     script:
         - bun --no-env-file run typecheck
         - bun --no-env-file test
