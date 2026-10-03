@@ -122,6 +122,10 @@ noulint --project
 
 The project review starts with tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Git ignore rules also exclude tracked files, including files added with `git add -f`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
 
+`--project` sends all reviewable files together first. Only an HTTP `400` response with `detail.error_type` set to `max_tokens_exceeded` triggers automatic partitioning. Each directory stays intact if it fits; only oversized groups split into subdirectories. Files directly in a directory stay together, and flat file groups are bisected when needed. A single oversized file is reported as incomplete, never truncated. Diff reviews do not use this fallback.
+
+Partitioned reviews require extra API requests and are not equivalent to a whole-project review: relationships across partitions are not evaluated together. Each partition prints its file paths, per-question scores, and result. The final summary counts completed, incomplete, and BLOCK partitions.
+
 Review staged changes using `git diff --cached`, with ignored paths excluded:
 
 ```zsh
@@ -167,9 +171,11 @@ An API key is required only when reviewable content must be sent to the configur
 | ---: | --- |
 | `0` | The command completed without a blocking result. |
 | `1` | At least one question produced a `BLOCK` result. |
-| `2` | Configuration, Git, CLI input, or the API request failed. |
+| `2` | Configuration, Git, CLI input, or an API request failed, including an incomplete partitioned review. |
 
 Only `BLOCK` exits with status `1`. The thresholds are Noulint policy rather than TypeSafe defaults and should be calibrated before use as a hard merge gate.
+
+Partition scores are not averaged. Any incomplete partition takes precedence over BLOCK and yields exit code `2`. If all partitions complete, any BLOCK yields `1`; otherwise the command exits with `0`.
 
 ## Privacy and data sent to the API
 
