@@ -18,7 +18,7 @@ export const removeStaleReleaseOutputs = (
 ): void => {
     rmSync(releaseChecksumManifestPath(directory), { force: true });
 
-    // Clean up binaries produced by older releases but no longer in the target list.
+    // 過去のリリースで生成され、現在は配布対象から外れたバイナリを削除します。
     for (const outputName of [
         "noulint-darwin-x64",
         "noulint-darwin-x64.sha256",

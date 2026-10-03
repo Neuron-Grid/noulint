@@ -30,7 +30,7 @@ export const collectIgnoredPaths = (
             ),
         );
     } catch (error) {
-        // Git uses exit 1 for a successful check with no ignored paths.
+        // Gitのcheck-ignoreは、無視対象のパスがない場合に終了コード1を返します。
         if (error instanceof Error && "status" in error && error.status === 1) {
             return [];
         }
@@ -44,7 +44,7 @@ export const collectDiffPaths = (
     cached: boolean,
     runGit: GitRunner,
 ): SourcePaths => {
-    // Exclude ignored index entries before Git can read working-tree contents.
+    // Gitが作業ツリーの内容を読む前に、無視対象のパスをインデックスから抽出して除外します。
     const ignoredPaths = parseGitPaths(
         runGit(
             ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"],
@@ -54,7 +54,7 @@ export const collectDiffPaths = (
     const exclusions = ignoredPaths.map(
         (path) => `:(top,exclude,literal)${path}`,
     );
-    // Enumerate both sides of renames without reading blobs for similarity.
+    // 類似度の判定でファイル内容を読まないようにし、名前変更前後のパスを列挙します。
     const baseArgs = [
         "-c",
         "diff.autoRefreshIndex=false",

@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    // Environment setup & latest features
+    // 実行環境と最新の言語機能
     "lib": ["ESNext"],
     "target": "ESNext",
     "module": "Preserve",
@@ -9,20 +9,20 @@
     "allowJs": true,
     "types": ["bun"],
 
-    // Bundler mode
+    // バンドラー向けの設定
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,
 
-    // Best practices
+    // 型チェックと制御フローの検証
     "strict": true,
     "skipLibCheck": true,
     "noFallthroughCasesInSwitch": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
 
-    // Some stricter flags (disabled by default)
+    // 追加の厳格なチェック（既定では無効）
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false

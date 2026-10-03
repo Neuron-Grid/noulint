@@ -66,12 +66,12 @@ const readDiff = (
         ? ""
         : runGit(
               [
-                  // Avoid Git refreshing unrelated index entries by reading their contents.
+                  // Gitが無関係なファイルの内容を読んでインデックスを更新するのを防ぎます。
                   "-c",
                   "diff.autoRefreshIndex=false",
                   "diff",
                   ...(cached ? ["--cached"] : []),
-                  // Do not inspect excluded files as rename/copy similarity sources.
+                  // 名前変更やコピーの類似度を判定する際も、除外したファイルは読みません。
                   ...(ignoredPaths.length > 0 ? ["--no-renames"] : []),
                   "--",
                   ...ignoredPaths.map(

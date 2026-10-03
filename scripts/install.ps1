@@ -4,7 +4,8 @@ param(
     [string]$Version
 )
 
-# Match RELEASE_TAG_PATTERN in .gitlab-ci.yml; \z also rejects a trailing newline in a URL segment.
+# .gitlab-ci.ymlのRELEASE_TAG_PATTERNと条件をそろえます。
+# URLに末尾の改行が混入しないよう、タグの末尾まで一致することを\zで確認します。
 $versionPattern = '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z'
 if ([string]::IsNullOrEmpty($Version) -or -not [regex]::IsMatch($Version, $versionPattern)) {
     throw 'Invalid release tag: specify a CI-style v tag such as v0.1.0 using -Version v0.1.0.'
@@ -50,7 +51,7 @@ function Add-UserPathEntry {
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     if ($null -eq $key) { throw 'Cannot open the current user environment registry key.' }
     try {
-        # Preserve unexpanded %VAR% entries and the existing registry value kind on reinstall.
+        # 再インストール時も、未展開の%VAR%表記と既存のレジストリ値の型を保ちます。
         $rawPath = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
         $hasPath = $key.GetValueNames() -contains 'Path'
         if ($null -eq $rawPath) { $rawPath = '' }
@@ -88,7 +89,7 @@ function Add-UserPathEntry {
 function Write-InstallWarning {
     param([string]$Message)
 
-    # A stopped pipeline or a preference set to Stop must not replace the original failure.
+    # パイプラインの停止やStop設定によるエラーで、元のエラーを上書きしないようにします。
     try { [Console]::Error.WriteLine("noulint installer: $Message") } catch {}
 }
 
@@ -141,7 +142,7 @@ try {
         throw "SHA-256 checksum mismatch for $artifactName (expected $($checksumMatch.Groups[1].Value), got $actualHash)."
     }
 
-    # Arm rollback before the atomic operation: cancellation can occur before the next statement.
+    # アトミックな置き換え直後の中断に備え、あらかじめロールバックを有効にします。
     $swapPending = $true
     if ($hadExisting) {
         [IO.File]::Replace($stagedPath, $destinationPath, $backupPath)
@@ -165,7 +166,7 @@ try {
     if ($swapPending) {
         try {
             if ($hadExisting -and [IO.File]::Exists($backupPath)) {
-                # Use a copy so a failed restore cannot consume the only previous executable.
+                # 復元に失敗しても前の実行ファイルを失わないよう、コピーを使います。
                 [IO.File]::Copy($backupPath, $restorePath)
                 if ([IO.File]::Exists($destinationPath)) {
                     [IO.File]::Replace($restorePath, $destinationPath, $rejectedPath)
@@ -178,7 +179,8 @@ try {
                     Write-InstallWarning "Rollback could not find the previous executable backup at $backupPath. Check $destinationPath."
                 }
             } elseif (-not [IO.File]::Exists($stagedPath)) {
-                # A failed Move leaves staging in place; do not delete another installer's destination.
+                # Moveに失敗した場合は一時ファイルが残るため、インストール先は削除しません。
+                # 別のインストーラーが配置したファイルを削除しないための判定です。
                 [IO.File]::Delete($destinationPath)
                 $restored = $true
             }

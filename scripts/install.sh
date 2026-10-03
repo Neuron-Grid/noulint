@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install a pinned GitLab Release executable without Bun or Node.js.
+# BunやNode.jsを使わず、指定バージョンの実行ファイルをGitLab Releaseからインストールします。
 set -eu
 
 fail() {
@@ -9,7 +9,7 @@ fail() {
 
 [ "$#" -eq 1 ] || fail 'Usage: sh install.sh vMAJOR.MINOR.PATCH (a protected release tag is required).'
 tag=$1
-# Match the release tag rule in .gitlab-ci.yml, and reject newlines before using grep.
+# タグの条件を.gitlab-ci.ymlとそろえ、改行を含む入力はgrepに渡さず拒否します。
 case "$tag" in
     *[!A-Za-z0-9.+-]*) fail "Invalid release tag: $tag" ;;
 esac
@@ -28,7 +28,8 @@ if [ "$os" = Linux ]; then
         *musl*|*Musl*|*MUSL*) libc=musl ;;
     esac
     if [ "$libc" = unknown ]; then
-        # Some glibc systems lack getconf; musl's ldd often exits nonzero for --version.
+        # glibc環境でもgetconfがない場合はlddで判定します。
+        # muslのlddは--versionで0以外の終了コードを返すことがあるため、その場合も出力を使います。
         ldd_info=$(ldd --version 2>&1) || :
         case "$ldd_info" in
             *musl*|*Musl*|*MUSL*) libc=musl ;;
@@ -64,7 +65,7 @@ cleanup() {
     status=$?
     trap - 0
     trap '' 1 2 3 15
-    # The staged source disappears only after the same-filesystem rename succeeds.
+    # 一時ファイルがなくなるのは、同じファイルシステム内での名前変更に成功した場合だけです。
     if [ "$swap_pending" = yes ] && [ ! -e "$binary" ] && [ ! -L "$binary" ]; then
         if [ "$had_previous" = yes ]; then
             if [ ! -d "$destination" ] && mv -f "$backup" "$destination"; then
@@ -100,7 +101,7 @@ for filename in "$artifact" "$artifact.sha256"; do
 done
 [ -s "$binary" ] && [ -s "$checksum_file" ] || fail "Release $tag has an empty or missing $artifact or checksum."
 
-# Accept exactly one checksum entry for this artifact; reject extra lines or filenames.
+# この実行ファイルのチェックサム1行だけを受け付け、余分な行や別のファイル名は拒否します。
 exec 3< "$checksum_file"
 IFS= read -r checksum_line <&3 || fail "Malformed $artifact.sha256: expected a newline-terminated entry."
 extra_line=
@@ -135,9 +136,9 @@ if [ -e "$destination" ] || [ -L "$destination" ]; then
     had_previous=yes
 fi
 
-# Mark the swap before mv: signals can arrive after rename but before the next command.
+# 名前変更の直後にシグナルが届く場合に備え、mvの前に置き換え開始を記録します。
 swap_pending=yes
-# Staging inside the install directory keeps the new binary's replacement atomic.
+# インストール先と同じディレクトリに一時ファイルを置き、実行ファイルをアトミックに置き換えます。
 mv -f "$binary" "$destination" || fail "Could not install $destination."
 installed_version=$("$destination" --version) || fail "Installed $artifact failed --version."
 [ "$installed_version" = "noulint ${tag#v}" ] ||

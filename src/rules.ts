@@ -34,7 +34,7 @@ const buildQuestions = (target: ReviewTarget) => {
         });
 
     return {
-        // Functional programming principles
+        // 関数型プログラミングの原則
 
         F01_SHARED_MUTABLE_STATE: violation(
             [
@@ -126,9 +126,9 @@ const buildQuestions = (target: ReviewTarget) => {
             ].join(" "),
         ),
 
-        // SOLID principles
+        // SOLID原則
 
-        // Single Responsibility Principle
+        // 単一責任の原則
         S01_TYPE_MODULE_RESPONSIBILITY: violation(
             [
                 "Does the staged change cause a type, class, struct, object, or module",
@@ -149,7 +149,7 @@ const buildQuestions = (target: ReviewTarget) => {
             ].join(" "),
         ),
 
-        // Open/Closed Principle
+        // オープン・クローズドの原則
         S03_VARIANT_EXTENSION: violation(
             [
                 "Does the staged change create or expand conditional branches,",
@@ -169,7 +169,7 @@ const buildQuestions = (target: ReviewTarget) => {
             ].join(" "),
         ),
 
-        // Liskov Substitution Principle
+        // リスコフの置換原則
         S05_LSP_PRECONDITIONS: violation(
             [
                 "Does the staged change introduce an implementation or subtype that",
@@ -196,7 +196,7 @@ const buildQuestions = (target: ReviewTarget) => {
             ].join(" "),
         ),
 
-        // Interface Segregation Principle
+        // インターフェース分離の原則
         S08_CONSUMER_INTERFACE: violation(
             [
                 "Does the staged change make a consumer depend on interface methods,",
@@ -212,7 +212,7 @@ const buildQuestions = (target: ReviewTarget) => {
             ].join(" "),
         ),
 
-        // Dependency Inversion Principle
+        // 依存性逆転の原則
         S10_DEPENDENCY_INVERSION: violation(
             [
                 "Does the staged change make high-level policy depend directly on a",

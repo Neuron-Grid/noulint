@@ -16,7 +16,7 @@ import { expect, test } from "bun:test";
 
 const installer = fileURLToPath(new URL("../scripts/install.ps1", import.meta.url));
 
-// Keep the installer in sync with the exact set of tags the release pipeline accepts.
+// インストーラーとリリースパイプラインが受け付けるタグの条件を一致させます。
 test("installer release-tag pattern matches GitLab CI", () => {
     const ci = readFileSync(fileURLToPath(new URL("../.gitlab-ci.yml", import.meta.url)), "utf8");
     const ciPattern = /RELEASE_TAG_PATTERN: '\/\^(.+)\$\/'/.exec(ci)?.[1];
