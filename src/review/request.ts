@@ -2,19 +2,19 @@ import {
     createReviewRequest,
     isTokenLimitError,
     type ReviewClientOptions,
-} from "@/src/review/review-client.ts";
-import { splitProjectInput } from "@/src/review/review-partition.ts";
+} from "@/src/review/client.ts";
+import { splitProjectInput } from "@/src/review/partition.ts";
 import {
     evaluateReviewDetails,
     selectDetailTargets,
     validateDetailLimit,
-} from "@/src/review/review-details.ts";
+} from "@/src/review/details.ts";
 import {
     printPartitionScope,
     printPartitionSummary,
     printReviewDetails,
     printReviewResult,
-} from "@/src/review/review-result.ts";
+} from "@/src/review/result.ts";
 import type { ReviewDetailScope } from "@/src/type/review-details.ts";
 import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
 import type { ReviewInput, ReviewOutcome } from "@/src/type/review.ts";

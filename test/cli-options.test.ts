@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { HELP, parseCliOptions } from "@/src/cli/cli-options.ts";
+import { HELP, parseCliOptions } from "@/src/cli/options.ts";
 
 const DEFAULT_CWD = "/default/repository";
 

@@ -1,4 +1,4 @@
-import { validateDetailLimit } from "@/src/review/review-details.ts";
+import { validateDetailLimit } from "@/src/review/details.ts";
 import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
 import type { ReviewSourceName } from "@/src/review/review.ts";
 

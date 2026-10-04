@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 import packageMetadata from "@/package.json" with { type: "json" };
 import { resolveApiConfig } from "@/src/config/api-config.ts";
-import { HELP, parseCliOptions } from "@/src/cli/cli-options.ts";
+import { HELP, parseCliOptions } from "@/src/cli/options.ts";
 import {
     type ReviewOutcome,
     resolveGitRoot,

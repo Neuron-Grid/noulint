@@ -3,12 +3,12 @@ import { noul } from "@typesafe-ai/sdk";
 import {
     analyzeReviewResult,
     classify,
-} from "@/src/review/review-analysis.ts";
+} from "@/src/review/analysis.ts";
 import {
     isTokenLimitError,
     createReviewRequest,
-} from "@/src/review/review-client.ts";
-import { buildLocationCandidates } from "@/src/review/review-locations.ts";
+} from "@/src/review/client.ts";
+import { buildLocationCandidates } from "@/src/review/locations.ts";
 import { questionForSource, questionsForSource } from "@/src/review/rules.ts";
 import type {
     ReviewDetailResult,

@@ -3,20 +3,20 @@ import { expect, spyOn, test } from "bun:test";
 import {
     analyzeReviewResult,
     type ReviewRow,
-} from "@/src/review/review-analysis.ts";
+} from "@/src/review/analysis.ts";
 import {
     buildDetailReport,
     buildPartitionReport,
     buildReviewReport,
     type ReviewReportLine,
-} from "@/src/review/review-report.ts";
+} from "@/src/review/report.ts";
 import {
     classify,
     printReviewDetails,
     printReviewResult,
     type ReviewOutput,
     type ReviewResult,
-} from "@/src/review/review-result.ts";
+} from "@/src/review/result.ts";
 import type {
     ReviewDetailResult,
     ReviewDetailSelection,

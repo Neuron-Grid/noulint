@@ -5,14 +5,14 @@ import {
     type PartitionCounts,
     type ReviewReport,
     type ReviewReportLine,
-} from "@/src/review/review-report.ts";
+} from "@/src/review/report.ts";
 import type {
     ReviewDetailResult,
     ReviewDetailSelection,
 } from "@/src/type/review-details.ts";
 import type { ReviewResult } from "@/src/type/review.ts";
 
-export { classify } from "@/src/review/review-analysis.ts";
+export { classify } from "@/src/review/analysis.ts";
 export type {
     ReviewOutcome,
     ReviewResult,

@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
 import type { Fetch, NoulQuestion } from "@typesafe-ai/sdk";
 
-import { createReviewRequest } from "@/src/review/review-client.ts";
+import { createReviewRequest } from "@/src/review/client.ts";
 import {
     evaluateReviewDetails,
     selectDetailTargets,
-} from "@/src/review/review-details.ts";
-import { printReviewDetails } from "@/src/review/review-result.ts";
+} from "@/src/review/details.ts";
+import { printReviewDetails } from "@/src/review/result.ts";
 import type {
     ReviewDetailScope,
     ReviewDetailTarget,

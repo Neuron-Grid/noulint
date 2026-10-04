@@ -5,15 +5,15 @@ import {
     resolveGitRoot,
     runGit,
     type SourcePaths,
-} from "@/src/git/git-repository.ts";
+} from "@/src/git/repository.ts";
 import {
     buildSourceContext,
     collectReviewableFiles,
     readWorkingTreeFile,
     type ReviewFileReader,
     type SourceContextLimits,
-} from "@/src/review/review-files.ts";
-import { isGeneratedPath, isSensitivePath } from "@/src/review/review-path-policy.ts";
+} from "@/src/review/files.ts";
+import { isGeneratedPath, isSensitivePath } from "@/src/review/path-policy.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
@@ -23,7 +23,7 @@ import type {
 } from "@/src/type/review.ts";
 import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
 
-export { resolveGitRoot } from "@/src/git/git-repository.ts";
+export { resolveGitRoot } from "@/src/git/repository.ts";
 export type {
     ReviewFileContext,
     ReviewInput,

@@ -1,13 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import { noul, type NoulQuestion } from "@typesafe-ai/sdk";
 
-import { createReviewRequest } from "@/src/review/review-client.ts";
+import { createReviewRequest } from "@/src/review/client.ts";
 import {
     PROJECT_QUESTIONS,
     QUESTIONS,
 } from "@/src/review/rules.ts";
-import { runReviewRequest } from "@/src/review/review-request.ts";
-import type { ReviewInput } from "@/src/review/review-source.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
+import type { ReviewInput } from "@/src/review/source.ts";
 
 const labels = {
     change: "git diff",

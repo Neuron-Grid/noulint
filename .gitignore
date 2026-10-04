@@ -89,3 +89,4 @@ dist
 .webpack/
 .svelte-kit
 .agent/scratch/
+docs/

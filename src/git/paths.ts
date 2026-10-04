@@ -1,4 +1,4 @@
-import type { GitRunner } from "@/src/git/git-command.ts";
+import type { GitRunner } from "@/src/git/command.ts";
 
 export type SourcePaths = {
     changedPaths: string[];

@@ -1,5 +1,5 @@
-import type { ReviewableFile } from "@/src/review/review-context.ts";
-import type { ReviewFileReader } from "@/src/review/review-file-reader.ts";
+import type { ReviewableFile } from "@/src/review/context.ts";
+import type { ReviewFileReader } from "@/src/review/file-reader.ts";
 import type { SkippedReviewFile } from "@/src/type/review.ts";
 
 export type ReviewableFiles = {

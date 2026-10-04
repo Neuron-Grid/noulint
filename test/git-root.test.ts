@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { main } from "@/src/cli/cli.ts";
-import { collectReviewInput } from "@/src/review/review-source.ts";
+import { collectReviewInput } from "@/src/review/source.ts";
 import { createCliRunner } from "@/test/cli-test-helpers.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 

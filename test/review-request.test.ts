@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 
-import { runReviewRequest } from "@/src/review/review-request.ts";
-import type { ReviewInput } from "@/src/review/review-source.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
+import type { ReviewInput } from "@/src/review/source.ts";
 
 const captureReviewOutput = (output: string[]) => {
     const log = spyOn(console, "log").mockImplementation((message) => {

@@ -1,16 +1,16 @@
-import { runReviewRequest } from "@/src/review/review-request.ts";
-import { validateDetailLimit } from "@/src/review/review-details.ts";
-import type { ReviewOutcome } from "@/src/review/review-result.ts";
-import { collectReviewInput } from "@/src/review/review-source.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
+import { validateDetailLimit } from "@/src/review/details.ts";
+import type { ReviewOutcome } from "@/src/review/result.ts";
+import { collectReviewInput } from "@/src/review/source.ts";
 import type { ReviewInput, ReviewOptions } from "@/src/type/review.ts";
 
-export type { ReviewOutcome } from "@/src/review/review-result.ts";
-export type { ReviewSourceName } from "@/src/review/review-source.ts";
+export type { ReviewOutcome } from "@/src/review/result.ts";
+export type { ReviewSourceName } from "@/src/review/source.ts";
 export {
     collectGitDiffReviewInput,
     collectProjectReviewInput,
     resolveGitRoot,
-} from "@/src/review/review-source.ts";
+} from "@/src/review/source.ts";
 export type { ReviewOptions } from "@/src/type/review.ts";
 
 const errorMessage = (error: unknown): string =>

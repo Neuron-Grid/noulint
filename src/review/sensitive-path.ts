@@ -1,4 +1,4 @@
-import { reviewPathParts } from "@/src/review/review-path.ts";
+import { reviewPathParts } from "@/src/review/path.ts";
 
 const SENSITIVE_COMPONENTS = new Set([
     ".aws",
