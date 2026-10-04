@@ -1,18 +1,12 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-export type ReviewFileReadResult =
-    | { kind: "content"; content: Buffer }
-    | {
-          kind: "unsupported";
-          reason: "not-regular-file" | "symbolic-link";
-      }
-    | { kind: "read-error"; message: string };
+import type { ReviewFileReader } from "@/src/type/review/files.ts";
 
-export type ReviewFileReader = (
-    path: string,
-    cwd: string,
-) => ReviewFileReadResult;
+export type {
+    ReviewFileReader,
+    ReviewFileReadResult,
+} from "@/src/type/review/files.ts";
 
 const errorMessage = (error: unknown): string =>
     error instanceof Error ? error.message : String(error);

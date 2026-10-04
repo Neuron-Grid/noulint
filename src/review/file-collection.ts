@@ -1,19 +1,14 @@
-import type { ReviewableFile } from "@/src/review/context.ts";
-import type { ReviewFileReader } from "@/src/review/file-reader.ts";
-import type { SkippedReviewFile } from "@/src/type/review.ts";
+import type {
+    ReviewableFile,
+    ReviewableFiles,
+    ReviewFileCollectionDependencies,
+} from "@/src/type/review/files.ts";
+import type { SkippedReviewFile } from "@/src/type/review/source.ts";
 
-export type ReviewableFiles = {
-    files: ReviewableFile[];
-    skippedSensitive: string[];
-    skippedGenerated: string[];
-    skippedUnsupported: SkippedReviewFile[];
-};
-
-export type ReviewFileCollectionDependencies = {
-    readFile: ReviewFileReader;
-    isSensitivePath: (path: string) => boolean;
-    isGeneratedPath: (path: string) => boolean;
-};
+export type {
+    ReviewableFiles,
+    ReviewFileCollectionDependencies,
+} from "@/src/type/review/files.ts";
 
 const looksBinary = (buffer: Buffer): boolean => buffer.includes(0);
 

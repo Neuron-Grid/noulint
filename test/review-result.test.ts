@@ -21,7 +21,7 @@ import type {
     ReviewDetailResult,
     ReviewDetailSelection,
     ReviewDetailTarget,
-} from "@/src/type/review-details.ts";
+} from "@/src/type/review/details.ts";
 
 const BLOCKING_RESULT: ReviewResult = {
     answers: {

@@ -2,24 +2,22 @@ import {
     buildDetailReport,
     buildPartitionReport,
     buildReviewReport,
-    type PartitionCounts,
-    type ReviewReport,
-    type ReviewReportLine,
 } from "@/src/review/report.ts";
 import type {
     ReviewDetailResult,
     ReviewDetailSelection,
-} from "@/src/type/review-details.ts";
-import type { ReviewResult } from "@/src/type/review.ts";
+} from "@/src/type/review/details.ts";
+import type {
+    PartitionCounts,
+    ReviewOutput,
+    ReviewReport,
+} from "@/src/type/review/report.ts";
+import type { ReviewResult } from "@/src/type/review/result.ts";
 
 export { classify } from "@/src/review/analysis.ts";
-export type {
-    ReviewOutcome,
-    ReviewResult,
-    ReviewStatus,
-} from "@/src/type/review.ts";
-
-export type ReviewOutput = (line: ReviewReportLine) => void;
+export type { ReviewOutcome, ReviewStatus } from "@/src/type/review/outcome.ts";
+export type { ReviewResult } from "@/src/type/review/result.ts";
+export type { ReviewOutput } from "@/src/type/review/report.ts";
 
 const writeToConsole: ReviewOutput = ({ channel, message }) => {
     console[channel](message);

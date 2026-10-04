@@ -1,19 +1,16 @@
-import {
-    APIError,
-    type Fetch,
-    type NoulQuestion,
-    TypeSafeClient,
-} from "@typesafe-ai/sdk";
+import { APIError, TypeSafeClient } from "@typesafe-ai/sdk";
+import type { Fetch } from "@typesafe-ai/sdk";
 import { resolveApiUrl } from "@/src/config/api-config.ts";
 
 import { questionsForSource } from "@/src/review/rules.ts";
-import type { ReviewInput } from "@/src/type/review.ts";
+import type {
+    ReviewClientOptions,
+    ReviewRequestModifiers,
+    ReviewRequestScope,
+} from "@/src/type/review/request.ts";
+import type { ReviewInput } from "@/src/type/review/source.ts";
 
-export type ReviewClientOptions = {
-    apiKey: string;
-    apiUrl?: string;
-    fetch?: Fetch;
-};
+export type { ReviewClientOptions } from "@/src/type/review/request.ts";
 
 const TYPESAFE_MODEL = "jev-latest";
 
@@ -35,14 +32,9 @@ export const isTokenLimitError = (error: unknown) => {
 };
 
 
-type ReviewRequestModifiers = {
-    questionOverride?: Record<string, NoulQuestion>;
-    detailFocusPolicy?: string;
-};
-
 const buildReviewState = (
     input: ReviewInput,
-    { partitioned }: { partitioned: boolean },
+    { partitioned }: ReviewRequestScope,
     detailFocusPolicy?: string,
 ) => {
     const projectReview = input.source === "project";
@@ -135,7 +127,7 @@ export const createReviewRequest = ({
 
     return (
         input: ReviewInput,
-        scope: { partitioned: boolean },
+        scope: ReviewRequestScope,
         modifiers?: ReviewRequestModifiers,
     ) =>
         client.systemOne({

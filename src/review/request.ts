@@ -1,8 +1,4 @@
-import {
-    createReviewRequest,
-    isTokenLimitError,
-    type ReviewClientOptions,
-} from "@/src/review/client.ts";
+import { createReviewRequest, isTokenLimitError } from "@/src/review/client.ts";
 import { splitProjectInput } from "@/src/review/partition.ts";
 import {
     evaluateReviewDetails,
@@ -15,14 +11,9 @@ import {
     printReviewDetails,
     printReviewResult,
 } from "@/src/review/result.ts";
-import type { ReviewDetailScope } from "@/src/type/review-details.ts";
-import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
-import type { ReviewInput, ReviewOutcome } from "@/src/type/review.ts";
-
-type ReviewRequestOptions = ReviewClientOptions & {
-    input: ReviewInput;
-    details?: ReviewDetailLimit;
-};
+import type { ReviewDetailScope } from "@/src/type/review/details.ts";
+import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
+import type { ReviewRequestOptions } from "@/src/type/review/request.ts";
 
 const errorMessage = (error: unknown) =>
     error instanceof Error ? error.message : String(error);

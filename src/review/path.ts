@@ -1,7 +1,6 @@
-export type ReviewPathParts = {
-    components: string[];
-    basename: string;
-};
+import type { ReviewPathParts } from "@/src/type/review/path.ts";
+
+export type { ReviewPathParts } from "@/src/type/review/path.ts";
 
 export const reviewPathParts = (path: string): ReviewPathParts => {
     const normalized = path.toLowerCase().replaceAll("\\", "/");

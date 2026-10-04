@@ -1,14 +1,13 @@
-import type { ReviewFileContext } from "@/src/type/review.ts";
+import type {
+    ReviewableFile,
+    SourceContextLimits,
+} from "@/src/type/review/files.ts";
+import type { ReviewFileContext } from "@/src/type/review/source.ts";
 
-export type SourceContextLimits = {
-    maxFileBytes: number;
-    maxTotalBytes: number;
-};
-
-export type ReviewableFile = {
-    path: string;
-    content: Buffer;
-};
+export type {
+    ReviewableFile,
+    SourceContextLimits,
+} from "@/src/type/review/files.ts";
 
 export const buildSourceContext = (
     files: readonly ReviewableFile[],

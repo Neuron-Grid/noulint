@@ -1,33 +1,25 @@
-import {
-    analyzeReviewResult,
-    type ReviewOutputChannel,
-    type ReviewRow,
-} from "@/src/review/analysis.ts";
-import type { ReviewOutcome, ReviewResult } from "@/src/type/review.ts";
+import { analyzeReviewResult } from "@/src/review/analysis.ts";
+import type { ReviewRow } from "@/src/type/review/analysis.ts";
+import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
+import type { ReviewResult } from "@/src/type/review/result.ts";
+import type {
+    PartitionCounts,
+    ReviewReport,
+    ReviewReportLine,
+} from "@/src/type/review/report.ts";
 import type {
     ReviewDetailResult,
     ReviewDetailSelection,
     ReviewDetailTarget,
     ReviewLocation,
-} from "@/src/type/review-details.ts";
+} from "@/src/type/review/details.ts";
 
-export type { ReviewOutputChannel } from "@/src/review/analysis.ts";
-
-export type ReviewReportLine = {
-    channel: ReviewOutputChannel;
-    message: string;
-};
-
-export type ReviewReport = {
-    lines: ReviewReportLine[];
-    outcome: ReviewOutcome;
-};
-
-export type PartitionCounts = {
-    completed: number;
-    incomplete: number;
-    blocked: number;
-};
+export type { ReviewOutputChannel } from "@/src/type/review/analysis.ts";
+export type {
+    PartitionCounts,
+    ReviewReport,
+    ReviewReportLine,
+} from "@/src/type/review/report.ts";
 
 const formatReviewRow = (row: ReviewRow) => ({
     channel: row.channel,

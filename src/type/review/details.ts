@@ -1,6 +1,6 @@
-import type { ReviewRow } from "@/src/review/analysis.ts";
-import type { ReviewResult, ReviewStatus } from "@/src/type/review-result.ts";
-import type { ReviewInput } from "@/src/type/review-source.ts";
+import type { ReviewRow } from "@/src/type/review/analysis.ts";
+import type { ReviewResult, ReviewStatus } from "@/src/type/review/result.ts";
+import type { ReviewInput } from "@/src/type/review/source.ts";
 
 export type ReviewDetailScope = {
     index: number;

@@ -1,6 +1,11 @@
 import { validateDetailLimit } from "@/src/review/details.ts";
-import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
-import type { ReviewSourceName } from "@/src/review/review.ts";
+import type { CliParseResult } from "@/src/type/cli/options.ts";
+import type {
+    ReviewDetailLimit,
+    ReviewSourceName,
+} from "@/src/type/review/source.ts";
+
+export type { CliOptions, CliParseResult } from "@/src/type/cli/options.ts";
 
 export const HELP = `Usage:
   noulint [path]
@@ -31,18 +36,6 @@ Sensitive paths, generated files, dependency metadata, and binaries are also
 excluded from source context, but can still appear in non-ignored diffs.
 `;
 
-type CliAction = "help" | "review" | "version";
-
-export type CliOptions = {
-    action: CliAction;
-    cwd: string;
-    source: ReviewSourceName;
-    details?: ReviewDetailLimit;
-};
-
-export type CliParseResult =
-    | { ok: true; options: CliOptions }
-    | { ok: false; message: string };
 
 type ParseState = {
     targetCwd?: string;

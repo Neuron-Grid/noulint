@@ -7,13 +7,13 @@ import {
     selectDetailTargets,
 } from "@/src/review/details.ts";
 import { printReviewDetails } from "@/src/review/result.ts";
-import type { ReviewDetailScope } from "@/src/type/review-details.ts";
+import type { ReviewDetailScope } from "@/src/type/review/details.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSourceName,
-} from "@/src/type/review-source.ts";
-import type { ReviewResult } from "@/src/type/review-result.ts";
+} from "@/src/type/review/source.ts";
+import type { ReviewResult } from "@/src/type/review/result.ts";
 
 type RequestState = {
     task: string;

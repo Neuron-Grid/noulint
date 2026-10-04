@@ -1,20 +1,13 @@
 import { join } from "node:path";
 
-import type { GitRunner } from "@/src/git/command.ts";
+import type { DirectoryStats, GitRootDependencies } from "@/src/type/git.ts";
+
+export type { GitRootDependencies } from "@/src/type/git.ts";
 
 type FileSystemError = {
     code?: string;
 };
 
-type DirectoryStats = {
-    isDirectory: () => boolean;
-    isFile: () => boolean;
-};
-
-export type GitRootDependencies = {
-    stat: (path: string) => DirectoryStats;
-    runGit: GitRunner;
-};
 
 export const resolveGitRoot = (
     cwd: string,

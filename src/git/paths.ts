@@ -1,10 +1,6 @@
-import type { GitRunner } from "@/src/git/command.ts";
+import type { GitRunner, SourcePaths } from "@/src/type/git.ts";
 
-export type SourcePaths = {
-    changedPaths: string[];
-    contextPaths: string[];
-    ignoredPaths: string[];
-};
+export type { SourcePaths } from "@/src/type/git.ts";
 
 const parseGitPaths = (output: Buffer): string[] =>
     new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })

@@ -1,4 +1,4 @@
-import type { ApiKeyEnvironmentVariable } from "@/src/config/api-config.ts";
+import type { ApiKeyEnvironmentVariable } from "@/src/type/api/config.ts";
 
 export type ReviewSourceName =
     | "diff"
@@ -19,10 +19,14 @@ export type ReviewLabels = {
     noDiff: string;
 };
 
+export type ReviewFileUnsupportedReason =
+    | "not-regular-file"
+    | "symbolic-link";
+
 export type SkippedReviewFile =
     | {
           path: string;
-          reason: "not-regular-file" | "symbolic-link";
+          reason: ReviewFileUnsupportedReason;
       }
     | {
           path: string;
@@ -45,6 +49,10 @@ export type ReviewInput = {
 };
 
 export type ReviewDetailLimit = number | "all";
+
+export type ReviewInputCollectionOptions = {
+    details?: ReviewDetailLimit;
+};
 
 export type ReviewOptions = {
     cwd: string;

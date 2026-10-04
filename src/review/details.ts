@@ -17,8 +17,8 @@ import type {
     ReviewDetailTarget,
     ReviewLocalResult,
     ReviewLocationCandidate,
-} from "@/src/type/review-details.ts";
-import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
+} from "@/src/type/review/details.ts";
+import type { ReviewDetailLimit } from "@/src/type/review/source.ts";
 
 /** Rejects invalid detail limits before any review request is sent. */
 export const validateDetailLimit = (limit: ReviewDetailLimit) => {

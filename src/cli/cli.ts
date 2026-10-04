@@ -5,11 +5,8 @@ import { resolve } from "node:path";
 import packageMetadata from "@/package.json" with { type: "json" };
 import { resolveApiConfig } from "@/src/config/api-config.ts";
 import { HELP, parseCliOptions } from "@/src/cli/options.ts";
-import {
-    type ReviewOutcome,
-    resolveGitRoot,
-    runReview,
-} from "@/src/review/review.ts";
+import { resolveGitRoot, runReview } from "@/src/review/review.ts";
+import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 
 const VERSION = `noulint ${packageMetadata.version}`;
 

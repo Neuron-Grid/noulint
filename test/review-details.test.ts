@@ -3,8 +3,8 @@ import {
     selectDetailTargets,
     validateDetailLimit,
 } from "@/src/review/details.ts";
-import type { ReviewDetailScope } from "@/src/type/review-details.ts";
-import type { ReviewResult } from "@/src/type/review-result.ts";
+import type { ReviewDetailScope } from "@/src/type/review/details.ts";
+import type { ReviewResult } from "@/src/type/review/result.ts";
 
 const createScope = (index: number, answers: ReviewResult["answers"]): ReviewDetailScope => ({
     index,

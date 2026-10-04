@@ -17,14 +17,18 @@
       "owns": [
         "src/config"
       ],
-      "talksTo": []
+      "talksTo": [
+        "type"
+      ]
     },
     {
       "id": "git",
       "owns": [
         "src/git"
       ],
-      "talksTo": []
+      "talksTo": [
+        "type"
+      ]
     },
     {
       "id": "review",
@@ -42,10 +46,7 @@
       "owns": [
         "src/type"
       ],
-      "talksTo": [
-        "config",
-        "review"
-      ]
+      "talksTo": []
     }
   ]
 }

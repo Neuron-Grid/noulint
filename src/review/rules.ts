@@ -1,5 +1,5 @@
 import { noul } from "@typesafe-ai/sdk";
-import type { ReviewSourceName } from "@/src/type/review-source.ts";
+import type { ReviewSourceName } from "@/src/type/review/source.ts";
 
 type ReviewTarget = "change" | "project";
 

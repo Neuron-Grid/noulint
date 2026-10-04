@@ -6,7 +6,7 @@ import type { NoulQuestion } from "@typesafe-ai/sdk";
 import { main } from "@/src/cli/cli.ts";
 import { runReview } from "@/src/review/review.ts";
 import type { ReviewOutcome } from "@/src/review/review.ts";
-import type { ReviewFileContext } from "@/src/type/review-source.ts";
+import type { ReviewFileContext } from "@/src/type/review/source.ts";
 import {
     withoutApiCredentials,
 } from "@/test/cli-test-helpers.ts";

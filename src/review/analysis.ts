@@ -1,22 +1,16 @@
+import type { ReviewOutcome, ReviewStatus } from "@/src/type/review/outcome.ts";
+import type { ReviewResult } from "@/src/type/review/result.ts";
 import type {
-    ReviewOutcome,
-    ReviewResult,
-    ReviewStatus,
-} from "@/src/type/review.ts";
+    ReviewAnalysis,
+    ReviewOutputChannel,
+    ReviewRow,
+} from "@/src/type/review/analysis.ts";
 
-export type ReviewOutputChannel = "log" | "warn" | "error";
-
-export type ReviewRow = {
-    rule: string;
-    probability: number;
-    status: ReviewStatus;
-    channel: ReviewOutputChannel;
-};
-
-export type ReviewAnalysis = {
-    rows: ReviewRow[];
-    outcome: ReviewOutcome;
-};
+export type {
+    ReviewAnalysis,
+    ReviewOutputChannel,
+    ReviewRow,
+} from "@/src/type/review/analysis.ts";
 
 type ReviewClassification = {
     status: ReviewStatus;

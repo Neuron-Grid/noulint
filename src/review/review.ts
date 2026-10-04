@@ -1,11 +1,11 @@
 import { runReviewRequest } from "@/src/review/request.ts";
 import { validateDetailLimit } from "@/src/review/details.ts";
-import type { ReviewOutcome } from "@/src/review/result.ts";
+import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 import { collectReviewInput } from "@/src/review/source.ts";
 import type { ReviewInput, ReviewOptions } from "@/src/type/review.ts";
 
-export type { ReviewOutcome } from "@/src/review/result.ts";
-export type { ReviewSourceName } from "@/src/review/source.ts";
+export type { ReviewOutcome } from "@/src/type/review/outcome.ts";
+export type { ReviewSourceName } from "@/src/type/review/source.ts";
 export {
     collectGitDiffReviewInput,
     collectProjectReviewInput,

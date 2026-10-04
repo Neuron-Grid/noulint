@@ -7,7 +7,7 @@ import type {
     ReviewInput,
     ReviewSourceName,
 } from "@/src/review/source.ts";
-import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
+import type { ReviewDetailLimit } from "@/src/type/review/source.ts";
 
 type RequestState = {
     task: string;

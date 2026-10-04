@@ -1,8 +1,8 @@
 import type {
     ReviewLocation,
     ReviewLocationCandidate,
-} from "@/src/type/review-details.ts";
-import type { ReviewInput } from "@/src/type/review-source.ts";
+} from "@/src/type/review/details.ts";
+import type { ReviewInput } from "@/src/type/review/source.ts";
 
 type LocationCandidate = Omit<ReviewLocationCandidate, "id">;
 type HunkBlock = {

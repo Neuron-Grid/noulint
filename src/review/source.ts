@@ -4,22 +4,24 @@ import {
     collectProjectPaths,
     resolveGitRoot,
     runGit,
-    type SourcePaths,
 } from "@/src/git/repository.ts";
 import {
     buildSourceContext,
     collectReviewableFiles,
     readWorkingTreeFile,
-    type ReviewFileReader,
-    type SourceContextLimits,
 } from "@/src/review/files.ts";
 import { isGeneratedPath, isSensitivePath } from "@/src/review/path-policy.ts";
+import type { SourcePaths } from "@/src/type/git.ts";
+import type {
+    ReviewFileReader,
+    SourceContextLimits,
+} from "@/src/type/review/files.ts";
 import type {
     ReviewInput,
+    ReviewInputCollectionOptions,
     ReviewLabels,
     ReviewSourceName,
-} from "@/src/type/review.ts";
-import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
+} from "@/src/type/review/source.ts";
 
 export { resolveGitRoot } from "@/src/git/repository.ts";
 export type {
@@ -28,7 +30,7 @@ export type {
     ReviewLabels,
     ReviewSourceName,
     SkippedReviewFile,
-} from "@/src/type/review.ts";
+} from "@/src/type/review/source.ts";
 
 const MAX_FILE_BYTES = 128 * 1024;
 const MAX_TOTAL_SOURCE_CONTEXT_BYTES = 512 * 1024;
@@ -162,7 +164,7 @@ const collectUnanchoredDiffPaths = (cwd: string, paths: readonly string[]) => {
 export const collectReviewInput = (
     cwd: string,
     source: ReviewSourceName,
-    options: { details?: ReviewDetailLimit } = {},
+    options: ReviewInputCollectionOptions = {},
 ) => {
     const root = resolveGitRoot(cwd);
     const strategy = sourceStrategies[source];

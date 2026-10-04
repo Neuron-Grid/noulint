@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { buildLocationCandidates } from "@/src/review/locations.ts";
-import type { ReviewInput } from "@/src/type/review-source.ts";
+import type { ReviewInput } from "@/src/type/review/source.ts";
 
 const labels = {
     change: "test",

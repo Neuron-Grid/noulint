@@ -1,14 +1,13 @@
 import { execFileSync } from "node:child_process";
 
+import type { GitRunner } from "@/src/type/git.ts";
+
+export type { GitRunner } from "@/src/type/git.ts";
+
 type GitExecError = {
     code?: string;
 };
 
-export type GitRunner = (
-    args: readonly string[],
-    cwd: string,
-    input?: Buffer,
-) => Buffer;
 
 export const runGit: GitRunner = (args, cwd, input) => {
     try {

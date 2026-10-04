@@ -1,6 +1,4 @@
-export type ApiKeyEnvironmentVariable =
-    | "NOULINT_API_KEY"
-    | "TYPESAFE_API_KEY";
+export type { ApiKeyEnvironmentVariable } from "@/src/type/api/config.ts";
 
 export const DEFAULT_API_URL = "https://api.typesafe.ai";
 
