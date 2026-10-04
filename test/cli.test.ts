@@ -3,16 +3,16 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import packageMetadata from "../package.json" with { type: "json" };
-import { main } from "../src/cli/cli.ts";
+import packageMetadata from "@/package.json" with { type: "json" };
+import { main } from "@/src/cli/cli.ts";
 import {
     createCliRunner,
     withoutApiCredentials,
-} from "./cli-test-helpers.ts";
+} from "@/test/cli-test-helpers.ts";
 import {
     runGit,
     withTemporaryRepository,
-} from "./git-test-helpers.ts";
+} from "@/test/git-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
 const runCli = createCliRunner({

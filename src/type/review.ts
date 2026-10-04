@@ -5,9 +5,9 @@ export type {
     ReviewOptions,
     ReviewSourceName,
     SkippedReviewFile,
-} from "./review-source.ts";
+} from "@/src/type/review-source.ts";
 export type {
     ReviewOutcome,
     ReviewResult,
     ReviewStatus,
-} from "./review-result.ts";
+} from "@/src/type/review-result.ts";

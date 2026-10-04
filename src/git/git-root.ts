@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import type { GitRunner } from "./git-command.ts";
+import type { GitRunner } from "@/src/git/git-command.ts";
 
 type FileSystemError = {
     code?: string;

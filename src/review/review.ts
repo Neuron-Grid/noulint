@@ -1,16 +1,16 @@
-import { runReviewRequest } from "./review-request.ts";
-import type { ReviewOutcome } from "./review-result.ts";
-import { collectReviewInput } from "./review-source.ts";
-import type { ReviewInput, ReviewOptions } from "../type/review.ts";
+import { runReviewRequest } from "@/src/review/review-request.ts";
+import type { ReviewOutcome } from "@/src/review/review-result.ts";
+import { collectReviewInput } from "@/src/review/review-source.ts";
+import type { ReviewInput, ReviewOptions } from "@/src/type/review.ts";
 
-export type { ReviewOutcome } from "./review-result.ts";
-export type { ReviewSourceName } from "./review-source.ts";
+export type { ReviewOutcome } from "@/src/review/review-result.ts";
+export type { ReviewSourceName } from "@/src/review/review-source.ts";
 export {
     collectGitDiffReviewInput,
     collectProjectReviewInput,
     resolveGitRoot,
-} from "./review-source.ts";
-export type { ReviewOptions } from "../type/review.ts";
+} from "@/src/review/review-source.ts";
+export type { ReviewOptions } from "@/src/type/review.ts";
 
 const errorMessage = (error: unknown): string =>
     error instanceof Error ? error.message : String(error);

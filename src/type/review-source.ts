@@ -1,4 +1,4 @@
-import type { ApiKeyEnvironmentVariable } from "../api-config.ts";
+import type { ApiKeyEnvironmentVariable } from "@/src/config/api-config.ts";
 
 export type ReviewSourceName =
     | "diff"

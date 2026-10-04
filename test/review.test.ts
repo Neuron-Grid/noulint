@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { runReview } from "../src/review/review.ts";
-import { withTemporaryRepository } from "./git-test-helpers.ts";
+import { runReview } from "@/src/review/review.ts";
+import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const expectsApiKey = (
     message: string | undefined,

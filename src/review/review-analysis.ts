@@ -2,7 +2,7 @@ import type {
     ReviewOutcome,
     ReviewResult,
     ReviewStatus,
-} from "./type/review.ts";
+} from "@/src/type/review.ts";
 
 export type ReviewOutputChannel = "log" | "warn" | "error";
 

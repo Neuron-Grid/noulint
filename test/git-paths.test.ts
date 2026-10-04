@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
-import type { GitRunner } from "../src/git/git-command.ts";
-import { collectDiffPaths, collectIgnoredPaths } from "../src/git/git-paths.ts";
+import type { GitRunner } from "@/src/git/git-command.ts";
+import { collectDiffPaths, collectIgnoredPaths } from "@/src/git/git-paths.ts";
 
 test("ignored index entries are excluded before Git inspects worktree changes", () => {
     const commands: string[][] = [];

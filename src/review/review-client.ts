@@ -1,8 +1,8 @@
 import { APIError, type Fetch, TypeSafeClient } from "@typesafe-ai/sdk";
-import { resolveApiUrl } from "./api-config.ts";
+import { resolveApiUrl } from "@/src/config/api-config.ts";
 
-import { PROJECT_QUESTIONS, QUESTIONS } from "./rules.ts";
-import type { ReviewInput } from "./type/review.ts";
+import { PROJECT_QUESTIONS, QUESTIONS } from "@/src/review/rules.ts";
+import type { ReviewInput } from "@/src/type/review.ts";
 
 export type ReviewClientOptions = {
     apiKey: string;

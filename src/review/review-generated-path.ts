@@ -1,4 +1,4 @@
-import { reviewPathParts } from "./review-path.ts";
+import { reviewPathParts } from "@/src/review/review-path.ts";
 
 const DEPENDENCY_FILENAMES = new Set([
     "bun.lock",

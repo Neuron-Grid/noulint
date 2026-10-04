@@ -3,18 +3,18 @@ import { expect, test } from "bun:test";
 import {
     analyzeReviewResult,
     type ReviewRow,
-} from "../src/review/review-analysis.ts";
+} from "@/src/review/review-analysis.ts";
 import {
     buildPartitionReport,
     buildReviewReport,
     type ReviewReportLine,
-} from "../src/review/review-report.ts";
+} from "@/src/review/review-report.ts";
 import {
     classify,
     printReviewResult,
     type ReviewOutput,
     type ReviewResult,
-} from "../src/review/review-result.ts";
+} from "@/src/review/review-result.ts";
 
 const BLOCKING_RESULT: ReviewResult = {
     answers: {

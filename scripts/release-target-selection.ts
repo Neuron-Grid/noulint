@@ -5,7 +5,7 @@ import {
     findReleaseArtifactByTarget,
     type ReleaseArtifact,
     type ReleaseTarget,
-} from "./release-artifacts.ts";
+} from "@/scripts/release-artifacts.ts";
 
 export type ReleaseArtifactSelection =
     | { ok: true; artifacts: readonly ReleaseArtifact[] }

@@ -6,7 +6,7 @@ import {
     releaseArtifactPath,
     releaseChecksumManifestPath,
     type ReleaseArtifact,
-} from "./release-artifacts.ts";
+} from "@/scripts/release-artifacts.ts";
 
 export const ensureReleaseOutputDirectory = (directory: string): void => {
     mkdirSync(directory, { recursive: true });

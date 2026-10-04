@@ -3,13 +3,13 @@ import { resolve } from "node:path";
 import {
     RELEASE_ARTIFACTS,
     RELEASE_DIRECTORY,
-} from "./release-artifacts.ts";
+} from "@/scripts/release-artifacts.ts";
 import {
     ensureReleaseOutputDirectory,
     removeStaleReleaseOutputs,
-} from "./release-build-filesystem.ts";
-import { executeReleaseBuild } from "./release-build.ts";
-import { selectRequestedReleaseArtifacts } from "./release-target-selection.ts";
+} from "@/scripts/release-build-filesystem.ts";
+import { executeReleaseBuild } from "@/scripts/release-build.ts";
+import { selectRequestedReleaseArtifacts } from "@/scripts/release-target-selection.ts";
 
 const cwd = process.cwd();
 const outputDirectory = resolve(cwd, RELEASE_DIRECTORY);

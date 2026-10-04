@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import {
     releaseChecksumManifestPath,
     type ReleaseArtifact,
-} from "./release-artifacts.ts";
+} from "@/scripts/release-artifacts.ts";
 
 export type ReleaseArtifactFile = {
     readonly artifact: ReleaseArtifact;

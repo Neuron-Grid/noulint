@@ -2,10 +2,10 @@ import {
     analyzeReviewResult,
     type ReviewOutputChannel,
     type ReviewRow,
-} from "./review-analysis.ts";
-import type { ReviewOutcome, ReviewResult } from "./type/review.ts";
+} from "@/src/review/review-analysis.ts";
+import type { ReviewOutcome, ReviewResult } from "@/src/type/review.ts";
 
-export type { ReviewOutputChannel } from "./review-analysis.ts";
+export type { ReviewOutputChannel } from "@/src/review/review-analysis.ts";
 
 export type ReviewReportLine = {
     channel: ReviewOutputChannel;

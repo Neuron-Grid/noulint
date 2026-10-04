@@ -1,4 +1,4 @@
-import type { ReviewFileContext } from "./type/review.ts";
+import type { ReviewFileContext } from "@/src/type/review.ts";
 
 export type SourceContextLimits = {
     maxFileBytes: number;

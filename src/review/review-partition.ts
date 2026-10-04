@@ -1,4 +1,4 @@
-import type { ReviewFileContext, ReviewInput } from "./type/review.ts";
+import type { ReviewFileContext, ReviewInput } from "@/src/type/review.ts";
 
 /**
  * Splits an oversized project input at the first branching directory level.

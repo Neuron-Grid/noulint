@@ -1,4 +1,4 @@
-import type { ReviewSourceName } from "./review.ts";
+import type { ReviewSourceName } from "@/src/review/review.ts";
 
 export const HELP = `Usage:
   noulint [path]

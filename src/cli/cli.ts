@@ -2,14 +2,14 @@
 
 import { resolve } from "node:path";
 
-import packageMetadata from "../../package.json" with { type: "json" };
-import { resolveApiConfig } from "../config/api-config.ts";
-import { HELP, parseCliOptions } from "./cli-options.ts";
+import packageMetadata from "@/package.json" with { type: "json" };
+import { resolveApiConfig } from "@/src/config/api-config.ts";
+import { HELP, parseCliOptions } from "@/src/cli/cli-options.ts";
 import {
     type ReviewOutcome,
     resolveGitRoot,
     runReview,
-} from "../review/review.ts";
+} from "@/src/review/review.ts";
 
 const VERSION = `noulint ${packageMetadata.version}`;
 

@@ -1,11 +1,11 @@
 import { resolve } from "node:path";
 
-import { RELEASE_DIRECTORY } from "./release-artifacts.ts";
-import { releaseChecksumFilesystem } from "./release-checksum-filesystem.ts";
+import { RELEASE_DIRECTORY } from "@/scripts/release-artifacts.ts";
+import { releaseChecksumFilesystem } from "@/scripts/release-checksum-filesystem.ts";
 import {
     calculateReleaseArtifactChecksums,
     createReleaseChecksumOutputs,
-} from "./release-checksums.ts";
+} from "@/scripts/release-checksums.ts";
 
 const cwd = process.cwd();
 const releaseDirectory = resolve(cwd, RELEASE_DIRECTORY);

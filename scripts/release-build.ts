@@ -1,7 +1,7 @@
 import {
     releaseArtifactPath,
     type ReleaseArtifact,
-} from "./release-artifacts.ts";
+} from "@/scripts/release-artifacts.ts";
 
 export type ReleaseBuildSpawnRequest = {
     readonly cmd: string[];

@@ -1,7 +1,7 @@
-export type { ReviewOptions, ReviewSourceName } from "./review.ts";
+export type { ReviewOptions, ReviewSourceName } from "@/src/review/review.ts";
 export {
     collectGitDiffReviewInput,
     collectProjectReviewInput,
     resolveGitRoot,
     runReview,
-} from "./review.ts";
+} from "@/src/review/review.ts";

@@ -11,6 +11,9 @@
 
     // バンドラー向けの設定
     "moduleResolution": "bundler",
+    "paths": {
+      "@/*": ["./*"]
+    },
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "noEmit": true,

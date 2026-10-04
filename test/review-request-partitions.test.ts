@@ -1,12 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Fetch } from "@typesafe-ai/sdk";
 
-import { runReviewRequest } from "../src/review/review-request.ts";
+import { runReviewRequest } from "@/src/review/review-request.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSourceName,
-} from "../src/review/review-source.ts";
+} from "@/src/review/review-source.ts";
 
 type RequestState = {
     task: string;

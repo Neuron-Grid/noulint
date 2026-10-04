@@ -11,7 +11,8 @@
   },
   "files": [
     "src",
-    "README.md"
+    "README.md",
+    "tsconfig.json"
   ],
   "engines": {
     "bun": ">=1.4.0"

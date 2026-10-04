@@ -4,15 +4,15 @@ import {
     type PartitionCounts,
     type ReviewReport,
     type ReviewReportLine,
-} from "./review-report.ts";
-import type { ReviewResult } from "../type/review.ts";
+} from "@/src/review/review-report.ts";
+import type { ReviewResult } from "@/src/type/review.ts";
 
-export { classify } from "./review-analysis.ts";
+export { classify } from "@/src/review/review-analysis.ts";
 export type {
     ReviewOutcome,
     ReviewResult,
     ReviewStatus,
-} from "../type/review.ts";
+} from "@/src/type/review.ts";
 
 export type ReviewOutput = (line: ReviewReportLine) => void;
 

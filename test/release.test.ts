@@ -13,19 +13,19 @@ import { join } from "node:path";
 import {
     RELEASE_ARTIFACTS,
     releaseArtifactPath,
-} from "../scripts/release-artifacts.ts";
-import { removeStaleReleaseOutputs } from "../scripts/release-build-filesystem.ts";
+} from "@/scripts/release-artifacts.ts";
+import { removeStaleReleaseOutputs } from "@/scripts/release-build-filesystem.ts";
 import {
     executeReleaseBuild,
     type ReleaseBuildSpawnRequest,
-} from "../scripts/release-build.ts";
-import { releaseChecksumFilesystem } from "../scripts/release-checksum-filesystem.ts";
+} from "@/scripts/release-build.ts";
+import { releaseChecksumFilesystem } from "@/scripts/release-checksum-filesystem.ts";
 import {
     calculateReleaseArtifactChecksums,
     createReleaseChecksumOutputs,
     formatReleaseArtifactChecksum,
-} from "../scripts/release-checksums.ts";
-import { selectRequestedReleaseArtifacts } from "../scripts/release-target-selection.ts";
+} from "@/scripts/release-checksums.ts";
+import { selectRequestedReleaseArtifacts } from "@/scripts/release-target-selection.ts";
 
 function withTempDirectory(prefix: string, run: (directory: string) => void) {
     const directory = mkdtempSync(join(tmpdir(), prefix));
