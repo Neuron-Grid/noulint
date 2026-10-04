@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
     existsSync,
+    mkdirSync,
     mkdtempSync,
     readFileSync,
     rmSync,
@@ -25,6 +26,16 @@ import {
     formatReleaseArtifactChecksum,
 } from "../scripts/release-checksums.ts";
 import { selectRequestedReleaseArtifacts } from "../scripts/release-target-selection.ts";
+
+function withTempDirectory(prefix: string, run: (directory: string) => void) {
+    const directory = mkdtempSync(join(tmpdir(), prefix));
+
+    try {
+        run(directory);
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+}
 
 test("release targets select four supported platforms, including native Linux AArch64", () => {
     expect(RELEASE_ARTIFACTS.map(({ target, outputName }) => [target, outputName])).toEqual([
@@ -86,7 +97,7 @@ test("Linux AArch64 builds use the existing isolated Bun compile flags", () => {
                 "--no-compile-autoload-bunfig",
                 "--no-compile-autoload-tsconfig",
                 "--no-compile-autoload-package-json",
-                "./src/cli.ts",
+                "./src/cli/cli.ts",
                 "--outfile",
                 "/repo/dist/noulint-linux-arm64",
             ],
@@ -104,9 +115,7 @@ test("Linux AArch64 builds use the existing isolated Bun compile flags", () => {
 });
 
 test("build cleanup removes stale current and retired outputs but preserves unrelated files", () => {
-    const directory = mkdtempSync(join(tmpdir(), "noulint-release-test-"));
-
-    try {
+    withTempDirectory("noulint-release-test-", (directory) => {
         const names = [
             ...RELEASE_ARTIFACTS.flatMap(({ outputName }) => [
                 outputName,
@@ -128,15 +137,11 @@ test("build cleanup removes stale current and retired outputs but preserves unre
         expect(readFileSync(join(directory, "keep.txt"), "utf8")).toBe(
             "stale",
         );
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
+    });
 });
 
 test("checksums produce four sidecars and a manifest from final artifact bytes", () => {
-    const directory = mkdtempSync(join(tmpdir(), "noulint-release-test-"));
-
-    try {
+    withTempDirectory("noulint-release-test-", (directory) => {
         for (const artifact of RELEASE_ARTIFACTS) {
             writeFileSync(
                 releaseArtifactPath(directory, artifact),
@@ -174,9 +179,34 @@ test("checksums produce four sidecars and a manifest from final artifact bytes",
         expect(existsSync(join(directory, "noulint-darwin-x64.sha256"))).toBe(
             false,
         );
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
+    });
+});
+
+test("checksum entrypoint reads and writes dist under its working directory", () => {
+    withTempDirectory("noulint-checksums-entrypoint-", (cwd) => {
+        const directory = join(cwd, "dist");
+        mkdirSync(directory);
+        writeFileSync(join(directory, "noulint-darwin-arm64"), "abc");
+
+        const result = Bun.spawnSync(
+            [
+                process.execPath,
+                "--no-env-file",
+                join(import.meta.dir, "..", "scripts", "checksums.ts"),
+            ],
+            { cwd, stdout: "pipe", stderr: "pipe" },
+        );
+
+        expect(result.exitCode).toBe(0);
+        const checksumLine =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  noulint-darwin-arm64\n";
+        expect(
+            readFileSync(join(directory, "noulint-darwin-arm64.sha256"), "utf8"),
+        ).toBe(checksumLine);
+        expect(readFileSync(join(directory, "SHA256SUMS"), "utf8")).toBe(
+            checksumLine,
+        );
+    });
 });
 
 test("GitLab publishes the four binaries, their checksums, and the manifest", async () => {

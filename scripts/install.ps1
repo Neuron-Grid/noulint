@@ -32,12 +32,17 @@ if (-not [IO.Path]::IsPathRooted($env:LOCALAPPDATA) -or $localAppDataRoot -eq '\
 }
 
 function Test-PathEntry {
-    param([string]$PathValue, [string]$Directory)
+    param(
+        [string]$PathValue,
+        [string]$Directory,
+        [scriptblock]$ExpandPathEntry
+    )
 
     if ([string]::IsNullOrEmpty($PathValue)) { return $false }
     $expected = $Directory.Replace('/', '\').TrimEnd([char[]]@('\', '/'))
     foreach ($entry in ($PathValue -split ';')) {
-        $candidate = [Environment]::ExpandEnvironmentVariables($entry.Trim().Trim('"')).Replace('/', '\').TrimEnd([char[]]@('\', '/'))
+        $trimmedEntry = $entry.Trim().Trim('"')
+        $candidate = (& $ExpandPathEntry $trimmedEntry).Replace('/', '\').TrimEnd([char[]]@('\', '/'))
         if ([string]::Equals($candidate, $expected, [StringComparison]::OrdinalIgnoreCase)) {
             return $true
         }
@@ -46,7 +51,10 @@ function Test-PathEntry {
 }
 
 function Add-UserPathEntry {
-    param([string]$Directory)
+    param(
+        [string]$Directory,
+        [scriptblock]$ExpandPathEntry
+    )
 
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
     if ($null -eq $key) { throw 'Cannot open the current user environment registry key.' }
@@ -56,9 +64,9 @@ function Add-UserPathEntry {
         $hasPath = $key.GetValueNames() -contains 'Path'
         if ($null -eq $rawPath) { $rawPath = '' }
         if ($rawPath -isnot [string]) { throw 'User PATH is not a string; refusing to overwrite it.' }
-        if (Test-PathEntry -PathValue $rawPath -Directory $Directory) { return }
+        if (Test-PathEntry -PathValue $rawPath -Directory $Directory -ExpandPathEntry $ExpandPathEntry) { return }
         $machinePath = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::Machine)
-        if (Test-PathEntry -PathValue $machinePath -Directory $Directory) { return }
+        if (Test-PathEntry -PathValue $machinePath -Directory $Directory -ExpandPathEntry $ExpandPathEntry) { return }
 
         $kind = if ($hasPath) { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::String }
         if ($kind -ne [Microsoft.Win32.RegistryValueKind]::String -and $kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
@@ -159,7 +167,11 @@ try {
         throw "Installed executable failed --version verification (expected noulint $($Version.Substring(1)), got '$($reportedVersion.Trim())'; exit code $LASTEXITCODE)."
     }
 
-    Add-UserPathEntry -Directory $installDirectory
+    $expandPathEntry = {
+        param([string]$PathEntry)
+        [Environment]::ExpandEnvironmentVariables($PathEntry)
+    }
+    Add-UserPathEntry -Directory $installDirectory -ExpandPathEntry $expandPathEntry
     $swapPending = $false
 } finally {
     $restored = $false

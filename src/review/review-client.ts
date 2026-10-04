@@ -1,12 +1,10 @@
 import { APIError, type Fetch, TypeSafeClient } from "@typesafe-ai/sdk";
 import { resolveApiUrl } from "./api-config.ts";
-import { splitProjectInput } from "./review-partition.ts";
-import { printReviewResult } from "./review-result.ts";
-import { PROJECT_QUESTIONS, QUESTIONS } from "./rules.ts";
-import type { ReviewInput, ReviewOutcome } from "./type/review.ts";
 
-type ReviewRequestOptions = {
-    input: ReviewInput;
+import { PROJECT_QUESTIONS, QUESTIONS } from "./rules.ts";
+import type { ReviewInput } from "./type/review.ts";
+
+export type ReviewClientOptions = {
     apiKey: string;
     apiUrl?: string;
     fetch?: Fetch;
@@ -14,23 +12,7 @@ type ReviewRequestOptions = {
 
 const TYPESAFE_MODEL = "jev-latest";
 
-const errorMessage = (error: unknown) =>
-    error instanceof Error ? error.message : String(error);
-
-const redactSecret = (message: string, secret: string) =>
-    secret.length > 0 ? message.replaceAll(secret, "[REDACTED]") : message;
-
-const requestError = (error: unknown, apiKey: string, context = "") =>
-    ({
-        status: "ERROR",
-        exitCode: 2,
-        message: redactSecret(
-            `Review request failed: ${errorMessage(error)}${context}`,
-            apiKey,
-        ),
-    }) satisfies ReviewOutcome;
-
-const isTokenLimitError = (error: unknown) => {
+export const isTokenLimitError = (error: unknown) => {
     if (!(error instanceof APIError) || error.status !== 400) {
         return false;
     }
@@ -47,13 +29,6 @@ const isTokenLimitError = (error: unknown) => {
     );
 };
 
-const printPartitionScope = (input: ReviewInput) => {
-    console.log(`Project partition (${input.sourceContext.length} file(s)):`);
-    const paths = input.sourceContext.map((file) => file.path);
-    for (const path of paths) {
-        console.log(`  ${JSON.stringify(path)}`);
-    }
-};
 
 const buildReviewState = (
     input: ReviewInput,
@@ -123,101 +98,29 @@ const buildReviewState = (
 };
 
 /**
- * Sends the whole review first. Project inputs are partitioned only after the
- * API rejects them with max_tokens_exceeded; each leaf keeps its own report.
- * Any incomplete partition yields ERROR, even when another partition blocks.
+ * Creates a reusable TypeSafe request function with validated endpoint settings.
+ * The returned function sends one scope; project partitioning belongs to the caller.
  */
-export const runReviewRequest = async ({
-    input,
+export const createReviewRequest = ({
     apiKey,
     apiUrl,
     fetch,
-}: ReviewRequestOptions) => {
-    const resolvedApiKey = apiKey.trim();
+}: ReviewClientOptions) => {
+    const requestFetch: Fetch =
+        fetch ?? ((input, init) => globalThis.fetch(input, init));
+    const safeFetch: Fetch = (input, init) =>
+        requestFetch(input, { ...init, redirect: "error" });
+    const client = new TypeSafeClient({
+        apiKey,
+        baseURL: resolveApiUrl(apiUrl),
+        defaultModel: TYPESAFE_MODEL,
+        fetch: safeFetch,
+        logLevel: "off",
+    });
 
-    try {
-        const requestFetch: Fetch =
-            fetch ?? ((input, init) => globalThis.fetch(input, init));
-        const safeFetch: Fetch = (input, init) =>
-            requestFetch(input, { ...init, redirect: "error" });
-        const client = new TypeSafeClient({
-            apiKey: resolvedApiKey,
-            baseURL: resolveApiUrl(apiUrl),
-            defaultModel: TYPESAFE_MODEL,
-            fetch: safeFetch,
-            logLevel: "off",
+    return (input: ReviewInput, scope: { partitioned: boolean }) =>
+        client.systemOne({
+            state: buildReviewState(input, scope),
+            questions: input.source === "project" ? PROJECT_QUESTIONS : QUESTIONS,
         });
-        const pending = [input];
-        let partitioned = false;
-        let completed = 0;
-        let incomplete = 0;
-        let blocked = 0;
-
-        while (pending.length > 0) {
-            const current = pending.pop();
-            if (!current) {
-                break;
-            }
-            if (partitioned) {
-                printPartitionScope(current);
-            }
-
-            try {
-                const result = await client.systemOne({
-                    state: buildReviewState(current, { partitioned }),
-                    questions:
-                        current.source === "project" ? PROJECT_QUESTIONS : QUESTIONS,
-                });
-                const outcome = printReviewResult(result);
-                if (!partitioned) {
-                    return outcome;
-                }
-                completed += 1;
-                if (outcome.status === "BLOCK") {
-                    blocked += 1;
-                }
-                console.log(`Partition result: ${outcome.status}`);
-            } catch (error) {
-                const limitExceeded =
-                    current.source === "project" && isTokenLimitError(error);
-                const partitions = limitExceeded ? splitProjectInput(current) : [];
-                if (partitions.length > 0) {
-                    console.warn(
-                        partitioned
-                            ? "Partition exceeded the token limit; splitting it further."
-                            : "Project token limit exceeded; switching to partitioned review. This is not equivalent to a whole-project review: cross-partition relationships are not evaluated together.",
-                    );
-                    partitioned = true;
-                    pending.push(...partitions.toReversed());
-                    continue;
-                }
-
-                const context = limitExceeded
-                    ? ` Project review incomplete: ${JSON.stringify(current.reviewablePaths)} cannot be split further without truncating a file.`
-                    : "";
-                const outcome = requestError(error, resolvedApiKey, context);
-                if (!partitioned) {
-                    return outcome;
-                }
-                incomplete += 1;
-                console.error(`Partition result: ERROR. ${outcome.message}`);
-            }
-        }
-
-        const status = incomplete > 0 ? "ERROR" : blocked > 0 ? "BLOCK" : "PASS";
-        const summary = `Partitioned project review: ${status}; ${completed} completed, ${incomplete} incomplete, ${blocked} BLOCK partition(s).`;
-        console.log(summary);
-        if (incomplete > 0) {
-            return {
-                status: "ERROR",
-                exitCode: 2,
-                message: summary,
-            } satisfies ReviewOutcome;
-        }
-        return blocked > 0
-            ? { status: "BLOCK", exitCode: 1 } satisfies ReviewOutcome
-            : { status: "PASS", exitCode: 0 } satisfies ReviewOutcome;
-    } catch (error) {
-        return requestError(error, resolvedApiKey);
-    }
 };

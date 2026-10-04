@@ -62,9 +62,16 @@ stage_dir=$(mktemp -d "$install_dir/.noulint-install.XXXXXXXX") || fail "Could n
 keep_stage=no
 swap_pending=no
 cleanup() {
-    status=$?
+    status=$1
     trap - 0
     trap '' 1 2 3 15
+    swap_pending=$2
+    binary=$3
+    had_previous=$4
+    destination=$5
+    backup=$6
+    stage_dir=$7
+    keep_stage=$8
     # 一時ファイルがなくなるのは、同じファイルシステム内での名前変更に成功した場合だけです。
     if [ "$swap_pending" = yes ] && [ ! -e "$binary" ] && [ ! -L "$binary" ]; then
         if [ "$had_previous" = yes ]; then
@@ -85,7 +92,7 @@ cleanup() {
     fi
     exit "$status"
 }
-trap cleanup 0
+trap 'cleanup "$?" "${swap_pending:-no}" "${binary:-}" "${had_previous:-no}" "${destination:-}" "${backup:-}" "${stage_dir:-}" "${keep_stage:-no}"' 0
 trap 'exit 129' 1
 trap 'exit 130' 2
 trap 'exit 131' 3

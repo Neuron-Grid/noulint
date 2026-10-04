@@ -334,7 +334,7 @@ for (const failure of ["noulint-linux-x64", "noulint-linux-x64.sha256"]) {
             mkdirSync(fixture.installDir, { recursive: true });
             writeFileSync(fixture.destination, "previous installation\n");
             const result = install(fixture, { failDownload: failure });
-            expect(result.status).not.toBe(0);
+            expect(result.status).toBe(1);
             expect(result.stderr).toContain(`Download failed for ${failure}`);
             expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
             expectNoStaging(fixture, ["noulint"]);

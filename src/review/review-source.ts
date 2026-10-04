@@ -5,7 +5,7 @@ import {
     resolveGitRoot,
     runGit,
     type SourcePaths,
-} from "./git-repository.ts";
+} from "../git/git-repository.ts";
 import {
     buildSourceContext,
     collectReviewableFiles,
@@ -20,16 +20,16 @@ import type {
     ReviewLabels,
     ReviewSourceName,
     SkippedReviewFile,
-} from "./type/review.ts";
+} from "../type/review.ts";
 
-export { resolveGitRoot } from "./git-repository.ts";
+export { resolveGitRoot } from "../git/git-repository.ts";
 export type {
     ReviewFileContext,
     ReviewInput,
     ReviewLabels,
     ReviewSourceName,
     SkippedReviewFile,
-} from "./type/review.ts";
+} from "../type/review.ts";
 
 const MAX_FILE_BYTES = 128 * 1024;
 const MAX_TOTAL_SOURCE_CONTEXT_BYTES = 512 * 1024;

@@ -7,7 +7,7 @@
   "private": false,
   "license": "Apache-2.0",
   "bin": {
-    "noulint": "./src/cli.ts"
+    "noulint": "./src/cli/cli.ts"
   },
   "files": [
     "src",
@@ -25,8 +25,8 @@
     "tsx": "^4.23.15"
   },
   "scripts": {
-    "review": "bun --no-env-file src/cli.ts",
-    "audit": "bun --no-env-file src/cli.ts --project",
+    "review": "bun --no-env-file src/cli/cli.ts",
+    "audit": "bun --no-env-file src/cli/cli.ts --project",
     "build": "bun --no-env-file scripts/build.ts",
     "build:release": "bun --no-env-file scripts/build.ts --all",
     "checksums": "bun --no-env-file scripts/checksums.ts",

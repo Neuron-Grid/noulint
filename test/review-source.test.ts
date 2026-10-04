@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { collectReviewInput } from "../src/review-source.ts";
-import { runReview } from "../src/review.ts";
+import { collectReviewInput } from "../src/review/review-source.ts";
+import { runReview } from "../src/review/review.ts";
 import {
     runGit,
     withTemporaryRepository,

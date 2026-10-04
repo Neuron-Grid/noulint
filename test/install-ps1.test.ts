@@ -247,11 +247,21 @@ function Invoke-WebRequest {
 }
 try { . $env:NOULINT_INSTALL_SCRIPT -Version v0.1.0 }
 catch { if ($_.Exception.Message -ne 'mock download stopped') { throw } }
+$expandedEntries = [System.Collections.Generic.List[string]]::new()
+$expandPathEntry = {
+    param([string]$PathEntry)
+    $expandedEntries.Add($PathEntry)
+    [Environment]::ExpandEnvironmentVariables($PathEntry)
+}
 $expected = Join-Path (Join-Path $env:LOCALAPPDATA 'Noulint') 'bin'
 $quoted = '"' + $expected.ToUpperInvariant().Replace('\\', '/') + '/"'
-if (-not (Test-PathEntry -PathValue ("C:\\Tools;" + $quoted) -Directory $expected)) { throw 'Quoted PATH entry missed' }
-if (-not (Test-PathEntry -PathValue '%LOCALAPPDATA%\\Noulint\\bin;' -Directory $expected)) { throw 'Expanded PATH entry missed' }
-if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected) { throw 'Unrelated PATH entry matched' }
+if (-not (Test-PathEntry -PathValue ("C:\\Tools;" + $quoted) -Directory $expected -ExpandPathEntry $expandPathEntry)) { throw 'Quoted PATH entry missed' }
+if (-not (Test-PathEntry -PathValue '%LOCALAPPDATA%\\Noulint\\bin;' -Directory $expected -ExpandPathEntry $expandPathEntry)) { throw 'Expanded PATH entry missed' }
+$expandedEntries.Clear()
+$pathValue = ' C:\\Tools ;  "%LOCALAPPDATA%\\Noulint\\bin/"  '
+if (-not (Test-PathEntry -PathValue $pathValue -Directory $expected.ToUpperInvariant() -ExpandPathEntry $expandPathEntry)) { throw 'Trimmed PATH entry missed' }
+if ($expandedEntries.Count -ne 2 -or $expandedEntries[0] -cne 'C:\\Tools' -or $expandedEntries[1] -cne '%LOCALAPPDATA%\\Noulint\\bin/') { throw 'PATH entries were not split and trimmed before expansion' }
+if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry $expandPathEntry) { throw 'Unrelated PATH entry matched' }
 'PATH check passed'
 `, { LOCALAPPDATA: localAppData });
             expect(result.exitCode).toBe(0);

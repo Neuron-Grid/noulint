@@ -240,7 +240,7 @@ bun --no-env-file build \
     --no-compile-autoload-bunfig \
     --no-compile-autoload-tsconfig \
     --no-compile-autoload-package-json \
-    "./src/cli.ts" \
+    "./src/cli/cli.ts" \
     --outfile "./dist/noulint-darwin-arm64"
 ```
 

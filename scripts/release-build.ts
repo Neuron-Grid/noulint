@@ -36,7 +36,7 @@ const createReleaseBuildCommand = (
     "--no-compile-autoload-bunfig",
     "--no-compile-autoload-tsconfig",
     "--no-compile-autoload-package-json",
-    "./src/cli.ts",
+    "./src/cli/cli.ts",
     "--outfile",
     outputPath,
 ];

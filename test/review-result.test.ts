@@ -3,17 +3,18 @@ import { expect, test } from "bun:test";
 import {
     analyzeReviewResult,
     type ReviewRow,
-} from "../src/review-analysis.ts";
+} from "../src/review/review-analysis.ts";
 import {
+    buildPartitionReport,
     buildReviewReport,
     type ReviewReportLine,
-} from "../src/review-report.ts";
+} from "../src/review/review-report.ts";
 import {
     classify,
     printReviewResult,
     type ReviewOutput,
     type ReviewResult,
-} from "../src/review-result.ts";
+} from "../src/review/review-result.ts";
 
 const BLOCKING_RESULT: ReviewResult = {
     answers: {
@@ -103,6 +104,37 @@ test("printReviewResult writes through its single-operation output", () => {
         exitCode: 1,
     });
     expect(writtenLines).toEqual(EXPECTED_LINES);
+});
+
+test("partition reports keep ERROR above BLOCK without averaging outcomes", () => {
+    const cases = [
+        {
+            counts: { completed: 2, incomplete: 0, blocked: 0 },
+            outcome: { status: "PASS", exitCode: 0 },
+            summary: "Partitioned project review: PASS; 2 completed, 0 incomplete, 0 BLOCK partition(s).",
+        },
+        {
+            counts: { completed: 2, incomplete: 0, blocked: 1 },
+            outcome: { status: "BLOCK", exitCode: 1 },
+            summary: "Partitioned project review: BLOCK; 2 completed, 0 incomplete, 1 BLOCK partition(s).",
+        },
+        {
+            counts: { completed: 2, incomplete: 1, blocked: 1 },
+            outcome: {
+                status: "ERROR",
+                exitCode: 2,
+                message: "Partitioned project review: ERROR; 2 completed, 1 incomplete, 1 BLOCK partition(s).",
+            },
+            summary: "Partitioned project review: ERROR; 2 completed, 1 incomplete, 1 BLOCK partition(s).",
+        },
+    ] as const;
+
+    for (const { counts, outcome, summary } of cases) {
+        expect(buildPartitionReport(counts)).toEqual({
+            lines: [{ channel: "log", message: summary }],
+            outcome,
+        });
+    }
 });
 
 test("review outcome passes when no rule blocks", () => {

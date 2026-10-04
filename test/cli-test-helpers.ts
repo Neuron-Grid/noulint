@@ -23,7 +23,7 @@ export const withoutApiCredentials = (
 };
 
 export const createCliRunner = (runtime: CliRuntime) => {
-    const cliPath = join(runtime.projectRoot, "src", "cli.ts");
+    const cliPath = join(runtime.projectRoot, "src", "cli", "cli.ts");
     const baseEnvironment = withoutApiCredentials(runtime.environment);
 
     return (args: readonly string[], options: RunCliOptions = {}) =>

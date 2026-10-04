@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { main } from "../src/cli.ts";
-import { collectReviewInput } from "../src/review-source.ts";
+import { main } from "../src/cli/cli.ts";
+import { collectReviewInput } from "../src/review/review-source.ts";
 import { createCliRunner } from "./cli-test-helpers.ts";
 import { runGit, withTemporaryRepository } from "./git-test-helpers.ts";
 

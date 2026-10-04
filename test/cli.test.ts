@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import packageMetadata from "../package.json" with { type: "json" };
-import { main } from "../src/cli.ts";
+import { main } from "../src/cli/cli.ts";
 import {
     createCliRunner,
     withoutApiCredentials,
