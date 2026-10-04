@@ -96,7 +96,7 @@ const validateDetailResponse = (
     if (!isDetailRecord(response)) {
         throw new Error("Detail response has no answer object.");
     }
-    const answers = response.answers;
+    const answers = response["answers"];
     if (!isDetailRecord(answers)) {
         throw new Error("Detail response has no answer object.");
     }
@@ -112,10 +112,10 @@ const validateDetailResponse = (
     const probabilities = new Map<string, number>();
     for (const id of expectedIds) {
         const answer = answers[id];
-        if (!isDetailRecord(answer) || answer.type !== "noul") {
+        if (!isDetailRecord(answer) || answer["type"] !== "noul") {
             throw new Error("Detail response contains an invalid Noul answer.");
         }
-        const probability = answer.noul;
+        const probability = answer["noul"];
         if (
             typeof probability !== "number" ||
             !Number.isFinite(probability) ||

@@ -49,9 +49,8 @@ const requestError = (error: unknown, apiKey: string, context = "") =>
 export const runReviewRequest = async ({
     input,
     apiKey,
-    apiUrl,
-    fetch,
     details,
+    ...clientOptions
 }: ReviewRequestOptions) => {
     const resolvedApiKey = apiKey.trim();
     const detailsEnabled = details !== undefined && details !== 0;
@@ -66,9 +65,8 @@ export const runReviewRequest = async ({
 
     try {
         const request = createReviewRequest({
+            ...clientOptions,
             apiKey: resolvedApiKey,
-            apiUrl,
-            fetch,
         });
         const pending = [input];
         let partitioned = false;

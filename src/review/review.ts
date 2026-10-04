@@ -97,7 +97,7 @@ export const runReview = async ({
     const requestOptions = {
         input,
         apiKey: resolvedApiKey,
-        apiUrl,
+        ...(apiUrl === undefined ? {} : { apiUrl }),
     };
 
     return detailsEnabled

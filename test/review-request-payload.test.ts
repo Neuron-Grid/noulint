@@ -159,7 +159,7 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
             source_context: diffInput.sourceContext,
         });
         expect(diffRequest.questions).toEqual(QUESTIONS);
-        expect(diffRequest.questions.F01_SHARED_MUTABLE_STATE?.instructions).toBe(
+        expect(diffRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions).toBe(
             "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
         );
         expect(diffRequest.state).not.toHaveProperty("review_scope");
@@ -180,7 +180,7 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
             project_source: projectInput.sourceContext,
         });
         expect(projectRequest.questions).toEqual(PROJECT_QUESTIONS);
-        expect(projectRequest.questions.F01_SHARED_MUTABLE_STATE?.instructions).toBe(
+        expect(projectRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions).toBe(
             "Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
         );
         expect(projectRequest.state).not.toHaveProperty("git_diff");

@@ -45,7 +45,7 @@ export const main = async (
     }
 
     try {
-        const apiConfig = resolveApiConfig(environment);
+        const { apiKey, ...apiConfig } = resolveApiConfig(environment);
         const requestedCwd = resolve(processCwd, parsed.options.cwd);
         const repositoryRoot = resolveGitRoot(requestedCwd);
 
@@ -53,6 +53,7 @@ export const main = async (
             cwd: repositoryRoot,
             source: parsed.options.source,
             ...apiConfig,
+            ...(apiKey === undefined ? {} : { apiKey }),
             ...(parsed.options.details === undefined
                 ? {}
                 : { details: parsed.options.details }),

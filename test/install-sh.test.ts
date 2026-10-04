@@ -174,7 +174,7 @@ const install = (fixture: Fixture, options: InstallOptions = {}) => {
         env: {
             ...process.env,
             HOME: fixture.home,
-            PATH: `${options.pathIncludesInstall ? `${fixture.installDir}:` : ""}${fixture.tools}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+            PATH: `${options.pathIncludesInstall ? `${fixture.installDir}:` : ""}${fixture.tools}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
             FIXTURE_OS: options.os ?? "Linux",
             FIXTURE_ARCH: options.arch ?? "x86_64",
             FIXTURE_LIBC: options.libc ?? "glibc 2.39",
@@ -278,7 +278,12 @@ for (const { os, arch, libc, ldd, detected } of [
 ]) {
     test(`rejects unsupported ${os}/${arch}/${detected} before downloading`, () => {
         withFixture((fixture) => {
-            const result = install(fixture, { os, arch, libc, ldd });
+            const result = install(fixture, {
+                os,
+                arch,
+                ...(libc === undefined ? {} : { libc }),
+                ...(ldd === undefined ? {} : { ldd }),
+            });
             expect(result.status).not.toBe(0);
             expect(result.stderr).toContain(
                 `Unsupported platform: OS=${os}, arch=${arch}, libc=${detected}`,

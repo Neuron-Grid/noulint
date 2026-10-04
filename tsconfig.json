@@ -6,28 +6,35 @@
     "module": "Preserve",
     "moduleDetection": "force",
     "jsx": "react-jsx",
-    "allowJs": true,
     "types": ["bun"],
-
-    // バンドラー向けの設定
+    // JavaScript
+    "allowJs": false,
+    // バンドラー向け
     "moduleResolution": "bundler",
     "paths": {
       "@/*": ["./*"]
     },
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
+    "isolatedModules": true,
     "noEmit": true,
-
-    // 型チェックと制御フローの検証
+    // 基本的な型安全性
     "strict": true,
-    "skipLibCheck": true,
-    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
-
-    // 追加の厳格なチェック（既定では無効）
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
-    "noPropertyAccessFromIndexSignature": false
+    "noPropertyAccessFromIndexSignature": true,
+    // 制御フロー
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false,
+    // import
+    "noUncheckedSideEffectImports": true,
+    // コード品質
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    // .d.ts
+    "skipLibCheck": true
   }
 }

@@ -236,6 +236,43 @@ function withInstallDirectory(
     }
 }
 
+if (powerShell && windowsX64) {
+    test("uses supplied machine PATH for duplicate detection and disposes the opened key", () => {
+        withInstallDirectory(false, (localAppData) => {
+            const result = runPowerShell(`
+function Invoke-WebRequest {
+    [CmdletBinding()]
+    param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, [switch]$PassThru)
+    throw 'mock download stopped'
+}
+try { . $env:NOULINT_INSTALL_SCRIPT -Version v0.1.0 }
+catch { if ($_.Exception.Message -ne 'mock download stopped') { throw } }
+$state = [pscustomobject]@{ OpenCalls = 0; Disposed = $false }
+$key = [pscustomobject]@{}
+$getValue = { param($name, $default, $options) '' }.GetNewClosure()
+$key | Add-Member -MemberType ScriptMethod -Name GetValue -Value $getValue
+$getValueNames = { @('Path') }.GetNewClosure()
+$key | Add-Member -MemberType ScriptMethod -Name GetValueNames -Value $getValueNames
+$getValueKind = { throw 'supplied machine PATH was ignored' }.GetNewClosure()
+$key | Add-Member -MemberType ScriptMethod -Name GetValueKind -Value $getValueKind
+$dispose = { $state.Disposed = $true }.GetNewClosure()
+$key | Add-Member -MemberType ScriptMethod -Name Dispose -Value $dispose
+$openUserPathKey = { $state.OpenCalls++; $key }.GetNewClosure()
+$expandPathEntry = { param([string]$PathEntry) $PathEntry }
+$directory = Join-Path (Join-Path $env:LOCALAPPDATA 'Noulint') 'bin'
+Add-UserPathEntry -Directory $directory -MachinePath $directory -ExpandPathEntry $expandPathEntry -OpenUserPathKey $openUserPathKey
+if ($state.OpenCalls -ne 1) { throw 'user PATH key opener was not called exactly once' }
+if (-not $state.Disposed) { throw 'user PATH key was not disposed' }
+'Injected PATH check passed'
+`, { LOCALAPPDATA: localAppData });
+            expect(result.exitCode).toBe(0);
+            expect(result.output).toContain("Injected PATH check passed");
+        });
+    });
+} else {
+    test.skip("injected PATH boundary test requires PowerShell on Windows x64", () => {});
+}
+
 if (windowsX64) {
     test("PATH lookup recognizes quoted, expanded, and case-insensitive entries", () => {
         withInstallDirectory(false, (localAppData) => {
@@ -340,7 +377,7 @@ if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry 
     test.skip("download and checksum failure tests require Windows x64 and PowerShell", () => {});
 }
 
-const hostname = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "hostname.exe");
+const hostname = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "hostname.exe");
 if (windowsX64 && existsSync(hostname)) {
     const versionLine = readFileSync(installer, "utf8")
         .split(/\r?\n/)

@@ -15,11 +15,9 @@ import {
 } from "@/src/review/files.ts";
 import { isGeneratedPath, isSensitivePath } from "@/src/review/path-policy.ts";
 import type {
-    ReviewFileContext,
     ReviewInput,
     ReviewLabels,
     ReviewSourceName,
-    SkippedReviewFile,
 } from "@/src/type/review.ts";
 import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
 
@@ -128,7 +126,7 @@ const sourceStrategies: Record<ReviewSourceName, ReviewSourceStrategy> = {
 const collectUnanchoredDiffPaths = (cwd: string, paths: readonly string[]) => {
     if (paths.length === 0) return [];
 
-    if (process.env.GIT_EXTERNAL_DIFF !== undefined) return [...paths];
+    if (process.env["GIT_EXTERNAL_DIFF"] !== undefined) return [...paths];
     try {
         if (runGit(["config", "--get", "diff.external"], cwd).length > 0) {
             return [...paths];

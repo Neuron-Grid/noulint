@@ -223,7 +223,7 @@ test("a selected detail failure does not refill the limit and hides the raw API 
     const captured = await runWithCapturedConsole(
         input,
         2,
-        recordingFetch(requests, (request, requestIndex) =>
+        recordingFetch(requests, (_request, requestIndex) =>
             requestIndex === 0
                 ? baselineResponse({
                       F01_SHARED_MUTABLE_STATE: { noul: 0.95 },

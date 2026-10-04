@@ -16,9 +16,9 @@ export const withoutApiCredentials = (
     environment: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv => {
     const sanitized = { ...environment };
-    delete sanitized.TYPESAFE_API_KEY;
-    delete sanitized.NOULINT_API_URL;
-    delete sanitized.NOULINT_API_KEY;
+    delete sanitized["TYPESAFE_API_KEY"];
+    delete sanitized["NOULINT_API_URL"];
+    delete sanitized["NOULINT_API_KEY"];
     return sanitized;
 };
 

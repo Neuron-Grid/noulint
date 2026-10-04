@@ -61,24 +61,24 @@ export const resolveApiUrl = (apiUrl?: string) => {
 };
 
 export const resolveApiConfig = (environment: NodeJS.ProcessEnv) => {
-    const customApiUrl = environment.NOULINT_API_URL;
+    const customApiUrl = environment["NOULINT_API_URL"];
 
     if (customApiUrl !== undefined) {
         return {
-            apiKey: environment.NOULINT_API_KEY?.trim(),
+            apiKey: environment["NOULINT_API_KEY"]?.trim(),
             apiKeyEnvironmentVariable: "NOULINT_API_KEY" as const,
             apiUrl: resolveApiUrl(customApiUrl),
         };
     }
 
-    if (environment.NOULINT_API_KEY?.trim()) {
+    if (environment["NOULINT_API_KEY"]?.trim()) {
         throw new Error(
             "Invalid API configuration. NOULINT_API_KEY requires NOULINT_API_URL.",
         );
     }
 
     return {
-        apiKey: environment.TYPESAFE_API_KEY?.trim(),
+        apiKey: environment["TYPESAFE_API_KEY"]?.trim(),
         apiKeyEnvironmentVariable: "TYPESAFE_API_KEY" as const,
         apiUrl: DEFAULT_API_URL,
     };

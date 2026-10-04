@@ -7,10 +7,7 @@ import {
     selectDetailTargets,
 } from "@/src/review/details.ts";
 import { printReviewDetails } from "@/src/review/result.ts";
-import type {
-    ReviewDetailScope,
-    ReviewDetailTarget,
-} from "@/src/type/review-details.ts";
+import type { ReviewDetailScope } from "@/src/type/review-details.ts";
 import type {
     ReviewFileContext,
     ReviewInput,

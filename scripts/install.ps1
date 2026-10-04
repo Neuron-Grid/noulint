@@ -53,10 +53,12 @@ function Test-PathEntry {
 function Add-UserPathEntry {
     param(
         [string]$Directory,
-        [scriptblock]$ExpandPathEntry
+        [string]$MachinePath,
+        [scriptblock]$ExpandPathEntry,
+        [scriptblock]$OpenUserPathKey
     )
 
-    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    $key = & $OpenUserPathKey
     if ($null -eq $key) { throw 'Cannot open the current user environment registry key.' }
     try {
         # 再インストール時も、未展開の%VAR%表記と既存のレジストリ値の型を保ちます。
@@ -65,8 +67,7 @@ function Add-UserPathEntry {
         if ($null -eq $rawPath) { $rawPath = '' }
         if ($rawPath -isnot [string]) { throw 'User PATH is not a string; refusing to overwrite it.' }
         if (Test-PathEntry -PathValue $rawPath -Directory $Directory -ExpandPathEntry $ExpandPathEntry) { return }
-        $machinePath = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::Machine)
-        if (Test-PathEntry -PathValue $machinePath -Directory $Directory -ExpandPathEntry $ExpandPathEntry) { return }
+        if (Test-PathEntry -PathValue $MachinePath -Directory $Directory -ExpandPathEntry $ExpandPathEntry) { return }
 
         $kind = if ($hasPath) { $key.GetValueKind('Path') } else { [Microsoft.Win32.RegistryValueKind]::String }
         if ($kind -ne [Microsoft.Win32.RegistryValueKind]::String -and $kind -ne [Microsoft.Win32.RegistryValueKind]::ExpandString) {
@@ -167,11 +168,15 @@ try {
         throw "Installed executable failed --version verification (expected noulint $($Version.Substring(1)), got '$($reportedVersion.Trim())'; exit code $LASTEXITCODE)."
     }
 
+    $machinePath = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::Machine)
     $expandPathEntry = {
         param([string]$PathEntry)
         [Environment]::ExpandEnvironmentVariables($PathEntry)
     }
-    Add-UserPathEntry -Directory $installDirectory -ExpandPathEntry $expandPathEntry
+    $openUserPathKey = {
+        [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    }
+    Add-UserPathEntry -Directory $installDirectory -MachinePath $machinePath -ExpandPathEntry $expandPathEntry -OpenUserPathKey $openUserPathKey
     $swapPending = $false
 } finally {
     $restored = $false

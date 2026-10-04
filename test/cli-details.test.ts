@@ -115,7 +115,7 @@ const reviewResponse = (
 };
 
 const captureMainScenarios = (
-    cwd: string,
+    _cwd: string,
     scenarios: readonly MainScenario[],
     respond: ResponseHandler,
 ): Promise<MainRun> => {
