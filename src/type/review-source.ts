@@ -36,11 +36,15 @@ export type ReviewInput = {
     changedPaths: string[];
     reviewablePaths: string[];
     diff: string;
+    // Collected with the original diff when details are enabled; never sent as state.
+    unanchoredDiffPaths?: string[];
     sourceContext: ReviewFileContext[];
     skippedSensitive: string[];
     skippedGenerated: string[];
     skippedUnsupported: SkippedReviewFile[];
 };
+
+export type ReviewDetailLimit = number | "all";
 
 export type ReviewOptions = {
     cwd: string;
@@ -48,4 +52,5 @@ export type ReviewOptions = {
     apiKeyEnvironmentVariable?: ApiKeyEnvironmentVariable;
     apiUrl?: string;
     source: ReviewSourceName;
+    details?: ReviewDetailLimit;
 };

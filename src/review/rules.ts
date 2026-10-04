@@ -1,4 +1,5 @@
 import { noul } from "@typesafe-ai/sdk";
+import type { ReviewSourceName } from "@/src/type/review-source.ts";
 
 type ReviewTarget = "change" | "project";
 
@@ -230,3 +231,18 @@ const buildQuestions = (target: ReviewTarget) => {
 
 export const QUESTIONS = buildQuestions("change");
 export const PROJECT_QUESTIONS = buildQuestions("project");
+
+/**
+ * Returns the canonical question set for a review source mode.
+ * @param source Project mode selects project questions; every change mode uses change questions.
+ */
+export const questionsForSource = (source: ReviewSourceName) =>
+    source === "project" ? PROJECT_QUESTIONS : QUESTIONS;
+
+/**
+ * Looks up a rule's exact source-mode question, or returns undefined for unknown rules.
+ * @param source The mode used to choose project or change wording.
+ * @param rule The exact rule identifier to look up.
+ */
+export const questionForSource = (source: ReviewSourceName, rule: string) =>
+    Object.entries(questionsForSource(source)).find(([id]) => id === rule)?.[1];

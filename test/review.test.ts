@@ -12,6 +12,18 @@ const expectsApiKey = (
     expect(message).toContain(`Missing ${apiKeyEnvironmentVariable}`);
 };
 
+test("programmatic detail limits are validated before input collection", async () => {
+    const outcome = await withTemporaryRepository((cwd) =>
+        runReview({ cwd, source: "project", details: -1 }),
+    );
+
+    expect(outcome).toEqual({
+        status: "ERROR",
+        exitCode: 2,
+        message: "--details requires a non-negative safe integer or all.",
+    });
+});
+
 test("project source is sent without requiring a diff", async () => {
     const outcome = await withTemporaryRepository((cwd) =>
         runReview({ cwd, source: "project" }),

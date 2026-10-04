@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "domains": [
+    {
+      "id": "cli",
+      "owns": [
+        "src/cli"
+      ],
+      "talksTo": [
+        "config",
+        "review",
+        "type"
+      ]
+    },
+    {
+      "id": "config",
+      "owns": [
+        "src/config"
+      ],
+      "talksTo": []
+    },
+    {
+      "id": "git",
+      "owns": [
+        "src/git"
+      ],
+      "talksTo": []
+    },
+    {
+      "id": "review",
+      "owns": [
+        "src/review"
+      ],
+      "talksTo": [
+        "config",
+        "git",
+        "type"
+      ]
+    },
+    {
+      "id": "type",
+      "owns": [
+        "src/type"
+      ],
+      "talksTo": [
+        "config",
+        "review"
+      ]
+    }
+  ]
+}

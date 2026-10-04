@@ -53,6 +53,9 @@ export const main = async (
             cwd: repositoryRoot,
             source: parsed.options.source,
             ...apiConfig,
+            ...(parsed.options.details === undefined
+                ? {}
+                : { details: parsed.options.details }),
         });
     } catch (error) {
         return cliError(errorMessage(error));

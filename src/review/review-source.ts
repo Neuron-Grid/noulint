@@ -21,6 +21,7 @@ import type {
     ReviewSourceName,
     SkippedReviewFile,
 } from "@/src/type/review.ts";
+import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
 
 export { resolveGitRoot } from "@/src/git/git-repository.ts";
 export type {
@@ -124,10 +125,47 @@ const sourceStrategies: Record<ReviewSourceName, ReviewSourceStrategy> = {
     "working-tree": gitDiffStrategy,
 };
 
+const collectUnanchoredDiffPaths = (cwd: string, paths: readonly string[]) => {
+    if (paths.length === 0) return [];
+
+    if (process.env.GIT_EXTERNAL_DIFF !== undefined) return [...paths];
+    try {
+        if (runGit(["config", "--get", "diff.external"], cwd).length > 0) {
+            return [...paths];
+        }
+    } catch (error) {
+        if (!(error instanceof Error && "status" in error && error.status === 1)) {
+            throw error;
+        }
+    }
+
+    const attributes = runGit(
+        ["check-attr", "-z", "--stdin", "diff"],
+        cwd,
+        Buffer.from(`${paths.join("\0")}\0`),
+    )
+        .toString("utf8")
+        .split("\0");
+    const unanchored: string[] = [];
+    for (let index = 0; index + 2 < attributes.length; index += 3) {
+        const path = attributes[index];
+        const driver = attributes[index + 2];
+        // A named driver may transform lines or replace the diff entirely. Its
+        // unified-diff syntax alone cannot prove a mapping back to source lines.
+        const namedDriver = driver !== "unspecified" && driver !== "set" && driver !== "unset";
+        if (path !== undefined && namedDriver) {
+            unanchored.push(path);
+        }
+    }
+    return unanchored;
+};
+
+/** Collects one input snapshot; enabled details also retain diff-mapping metadata. */
 export const collectReviewInput = (
     cwd: string,
     source: ReviewSourceName,
-): ReviewInput => {
+    options: { details?: ReviewDetailLimit } = {},
+) => {
     const root = resolveGitRoot(cwd);
     const strategy = sourceStrategies[source];
     const paths = strategy.collectPaths(root);
@@ -150,12 +188,19 @@ export const collectReviewInput = (
         isSensitivePath,
     });
 
+    const captureDiffLocations =
+        source !== "project" && options.details !== undefined && options.details !== 0;
+    const locationMetadata = captureDiffLocations
+        ? { unanchoredDiffPaths: collectUnanchoredDiffPaths(root, changedPaths) }
+        : {};
+
     return {
         source,
         labels: strategy.labels,
         changedPaths,
         reviewablePaths: reviewable.files.map((file) => file.path),
         diff: strategy.readDiff(root, changedPaths, [...ignoredPaths]),
+        ...locationMetadata,
         sourceContext: buildSourceContext(
             reviewable.files,
             strategy.sourceContextLimits,
@@ -163,7 +208,7 @@ export const collectReviewInput = (
         skippedSensitive: reviewable.skippedSensitive,
         skippedGenerated: reviewable.skippedGenerated,
         skippedUnsupported: reviewable.skippedUnsupported,
-    };
+    } satisfies ReviewInput;
 };
 
 export const collectGitDiffReviewInput = (cwd: string): ReviewInput =>

@@ -1,3 +1,5 @@
+import { validateDetailLimit } from "@/src/review/review-details.ts";
+import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
 import type { ReviewSourceName } from "@/src/review/review.ts";
 
 export const HELP = `Usage:
@@ -14,6 +16,9 @@ Options:
   --project         Review the whole project source
   --staged          Review git diff --cached, excluding ignored paths
   --working-tree    Alias for the default git diff review
+  --details <N|all>  Show up to N non-PASS judgments, or all non-PASS
+                     judgments (all excludes PASS). 0 disables extra
+                     evaluation. N is a judgment count, not an API request cap.
   -h, --help        Show this help
   --version         Show the Noulint version
 
@@ -32,6 +37,7 @@ export type CliOptions = {
     action: CliAction;
     cwd: string;
     source: ReviewSourceName;
+    details?: ReviewDetailLimit;
 };
 
 export type CliParseResult =
@@ -42,6 +48,7 @@ type ParseState = {
     targetCwd?: string;
     source: ReviewSourceName;
     sourceSelected: boolean;
+    details?: ReviewDetailLimit;
 };
 
 type StateUpdate =
@@ -61,6 +68,27 @@ const optionValue = (argument: string, option: string): string | undefined => {
     return argument.startsWith(prefix)
         ? argument.slice(prefix.length)
         : undefined;
+};
+
+const parseDetailLimit = (value: string) => {
+    if (value === "all") {
+        return value;
+    }
+
+    const digits = /^[0-9]+$/.exec(value);
+
+    if (digits?.[0] !== value) {
+        return undefined;
+    }
+
+    const limit = Number(value);
+
+    try {
+        validateDetailLimit(limit);
+        return limit;
+    } catch {
+        return undefined;
+    }
 };
 
 const sourceForOption = (argument: string): ReviewSourceName | undefined =>
@@ -91,6 +119,7 @@ const completedOptions = (
         action: "review",
         cwd: state.targetCwd ?? defaultCwd,
         source: state.source,
+        ...(state.details === undefined ? {} : { details: state.details }),
     },
 });
 
@@ -131,6 +160,36 @@ const parseRemaining = (
         return update.ok
             ? parseRemaining(args, index + 1, update.state, defaultCwd)
             : update;
+    }
+
+    const inlineDetails = optionValue(argument, "--details");
+
+    if (argument === "--details" || inlineDetails !== undefined) {
+        if (state.details !== undefined) {
+            return failure("Specify --details only once.");
+        }
+
+        const separateValue = argument === "--details";
+        const value = separateValue ? args[index + 1] : inlineDetails;
+
+        if (value === undefined || (separateValue && value.startsWith("-"))) {
+            return failure("--details requires a value.");
+        }
+
+        const details = parseDetailLimit(value);
+
+        if (details === undefined) {
+            return failure(
+                "--details requires a non-negative safe integer or all.",
+            );
+        }
+
+        return parseRemaining(
+            args,
+            index + (separateValue ? 2 : 1),
+            { ...state, details },
+            defaultCwd,
+        );
     }
 
     if (argument === "-C" || argument === "--cwd") {

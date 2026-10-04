@@ -88,3 +88,4 @@ dist
 .pnp.*
 .webpack/
 .svelte-kit
+.agent/scratch/

@@ -5,13 +5,24 @@ import {
 } from "@/src/review/review-client.ts";
 import { splitProjectInput } from "@/src/review/review-partition.ts";
 import {
+    evaluateReviewDetails,
+    selectDetailTargets,
+    validateDetailLimit,
+} from "@/src/review/review-details.ts";
+import {
     printPartitionScope,
     printPartitionSummary,
+    printReviewDetails,
     printReviewResult,
 } from "@/src/review/review-result.ts";
+import type { ReviewDetailScope } from "@/src/type/review-details.ts";
+import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
 import type { ReviewInput, ReviewOutcome } from "@/src/type/review.ts";
 
-type ReviewRequestOptions = ReviewClientOptions & { input: ReviewInput };
+type ReviewRequestOptions = ReviewClientOptions & {
+    input: ReviewInput;
+    details?: ReviewDetailLimit;
+};
 
 const errorMessage = (error: unknown) =>
     error instanceof Error ? error.message : String(error);
@@ -40,8 +51,18 @@ export const runReviewRequest = async ({
     apiKey,
     apiUrl,
     fetch,
+    details,
 }: ReviewRequestOptions) => {
     const resolvedApiKey = apiKey.trim();
+    const detailsEnabled = details !== undefined && details !== 0;
+
+    if (details !== undefined) {
+        try {
+            validateDetailLimit(details);
+        } catch (error) {
+            return requestError(error, resolvedApiKey);
+        }
+    }
 
     try {
         const request = createReviewRequest({
@@ -54,6 +75,9 @@ export const runReviewRequest = async ({
         let completed = 0;
         let incomplete = 0;
         let blocked = 0;
+        let scopeIndex = 0;
+        let unpartitionedOutcome: ReviewOutcome | undefined;
+        const detailScopes: ReviewDetailScope[] = [];
 
         while (pending.length > 0) {
             const current = pending.pop();
@@ -69,7 +93,22 @@ export const runReviewRequest = async ({
                 const result = await request(current, { partitioned });
                 const outcome = printReviewResult(result);
                 if (!partitioned) {
-                    return outcome;
+                    if (!detailsEnabled) {
+                        return outcome;
+                    }
+                    unpartitionedOutcome = outcome;
+                }
+                if (detailsEnabled) {
+                    scopeIndex += 1;
+                    detailScopes.push({
+                        index: scopeIndex,
+                        input: current,
+                        result,
+                        partitioned,
+                    });
+                }
+                if (!partitioned) {
+                    continue;
                 }
                 completed += 1;
                 if (outcome.status === "BLOCK") {
@@ -98,12 +137,40 @@ export const runReviewRequest = async ({
                 if (!partitioned) {
                     return outcome;
                 }
+                if (detailsEnabled) {
+                    scopeIndex += 1;
+                }
                 incomplete += 1;
                 console.error(`Partition result: ERROR. ${outcome.message}`);
             }
         }
 
-        return printPartitionSummary({ completed, incomplete, blocked });
+        if (!detailsEnabled) {
+            return printPartitionSummary({ completed, incomplete, blocked });
+        }
+
+        const baselineOutcome = partitioned
+            ? printPartitionSummary({ completed, incomplete, blocked })
+            : unpartitionedOutcome;
+        if (!baselineOutcome) {
+            return requestError(
+                new Error("Review request produced no result."),
+                resolvedApiKey,
+            );
+        }
+
+        const selection = selectDetailTargets(detailScopes, details);
+        const detailResults = await evaluateReviewDetails(selection.targets, request);
+        printReviewDetails(detailResults, selection);
+
+        return detailResults.some((result) => result.status === "error")
+            ? baselineOutcome.status === "ERROR"
+                ? baselineOutcome
+                : requestError(
+                      new Error("Detail review request failed."),
+                      resolvedApiKey,
+                  )
+            : baselineOutcome;
     } catch (error) {
         return requestError(error, resolvedApiKey);
     }

@@ -158,6 +158,55 @@ For included paths, diff reviews honor configured Git diff and text-conversion d
 
 An API key is required only when reviewable content must be sent to the configured endpoint. A diff review with no remaining Git diff after ignore filtering, or a project with no reviewable source files, exits successfully without making an API request.
 
+### Inspect non-PASS review details
+
+To inspect the question and related location candidates for a normal review judgment, add `--details`:
+
+```zsh
+noulint --details 3
+noulint --details=all
+noulint --project --details all
+noulint --staged --details 2
+```
+
+| Option | Behavior |
+| --- | --- |
+| Omitted | Run only the normal review. |
+| `--details N` / `--details=N` | Select up to N normal UNCERTAIN, WARN, or BLOCK judgments. |
+| `--details all` / `--details=all` | Select every non-PASS normal judgment. PASS is excluded. |
+| `--details 0` | Make no extra evaluations and keep the normal output, without details. |
+
+N counts normal judgments identified by their partition and rule. Two WARN judgments and one BLOCK judgment are all selected by `--details 3` or `--details all`. Multiple related locations for one judgment still count as one. An unlocated judgment or a failed detail evaluation keeps its selected slot; another judgment does not replace it. N above the non-PASS total selects them all.
+
+Selection uses the original violation probabilities, highest first. Ties keep partition order, then existing rule order. For partitioned reviews, successful normal results are collected before selection. The same rule in two partitions counts twice, but N applies once across all partitions. Results for failed partitions are not inferred.
+
+N must contain only ASCII digits and represent a non-negative safe integer (up to `9007199254740991`). Only the exact lowercase `all` is accepted. A missing value, a repeated `--details` option, or an invalid value yields exit code `2`. Negative numbers, fractions, exponent notation, empty values, and unsafe integers are invalid.
+
+Example detail output follows. The full question is the one actually used in the normal evaluation, with the correct change or project wording. No reason text is generated.
+
+```text
+DETAIL 1/1
+Original: WARN F01_SHARED_MUTABLE_STATE; p=0.800
+Scope: project
+Question: Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?
+Related candidate: "src/state.ts":1-64 (project source)
+  Local result: UNCERTAIN; p=0.560
+Details: 1 selected / 3 eligible; 2 omitted by count.
+```
+
+`Original` is the normal judgment. `Local result` is an additional evaluation of a location candidate, with a separate probability and status. It does not overwrite the normal judgment. The summary shows selected judgments, the non-PASS total from successful normal reviews (`eligible`), and judgments excluded by the count (`omitted by count`).
+
+Locations come from additional Noul evaluations of candidates built from the saved input snapshot. Noulint does not reread files or Git to locate findings.
+
+- Project candidates contain 64 lines with a 16-line overlap. They are line ranges, not exact function boundaries or confirmed cause lines.
+- Standard unified diffs use change blocks. Normal diffs distinguish the old index from the new working tree; staged diffs distinguish old HEAD from the new index. Deletion-only changes do not get invented new-side locations.
+- Unlocated results are reported explicitly. Custom diff drivers, textconv, binary or combined diffs, and other inputs without a reliable source mapping are reported as unsupported. Partial coverage is also marked.
+- Partitioned evaluations use only that partition's context. Relationships across partitions are not checked together. `all` does not guarantee that every location is found or that model judgments are correct.
+
+N does not cap API requests, extra questions, files, locations, or cost. A single judgment can require multiple questions and requests. `all` and larger limits can increase cost and runtime.
+
+Initial batches contain at most 16 questions from one scope. Only an exact `max_tokens_exceeded` error bisects a question batch; a single-question overflow is an API failure. Context is not truncated to obtain a location.
+
 ## Results and exit codes
 
 | Noul P(violation) | Result |
@@ -169,13 +218,15 @@ An API key is required only when reviewable content must be sent to the configur
 
 | Exit code | Meaning |
 | ---: | --- |
-| `0` | The command completed without a blocking result. |
-| `1` | At least one question produced a `BLOCK` result. |
-| `2` | Configuration, Git, CLI input, or an API request failed, including an incomplete partitioned review. |
+| `0` | The command completed without a normal `BLOCK` judgment. |
+| `1` | At least one normal judgment was `BLOCK`. |
+| `2` | Configuration, Git, CLI input, or an API request failed, including an incomplete partitioned review or a failed or invalid detail API response. |
 
 Only `BLOCK` exits with status `1`. The thresholds are Noulint policy rather than TypeSafe defaults and should be calibrated before use as a hard merge gate.
 
 Partition scores are not averaged. Any incomplete partition takes precedence over BLOCK and yields exit code `2`. If all partitions complete, any BLOCK yields `1`; otherwise the command exits with `0`.
+
+A `--details` local BLOCK alone does not produce exit code `1`, and a local PASS does not clear a normal BLOCK. Failed or invalid detail API responses preserve completed normal results and details but yield `2`. An incomplete normal review takes precedence over detail errors. Unlocated findings, unsupported input, and judgments omitted by count keep the normal exit code.
 
 ## Privacy and data sent to the API
 
@@ -193,7 +244,11 @@ Paths matched by Git ignore rules are excluded before source contents or diff te
 
 The filename-based sensitive/generated exclusions apply to supplementary source and project source, not to diff text. A non-ignored tracked file's diff can still contain sensitive or generated content. Ignore filtering is not a substitute for secret scanning: inspect `git diff` or `git diff --cached` before sending it, and do not place credentials in otherwise reviewable source files.
 
-The TypeSafe SDK is configured with logging disabled. Noulint does not print the API key, and API failure messages are redacted against the configured key.
+`--details` uses the same endpoint, model, and API key for additional evaluations. Each request resends the full original review scope as context and includes candidate paths, line ranges, and code in the questions. For a partitioned review, that context is the full selected partition. Existing exclusions still apply, but sensitive paths are not filtered from diffs. Confirm permission for these extra transmissions and their cost before running details.
+
+Detail output excludes source code, API keys, and request `state`. It does print file paths and line ranges, so check who can read your CI logs. Special characters in paths are escaped.
+
+The TypeSafe SDK is configured with logging disabled. Noulint does not print the API key, and API failure messages are redacted against the configured key. Raw detail API errors are not printed.
 
 ## Build standalone executables
 

@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import packageMetadata from "@/package.json" with { type: "json" };
 import { main } from "@/src/cli/cli.ts";
+import type { ReviewOptions } from "@/src/review/review.ts";
 import {
     createCliRunner,
     withoutApiCredentials,
@@ -113,6 +114,47 @@ test("help and version succeed without Git, an API key, or .env loading", () => 
     } finally {
         rmSync(cwd, { recursive: true, force: true });
     }
+});
+
+test("CLI forwards details only when the option was supplied", async () => {
+    const received: Array<{
+        source: ReviewOptions["source"];
+        hasDetails: boolean;
+        details: ReviewOptions["details"];
+    }> = [];
+
+    const outcomes = await withTemporaryRepository((cwd) =>
+        Promise.all(
+            [
+                ["--cwd", cwd],
+                ["--cwd", cwd, "--details", "3"],
+                ["--project", "--cwd", cwd, "--details=all"],
+                ["--staged", "--cwd", cwd, "--details", "0"],
+            ].map((args) =>
+                main(
+                    args,
+                    PROJECT_ROOT,
+                    async (options) => {
+                        received.push({
+                            source: options.source,
+                            hasDetails: Object.hasOwn(options, "details"),
+                            details: options.details,
+                        });
+                        return { status: "PASS", exitCode: 0 };
+                    },
+                    {},
+                ),
+            ),
+        ),
+    );
+    expect(outcomes.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0, 0]);
+
+    expect(received).toEqual([
+        { source: "diff", hasDetails: false, details: undefined },
+        { source: "diff", hasDetails: true, details: 3 },
+        { source: "project", hasDetails: true, details: "all" },
+        { source: "staged", hasDetails: true, details: 0 },
+    ]);
 });
 
 test("CLI selects the key environment variable from the endpoint configuration", async () => {

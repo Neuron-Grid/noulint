@@ -1,4 +1,5 @@
 import { runReviewRequest } from "@/src/review/review-request.ts";
+import { validateDetailLimit } from "@/src/review/review-details.ts";
 import type { ReviewOutcome } from "@/src/review/review-result.ts";
 import { collectReviewInput } from "@/src/review/review-source.ts";
 import type { ReviewInput, ReviewOptions } from "@/src/type/review.ts";
@@ -27,11 +28,23 @@ export const runReview = async ({
     apiKeyEnvironmentVariable,
     apiUrl,
     source,
+    details,
 }: ReviewOptions): Promise<ReviewOutcome> => {
+    if (details !== undefined) {
+        try {
+            validateDetailLimit(details);
+        } catch (error) {
+            return reviewError(errorMessage(error));
+        }
+    }
+
     let input: ReviewInput;
+    const detailsEnabled = details !== undefined && details !== 0;
 
     try {
-        input = collectReviewInput(cwd, source);
+        input = detailsEnabled
+            ? collectReviewInput(cwd, source, { details })
+            : collectReviewInput(cwd, source);
     } catch (error) {
         return reviewError(
             `Unable to collect review input: ${errorMessage(error)}`,
@@ -81,9 +94,13 @@ export const runReview = async ({
         );
     }
 
-    return runReviewRequest({
+    const requestOptions = {
         input,
         apiKey: resolvedApiKey,
         apiUrl,
-    });
+    };
+
+    return detailsEnabled
+        ? runReviewRequest({ ...requestOptions, details })
+        : runReviewRequest(requestOptions);
 };

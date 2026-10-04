@@ -7,6 +7,7 @@ import type {
     ReviewInput,
     ReviewSourceName,
 } from "@/src/review/review-source.ts";
+import type { ReviewDetailLimit } from "@/src/type/review-source.ts";
 
 type RequestState = {
     task: string;
@@ -100,6 +101,7 @@ const runWithCapturedConsole = async (
     input: ReviewInput,
     fetch: Fetch,
     apiKey = API_KEY,
+    details?: ReviewDetailLimit,
 ) => {
     const output: ConsoleOutput = { all: [], log: [], warn: [], error: [] };
     const capture = (channel: keyof Omit<ConsoleOutput, "all">) =>
@@ -113,12 +115,12 @@ const runWithCapturedConsole = async (
     const error = capture("error");
 
     try {
-        const outcome = await runReviewRequest({
-            input,
-            apiKey,
-            apiUrl: API_URL,
-            fetch,
-        });
+        const requestOptions = { input, apiKey, apiUrl: API_URL, fetch };
+        const outcome = await runReviewRequest(
+            details === undefined
+                ? requestOptions
+                : { ...requestOptions, details },
+        );
         return { outcome, output };
     } finally {
         log.mockRestore();
@@ -179,6 +181,31 @@ const expectPartitionRequest = (
         /not.{0,50}(whole.?project|entire project)|(whole.?project|entire project).{0,50}not|subset|partial/i,
     );
 };
+
+test("details omitted and details zero preserve the baseline request and output", async () => {
+    const input = createInput([
+        sourceFile("src/file.ts", "export const value = true;\n"),
+    ]);
+    const withoutDetailsRequests: RequestPayload[] = [];
+    const withZeroRequests: RequestPayload[] = [];
+    const withoutDetails = await runWithCapturedConsole(
+        input,
+        recordingFetch(withoutDetailsRequests, () => successResponse(0.95)),
+    );
+    const withZero = await runWithCapturedConsole(
+        input,
+        recordingFetch(withZeroRequests, () => successResponse(0.95)),
+        API_KEY,
+        0,
+    );
+
+    expect(withoutDetails.outcome).toEqual({ status: "BLOCK", exitCode: 1 });
+    expect(withZero.outcome).toEqual(withoutDetails.outcome);
+    expect(withoutDetailsRequests).toHaveLength(1);
+    expect(withZeroRequests).toHaveLength(1);
+    expect(withZeroRequests).toEqual(withoutDetailsRequests);
+    expect(withZero.output).toEqual(withoutDetails.output);
+});
 
 test("successful project requests send the original whole input once", async () => {
     const files = [

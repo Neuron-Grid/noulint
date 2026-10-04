@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { collectReviewInput } from "@/src/review/review-source.ts";
 import { runReview } from "@/src/review/review.ts";
+import { buildLocationCandidates } from "@/src/review/review-locations.ts";
 import {
     runGit,
     withTemporaryRepository,
@@ -309,6 +310,60 @@ test("ignored pathspecs are literal and do not exclude similarly named allowed f
     });
 });
 
+test("details capture textconv provenance without changing the reviewed diff or inventing lines", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, ".gitattributes"), "tracked.ts diff=converted\n");
+        runGit(cwd, ["config", "diff.converted.textconv", "sed 's/export/converted/g'"]);
+        writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 2;\n");
+        runGit(cwd, ["add", "tracked.ts"]);
+        writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 3;\n");
+
+        for (const source of ["diff", "staged", "working-tree"] as const) {
+            const baseline = collectReviewInput(cwd, source);
+            const zero = collectReviewInput(cwd, source, { details: 0 });
+            const snapshot = collectReviewInput(cwd, source, { details: "all" });
+            expect(baseline).not.toHaveProperty("unanchoredDiffPaths");
+            expect(zero).toEqual(baseline);
+            expect(snapshot.unanchoredDiffPaths).toEqual(["tracked.ts"]);
+            expect(snapshot.diff).toBe(baseline.diff);
+            expect(snapshot.diff).toContain("converted const tracked");
+            expect(snapshot.sourceContext).toEqual(baseline.sourceContext);
+            expect(buildLocationCandidates(snapshot)).toEqual({ candidates: [], unsupported: true });
+        }
+    });
+});
+
+test("an external diff driver is marked unanchorable during initial collection", () => {
+    withTemporaryRepository((cwd) => {
+        runGit(cwd, ["config", "diff.external", "true"]);
+        writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 2;\n");
+        const snapshot = collectReviewInput(cwd, "diff", { details: 1 });
+        expect(snapshot.unanchoredDiffPaths).toEqual(["tracked.ts"]);
+        expect(snapshot.diff).toBe("");
+    });
+});
+
+test("detail snapshots retain raw diff mappings without further Git or file reads", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 2;\n");
+        const snapshot = collectReviewInput(cwd, "diff", { details: 1 });
+        expect(snapshot.unanchoredDiffPaths).toEqual([]);
+        rmSync(join(cwd, "tracked.ts"));
+        rmSync(join(cwd, ".git"), { recursive: true });
+        expect(buildLocationCandidates(snapshot)).toEqual({
+            candidates: [{
+                id: "c1",
+                content: "-export const tracked = 1;\n+export const tracked = 2;",
+                locations: [
+                    { path: "tracked.ts", side: "old", startLine: 1, endLine: 1 },
+                    { path: "tracked.ts", side: "new", startLine: 1, endLine: 1 },
+                ],
+            }],
+            unsupported: false,
+        });
+    });
+});
+
 test("review input collection does not modify files, staged contents, or the index", () => {
     withTemporaryRepository((cwd) => {
         const trackedPath = join(cwd, "tracked.ts");
@@ -333,6 +388,9 @@ test("review input collection does not modify files, staged contents, or the ind
         collectReviewInput(cwd, "staged");
         collectReviewInput(cwd, "diff");
         collectReviewInput(cwd, "project");
+        collectReviewInput(cwd, "staged", { details: "all" });
+        collectReviewInput(cwd, "diff", { details: 1 });
+        collectReviewInput(cwd, "project", { details: "all" });
 
         const after = {
             status: execFileSync("git", ["status", "--porcelain=v1", "-z"], {
@@ -344,7 +402,8 @@ test("review input collection does not modify files, staged contents, or the ind
             untracked: readFileSync(untrackedPath),
         };
 
-        for (const key of Object.keys(before) as Array<keyof typeof before>) {
+        const keys = ["status", "staged", "index", "tracked", "untracked"] as const;
+        for (const key of keys) {
             expect(after[key].equals(before[key])).toBe(true);
         }
     });
