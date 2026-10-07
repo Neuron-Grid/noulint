@@ -1,4 +1,6 @@
 import { runReviewRequest } from "@/src/review/request.ts";
+import { requireProviderCredentials, resolveReviewProvider } from "@/src/config/api-config.ts";
+import type { ResolvedReviewProvider } from "@/src/type/api/config.ts";
 import { validateDetailLimit } from "@/src/review/details.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 import { collectReviewInput } from "@/src/review/source.ts";
@@ -22,20 +24,31 @@ const reviewError = (message: string): ReviewOutcome => ({
     message,
 });
 
+/**
+ * Reviews a Git source snapshot using explicit connection options.
+ * Legacy apiKey/apiUrl select TypeSafe; provider selects an explicit service.
+ * Empty targets do not require credentials or HTTP. Operational failures return ERROR.
+ * @param options Repository, source, optional details and one connection configuration.
+ */
 export const runReview = async ({
     cwd,
-    apiKey,
-    apiKeyEnvironmentVariable,
-    apiUrl,
     source,
     details,
-}: ReviewOptions): Promise<ReviewOutcome> => {
+    ...connectionOptions
+}: ReviewOptions) => {
     if (details !== undefined) {
         try {
             validateDetailLimit(details);
         } catch (error) {
             return reviewError(errorMessage(error));
         }
+    }
+
+    let provider: ResolvedReviewProvider;
+    try {
+        provider = resolveReviewProvider(connectionOptions);
+    } catch (error) {
+        return reviewError(errorMessage(error));
     }
 
     let input: ReviewInput;
@@ -70,37 +83,25 @@ export const runReview = async ({
 
     if (input.changedPaths.length === 0) {
         console.log(input.labels.noChanges);
-        return { status: "PASS", exitCode: 0 };
+        return { status: "PASS", exitCode: 0 } satisfies ReviewOutcome;
     }
 
     if (input.source === "project") {
         if (input.reviewablePaths.length === 0) {
             console.log(input.labels.noReviewableChanges);
-            return { status: "PASS", exitCode: 0 };
+            return { status: "PASS", exitCode: 0 } satisfies ReviewOutcome;
         }
     } else if (input.diff.length === 0) {
         console.log(input.labels.noDiff);
-        return { status: "PASS", exitCode: 0 };
+        return { status: "PASS", exitCode: 0 } satisfies ReviewOutcome;
     }
 
-    const resolvedApiKey = apiKey?.trim();
-
-    if (!resolvedApiKey) {
-        const keyEnvironmentVariable =
-            apiKeyEnvironmentVariable ??
-            (apiUrl === undefined ? "TYPESAFE_API_KEY" : "NOULINT_API_KEY");
-        return reviewError(
-            `Missing ${keyEnvironmentVariable}. Set it in the environment before a review is required.`,
-        );
+    try {
+        const requestOptions = { input, provider: requireProviderCredentials(provider) };
+        return detailsEnabled
+            ? runReviewRequest({ ...requestOptions, details })
+            : runReviewRequest(requestOptions);
+    } catch (error) {
+        return reviewError(errorMessage(error));
     }
-
-    const requestOptions = {
-        input,
-        apiKey: resolvedApiKey,
-        ...(apiUrl === undefined ? {} : { apiUrl }),
-    };
-
-    return detailsEnabled
-        ? runReviewRequest({ ...requestOptions, details })
-        : runReviewRequest(requestOptions);
 };

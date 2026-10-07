@@ -1,13 +1,11 @@
-import { noul } from "@typesafe-ai/sdk";
 
 import {
     analyzeReviewResult,
     classify,
 } from "@/src/review/analysis.ts";
-import {
-    isTokenLimitError,
-    createReviewRequest,
-} from "@/src/review/client.ts";
+import type { createReviewRequest } from "@/src/review/client.ts";
+import { InputLimitError } from "@/src/review/decision.ts";
+import type { NoulQuestion } from "@/src/type/review/request.ts";
 import { buildLocationCandidates } from "@/src/review/locations.ts";
 import { questionForSource, questionsForSource } from "@/src/review/rules.ts";
 import type {
@@ -82,53 +80,6 @@ const DETAIL_FOCUS_POLICY = [
     "For change inputs, count a violation only when the supplied change introduces or materially worsens it; do not count pre-existing untouched code.",
 ].join(" ");
 
-const isDetailRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === "object" && value !== null && !Array.isArray(value);
-
-const validateDetailResponse = (
-    response: unknown,
-    expectedIds: readonly string[],
-) => {
-    const expectedIdSet = new Set(expectedIds);
-    if (expectedIdSet.size !== expectedIds.length) {
-        throw new Error("Detail question IDs are not unique.");
-    }
-    if (!isDetailRecord(response)) {
-        throw new Error("Detail response has no answer object.");
-    }
-    const answers = response["answers"];
-    if (!isDetailRecord(answers)) {
-        throw new Error("Detail response has no answer object.");
-    }
-
-    const answerIds = Object.keys(answers);
-    const hasExactAnswerIds =
-        answerIds.length === expectedIds.length &&
-        expectedIds.every((id) => Object.hasOwn(answers, id));
-    if (!hasExactAnswerIds) {
-        throw new Error("Detail response answer IDs do not match the request.");
-    }
-
-    const probabilities = new Map<string, number>();
-    for (const id of expectedIds) {
-        const answer = answers[id];
-        if (!isDetailRecord(answer) || answer["type"] !== "noul") {
-            throw new Error("Detail response contains an invalid Noul answer.");
-        }
-        const probability = answer["noul"];
-        if (
-            typeof probability !== "number" ||
-            !Number.isFinite(probability) ||
-            probability < 0 ||
-            probability > 1
-        ) {
-            throw new Error("Detail response contains an invalid Noul probability.");
-        }
-        probabilities.set(id, probability);
-    }
-
-    return probabilities;
-};
 
 const candidateQuestion = (originalQuestion: string, candidate: ReviewLocationCandidate) =>
     [
@@ -195,7 +146,11 @@ const evaluateBatch = async (
 
             return [
                 id,
-                noul(candidateQuestion(work.question, candidate), criteria),
+                {
+                    type: "noul",
+                    instructions: candidateQuestion(work.question, candidate),
+                    criteria,
+                } satisfies NoulQuestion,
             ];
         }),
     );
@@ -209,11 +164,8 @@ const evaluateBatch = async (
                 detailFocusPolicy: DETAIL_FOCUS_POLICY,
             },
         );
-        const expectedIds = batch.map(({ id }) => id);
-        const probabilities = validateDetailResponse(response, expectedIds);
-
         for (const question of batch) {
-            const probability = probabilities.get(question.id);
+            const probability = response.answers[question.id]?.noul;
             if (probability === undefined) {
                 throw new Error("Validated detail answer was not associated.");
             }
@@ -224,7 +176,7 @@ const evaluateBatch = async (
             });
         }
     } catch (error) {
-        if (isTokenLimitError(error) && batch.length > 1) {
+        if (error instanceof InputLimitError && batch.length > 1) {
             const midpoint = Math.floor(batch.length / 2);
             const firstHalf = batch.slice(0, midpoint);
             const secondHalf = batch.slice(midpoint);

@@ -30,6 +30,12 @@ Options:
 By default, use TYPESAFE_API_KEY with https://api.typesafe.ai (jev-latest).
 To change the endpoint, set NOULINT_API_URL (HTTPS base URL) and NOULINT_API_KEY.
 Custom endpoints must support the TypeSafe API; redirects are not followed.
+NOULINT_PROVIDER selects typesafe (default) or cloudflare; credentials never select it.
+Cloudflare uses CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and optional
+NOULINT_CLOUDFLARE_MODEL=clef|clef-flash (default clef). Do not combine it with
+NOULINT_API_URL or NOULINT_API_KEY. Clef source reviews currently fail before
+HTTP because input completeness cannot be verified; no unverified PASS is returned.
+Environment files are not loaded automatically. No automatic provider fallback.
 Review targets resolve to a Git root containing a .git directory or file.
 Git ignore rules apply to all diff and source content, including tracked files.
 Sensitive paths, generated files, dependency metadata, and binaries are also

@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { noul, type NoulQuestion } from "@typesafe-ai/sdk";
+import type { NoulQuestion } from "@/src/type/review/request.ts";
+import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 import { createReviewRequest } from "@/src/review/client.ts";
 import {
@@ -17,7 +18,7 @@ const labels = {
 };
 
 const response = {
-    answers: { TEST_RULE: { type: "noul", noul: 0.1 } },
+    answers: completeReviewAnswers(),
     model: "mock-model",
     usage: { input_tokens: 1, output_tokens: 1 },
 };
@@ -73,7 +74,9 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
     ): Promise<Response> => {
         const request: RequestPayload = JSON.parse(String(init?.body));
         requests.push(request);
-        return Response.json(response);
+        return Response.json(requests.length === 3
+            ? { ...response, answers: { DETAIL_OVERRIDE: { type: "noul", noul: 0.2 } } }
+            : response);
     };
     const diff = "diff --git a/file.ts b/file.ts\n@@ -1 +1 @@\n-old\n+new\n";
     const diffInput: ReviewInput = {
@@ -105,26 +108,29 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
     };
 
     try {
-        await runReviewRequest({
+        expect(await runReviewRequest({
             input: diffInput,
             apiKey: "test-api-key",
             fetch,
-        });
-        await runReviewRequest({
+        })).toEqual({ status: "PASS", exitCode: 0 });
+        expect(await runReviewRequest({
             input: projectInput,
             apiKey: "test-api-key",
             fetch,
-        });
+        })).toEqual({ status: "PASS", exitCode: 0 });
 
         const detailQuestion = {
-            DETAIL_OVERRIDE: noul("Inspect only the supplied candidate."),
+            DETAIL_OVERRIDE: {
+                type: "noul",
+                instructions: "Inspect only the supplied candidate.",
+            } satisfies NoulQuestion,
         };
         const focusPolicy = "Detail focus: inspect only the named candidate.";
         const request = createReviewRequest({
             apiKey: "test-api-key",
             fetch,
         });
-        await request(
+        const detailResult = await request(
             projectInput,
             { partitioned: true },
             {
@@ -132,6 +138,12 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
                 detailFocusPolicy: focusPolicy,
             },
         );
+
+        expect(detailResult).toEqual({
+            answers: { DETAIL_OVERRIDE: { noul: 0.2 } },
+            model: "mock-model",
+            usage: { input_tokens: 1, output_tokens: 1 },
+        });
 
         const diffRequest = requests[0];
         const projectRequest = requests[1];

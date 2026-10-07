@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 
 import { runReviewRequest } from "@/src/review/request.ts";
 import type { ReviewInput } from "@/src/review/source.ts";
+import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 const captureReviewOutput = (output: string[]) => {
     const log = spyOn(console, "log").mockImplementation((message) => {
@@ -63,7 +64,7 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
             );
             requestModels.push(requestBody.model);
             return Response.json({
-                answers: { TEST_RULE: { noul: probability } },
+                answers: completeReviewAnswers({ F01_SHARED_MUTABLE_STATE: { noul: probability } }),
                 model: "mock-model",
                 usage: { input_tokens: 1, output_tokens: 1 },
             });
@@ -132,7 +133,7 @@ test("custom HTTPS endpoint uses its key and preserves the SDK path and model", 
         );
         requestModels.push(requestBody.model);
         return Response.json({
-            answers: { TEST_RULE: { noul: 0.1 } },
+            answers: completeReviewAnswers(),
             model: "mock-model",
             usage: { input_tokens: 1, output_tokens: 1 },
         });

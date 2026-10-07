@@ -89,4 +89,8 @@ dist
 .webpack/
 .svelte-kit
 .agent/scratch/
-docs/
+docs/*
+!docs/decision-providers.md
+!docs/decision-provider-research.md
+!docs/decision-provider-implementation-plan.md
+!docs/decision-provider-implementation-prompt.md

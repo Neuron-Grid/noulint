@@ -19,6 +19,10 @@ export const withoutApiCredentials = (
     delete sanitized["TYPESAFE_API_KEY"];
     delete sanitized["NOULINT_API_URL"];
     delete sanitized["NOULINT_API_KEY"];
+    delete sanitized["NOULINT_PROVIDER"];
+    delete sanitized["CLOUDFLARE_ACCOUNT_ID"];
+    delete sanitized["CLOUDFLARE_API_TOKEN"];
+    delete sanitized["NOULINT_CLOUDFLARE_MODEL"];
     return sanitized;
 };
 

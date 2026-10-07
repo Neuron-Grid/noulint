@@ -1,4 +1,4 @@
-import { noul } from "@typesafe-ai/sdk";
+import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type { ReviewSourceName } from "@/src/type/review/source.ts";
 
 type ReviewTarget = "change" | "project";
@@ -28,11 +28,14 @@ const REVIEW_TARGET_POLICIES = {
 
 const buildQuestions = (target: ReviewTarget) => {
     const policy = REVIEW_TARGET_POLICIES[target];
-    const violation = (instructions: string) =>
-        noul(instructions.replaceAll("the staged change", policy.subject), {
+    const violation = (instructions: string) => ({
+        type: "noul",
+        instructions: instructions.replaceAll("the staged change", policy.subject),
+        criteria: {
             true: policy.violation,
             false: policy.noViolation,
-        });
+        },
+    }) satisfies NoulQuestion;
 
     return {
         // 関数型プログラミングの原則

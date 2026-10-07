@@ -1,4 +1,5 @@
-import { createReviewRequest, isTokenLimitError } from "@/src/review/client.ts";
+import { createReviewRequest } from "@/src/review/client.ts";
+import { InputLimitError } from "@/src/review/decision.ts";
 import { splitProjectInput } from "@/src/review/partition.ts";
 import {
     evaluateReviewDetails,
@@ -39,11 +40,14 @@ const requestError = (error: unknown, apiKey: string, context = "") =>
  */
 export const runReviewRequest = async ({
     input,
-    apiKey,
     details,
     ...clientOptions
 }: ReviewRequestOptions) => {
-    const resolvedApiKey = apiKey.trim();
+    const selected = clientOptions.provider;
+    const secret = selected?.name === "cloudflare"
+        ? selected.apiToken
+        : selected?.apiKey ?? clientOptions.apiKey;
+    const resolvedApiKey = secret?.trim() ?? "";
     const detailsEnabled = details !== undefined && details !== 0;
 
     if (details !== undefined) {
@@ -55,10 +59,7 @@ export const runReviewRequest = async ({
     }
 
     try {
-        const request = createReviewRequest({
-            ...clientOptions,
-            apiKey: resolvedApiKey,
-        });
+        const request = createReviewRequest(clientOptions);
         const pending = [input];
         let partitioned = false;
         let completed = 0;
@@ -106,7 +107,7 @@ export const runReviewRequest = async ({
                 console.log(`Partition result: ${outcome.status}`);
             } catch (error) {
                 const limitExceeded =
-                    current.source === "project" && isTokenLimitError(error);
+                    current.source === "project" && error instanceof InputLimitError;
                 const partitions = limitExceeded ? splitProjectInput(current) : [];
                 if (partitions.length > 0) {
                     console.warn(

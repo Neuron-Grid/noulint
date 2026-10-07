@@ -1,0 +1,353 @@
+# 共通境界を先に作り、Clefを段階的に接続する
+
+[概要](decision-providers.md)と[調査記録](decision-provider-research.md)を読んでから、下の進捗を確認してください。この文書は実装担当者向けの計画と進捗記録です。更新日: 2026-10-08。基準HEAD: `599928e`（未コミットの作業ツリー）。P1と明示選択、ClefのREST診断部品は実装済みで、ユーザー承認後の短い入力による実API診断も両モデルで成功しました。P0の入力完全性と実際の請求額は未確認です。Clefのソースレビューは送信前に停止します。両プロバイダー対応の完了記録ではありません。
+
+工程の作業項目は2026-10-07の計画を残しています。採用した環境変数・公開型・ファイル・安全停止の仕様は[現行概要](decision-providers.md#明示選択とclefの現在の境界)、検証結果は[2026-10-08の追記](#2026-10-08-限定実装と検証)を優先してください。
+
+## 工程の依存関係
+
+| ID | 工程 | 依存 | 状態 |
+| --- | --- | --- | --- |
+| P0 | Clef仕様・対応範囲の確認 | なし | 部分確認。承認後の2 POSTは成功。入力完全性・請求額は未確認 |
+| P1 | 共通契約・回答検証・TypeSafe移行 | なし。P0と調査を並行可能 | 実装済み。通常・分割・詳細を回帰試験 |
+| P2 | Clef RESTアダプター | P0、P1 | 固定fixtureと短い入力の実API診断で確認。P0の入力完全性停止条件は維持 |
+| P3 | CLI・公開API・分割と詳細の接続 | P1、P2 | 明示選択と全Clefレビューの送信前ERRORを実装・試験。正常レビュー接続は保留 |
+| P4 | 回帰・文書・配布・品質の確認 | P3 | オフライン検証・文書更新と小規模実接続を確認。入力完全性・品質の受入は未完了 |
+
+```mermaid
+flowchart TD
+    P0[Clef仕様・対応範囲の確認] --> P2[Clef RESTアダプター]
+    P1[共通契約・TypeSafe移行] --> P2
+    P2 --> P3[CLI・公開API・ワークフロー接続]
+    P1 --> P3
+    P3 --> P4[回帰・文書・配布・品質確認]
+```
+
+並列化するならP0の調査とP1の実装に限り、同じファイルを同時編集しません。アダプターを追加するためだけにファイルを分割したり、汎用プラグイン基盤を作ったりする必要はありません。
+
+## P0: 応答形式と入力上限の方針を確定する
+
+### 作業
+
+1. 調査記録の公式モデル・スキーマ・REST・エラー資料を読み直す。
+2. アカウントと認証情報が利用可能なら、許可された無害なテキスト・数問だけで実応答を確認する。リポジトリ本体のコードを送らず、キーを保存しない。
+3. 成功の封筒、bodyと返却モデル名、エラーコード、必要な権限を記録する。取得できなければ未確認と書く。
+4. `state`と全質問、詳細候補、シリアライズ・プロンプトの追加分を考慮し、切り詰めの防止・検出または対応範囲の制限を決める。
+5. 手動確認結果と、採用案・未確認事項を調査記録とこの計画へ追記する。
+
+認証付き推論は外部送信と料金が伴います。認証情報・実行許可がなければ呼ばず、P1やfixtureに基づく作業を進めます。未実行を成功扱いしません。
+
+Clefの実応答が未確認なら、オフライン実装・試験の完了と、接続の動作検証済みを区別します。動作検証済みのClef対応としては受入・公開しません。未検証の限定対応として受け入れる場合は、未確認の応答・権限と安全な入力範囲を示し、ユーザーの明示確認を別途得ます。限定対応でも、切り詰めや不完全回答を黙って成功扱いすることは認めません。
+
+### 完了条件と公開前の停止条件
+
+- URLのモデル名とbodyの短いモデル名の対応が確定している。
+- 実測fixtureと公式スキーマに基づく合成fixtureを区別している。
+- 入力上限を超えたとき、全文を評価したような`PASS`を返さない方針と検証方法を記録している。
+- 文字数・バイト数の制限だけで厳密なトークン保証を主張していない。
+
+切り詰めに対する安全性が確認できなければ、Clefの大規模`--project`を完全対応として公開しません。差分や詳細にも同じ問題があるため、単にプロジェクトモードを止めれば安全と決めつけません。対応範囲を狭める場合はユーザーに根拠と影響を説明し、範囲外は明示的な`ERROR`にします。接続の試験成功だけでP0の完全性確認を完了扱いしないでください。
+
+## P1: TypeSafeを共通契約へ移す
+
+### 作業
+
+1. 既存の`ReviewResult`を使い、SDK非依存のNoul質問型、判断入力、非同期操作、正規化したエラー境界を用意する。
+2. `rules.ts`と`details.ts`の質問を自前のデータへ移す。質問の文言、criteria、評価方針を変えない。
+3. SDK生成・呼び出し・SDKエラー解釈をTypeSafeアダプターへ集める。SDKの再試行、タイムアウト、ログ無効化、安全なfetchを維持する。
+4. 通常・詳細に共通の回答検証を適用する。現在の`validateDetailResponse`のガードを再利用し、ID・型・確率・model・usageを検証する。
+5. 完全な正常fixtureに更新し、不完全応答を失敗ケースとしてテストする。
+
+TypeSafeの`max_tokens_exceeded`は、現在のHTTP `400`と`detail.error_type`の一致をアダプターで判定します。本体へはプロバイダー非依存の入力上限エラーを渡します。SDKクラスの`instanceof`を通常・詳細ワークフローに残しません。
+
+### 完了条件
+
+- TypeSafeとTypeSafe互換カスタムURLの要求内容・基本動作を維持する。
+- 本体の質問生成、詳細、共通型、上限判定がSDKに直接依存しない。
+- 正規化後の`ReviewResult`にwire形式の`type`がなくても詳細が動く。
+- 回答欠落・未要求ID・不正な確率・model/usage不正を、通常と詳細で制御された失敗にする。
+
+チェック: `test/review-request.test.ts`、`test/review-request-payload.test.ts`、`test/review-detail-requests.test.ts`、`test/review-request-partitions.test.ts`と型検査。
+
+## P2: ClefだけRESTで実装する
+
+### 作業
+
+1. `clef` / `clef-flash`の設定から、固定CloudflareホストのURLとbodyを組み立てる。アカウントIDはAPI仕様に沿って検証し、パスへの任意文字列注入を防ぐ。
+2. 内部IDから`q0`等のwire IDへの対応表を作る。回答のwire IDを完全一致で検証してから内部IDへ戻す。
+3. HTTP状態、成功・失敗の封筒、JSONを確認し、共通回答検証へ渡す。元の要求IDは保持する。
+4. P0で決めた入力予算、質問数上限、タイムアウト、リダイレクト拒否、上限付き再試行を適用する。
+5. HTTP境界を注入した契約テストを書く。固定raw応答と独立した期待値で変換結果と失敗を検証する。
+
+タイムアウトはレスポンスbodyの読み取りまで含めて制限します。再試行の回数・待ち時間・対象コードを記録し、TypeSafe SDKの再試行へさらに共通リトライを重ねません。Cloudflareの日次枠超過と一時容量不足は区別し、未知の`400`、不正応答、認証失敗を再試行しません。切断・タイムアウト後のPOST再送は重複処理・課金の可能性があります。
+
+`413`はbodyサイズ超過です。context上限と同一扱いしません。縮小が有効と確認できた失敗だけを、上限エラーとしてワークフローへ渡します。
+
+### 完了条件
+
+ClefとFlashのURL/body、Bearer認証、封筒、ID往復、Noul値、model/usage、失敗の正規化をテストで確認する。質問数の上限超過は送信前に拒否する。生の応答や要求内容に含まれるキー・コードをエラー表示へ流さない。
+
+追加テスト名の候補: `test/decision-providers.test.ts`。実装時に最小の責務単位で配置を決めてください。
+
+## P3: 設定と既存ワークフローを接続する
+
+以下の環境変数案は2026-10-08に採用しました。TypeSafeモデルの固定解除案は採用していません。
+
+### 設定案
+
+| 環境変数 | 提案 |
+| --- | --- |
+| `NOULINT_PROVIDER` | `typesafe` / `cloudflare`。省略時はTypeSafe。空・未知値は設定エラー。 |
+| `TYPESAFE_API_KEY` | 既定TypeSafe接続。現行動作を維持する。 |
+| `NOULINT_API_URL`、`NOULINT_API_KEY` | TypeSafe互換カスタム接続。既存の組み合わせ・HTTPS条件を維持する。 |
+| `CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_API_TOKEN` | 選択中のCloudflare接続に必要な値。別サービスのキーを代用しない。 |
+| `NOULINT_CLOUDFLARE_MODEL` | `clef` / `clef-flash`。省略時は`clef`。 |
+
+TypeSafeモデルの固定解除は必須ではありません。必要なら`NOULINT_TYPESAFE_MODEL`を追加し、既定`jev-latest`とモデル制約・試験方法を文書化します。
+
+### 作業と完了条件
+
+1. provider別の判別可能な設定を既存resolverと型へ接続する。選択していないサービスのキーを要求しない。両キーが環境にあっても自動選択しない。
+2. Cloudflare選択とTypeSafeカスタムURL設定の併用をエラーにする。不正な形式は通常レビュー開始時に検証し、未設定の必須認証・アカウント情報は送信が必要な段階で確認する。
+3. `--help` / `--version`は設定解決より先に成功し、レビュー対象なしでは認証なし・HTTPなしで成功する。秘密をエラーメッセージへ含めない。
+4. 公開`ReviewOptions`へプロバイダー別オプションを接続する。既存`apiKey` / `apiUrl`はTypeSafeとして維持し、新旧指定の競合は明示的に拒否する。必要な型だけをnamed exportする。
+5. プロジェクト分割と詳細バッチ分割を、正規化した上限エラーとP0の方針へ接続して試験する。
+
+`splitProjectInput`はまず再利用します。局所的な入力予算超過なら、トークン上限と誤認させないメッセージを使います。単独過大ファイル、1問でも過大な詳細、未完了区分は`ERROR`にし、元の判定・取得済み結果を保ちます。
+
+チェック: 設定・CLIテスト、`test/review-request-details.test.ts`、`test/review-request-partitions.test.ts`、`test/cli-details.test.ts`。新しい認証変数は`test/cli-test-helpers.ts`の隔離・復元対象にも加えます。
+
+## P4: 回帰・文書・配布・モデル品質を確認する
+
+### 必須のチェック
+
+1. 関連テスト、型検査、全テスト、現在のホスト向けビルドを実行する。バイナリの`--help`と`--version`を認証不要で確認する。
+2. 設定、送信先、認証、回答欠落、ID復元、入力上限、詳細失敗、未完了優先、秘密情報非表示を利用者から見える挙動で確認する。
+3. `README.md`と`README-ja.md`の設定、分割、詳細、プライバシー、対応範囲を更新する。この概要を実装後の内部仕様へ更新し、調査記録・計画からリンクする。
+4. 代表的な変更例を両モデルで評価し、誤検出・見逃し・確率分布を比較する。実測できなければ閾値の同等性を主張しない。
+5. 実行したコマンドと結果、未実行の確認、採用した設定・上限方針・制限を記録し、完了範囲を報告する。
+
+通常のCIは合成・固定fixtureを使い、有料APIを必須にしません。実モデルの回答確率は一致するとは限らず、ライブ試験で同じ数値を期待しません。API契約とモデル品質を別々に検証します。
+
+P4の受入判断では、実APIで確認した接続範囲を示します。未実行ならオフライン実装の結果として報告し、P0に記した未検証の限定対応の確認条件を適用します。実API確認と入力完全性の確認は、それぞれ独立して必要です。
+
+### 予定する検証コマンド
+
+プロジェクトルートで実行します。追加テストがある場合は、作成した実際のパスを対象に先行実行してください。以下は記録作業では実行していません。
+
+```sh
+bun --no-env-file test test/review-request.test.ts test/review-request-payload.test.ts test/review-detail-requests.test.ts test/review-request-partitions.test.ts
+bun --no-env-file run typecheck
+bun --no-env-file test
+bun --no-env-file run build
+```
+
+ビルドに成功したら、`scripts/build.ts`の実際の出力パスで`--help`と`--version`を試します。クロスコンパイルだけで他OSの実行確認済みとはしません。署名・公開・コミット・新規ブランチ作成はこの依頼に含めません。
+
+## 変更候補を現行ファイルに照合する
+
+### 既存コード
+
+| ファイル | 責務・利用する部品 |
+| --- | --- |
+| `src/config/api-config.ts`、`src/type/api/config.ts` | `resolveApiConfig`、`resolveApiUrl`、キー環境変数型。 |
+| `src/cli/cli.ts`、`src/cli/options.ts` | `main`、`HELP`、設定の引き渡し。 |
+| `src/type/review/request.ts`、`src/type/review/source.ts` | 質問・接続型、`ReviewOptions`。 |
+| `src/review/client.ts`、`rules.ts` | `buildReviewState`、`createReviewRequest`、`questionsForSource`、質問生成。 |
+| `src/review/review.ts`、`request.ts`、`details.ts` | `runReview`の認証確認、通常要求、上限判定、詳細要求・検証。 |
+
+`src/type/review/response.ts`の内部型は再利用します。`src/review/partition.ts`の分割処理、`analysis.ts`の閾値、表示・Git収集・除外方針は原則変更しません。`src/index.ts`は必要な公開型が増える場合だけ変更候補です。
+
+### 追加ファイルとテストfixture
+
+追加候補は`src/review/providers/typesafe.ts`、`cloudflare-clef.ts`、共通契約・回答検証の小さなモジュールです。共通型を置くなら既存の`src/type`を使います。これらのパスは未作成で、ファイル名・分割粒度は確定ではありません。
+
+| 既存テスト | 更新時の注意 |
+| --- | --- |
+| `test/review-request.test.ts`、`review-request-payload.test.ts` | 正常fixtureの`TEST_RULE`1件を、要求全IDの正常回答へ直す。 |
+| `test/review-request-partitions.test.ts`、`review-request-details.test.ts` | 正常・baselineの部分回答fixtureを更新し、選択や未完了の試験意図を維持する。 |
+| `test/review-detail-requests.test.ts` | ID不一致、非Noul、範囲外・非有限確率の既存試験を活用する。不正確率fixtureにも有効なmodel/usageを入れ、別理由で失敗させない。 |
+| `test/cli-details.test.ts` | TypeSafe側の既存`:c1`契約を維持し、Clefのwire IDと内部表示IDを混同しない。 |
+| `test/release.test.ts` | dotenv等のautoload無効化とビルド契約を維持する。不要なビルド設定変更をしない。 |
+
+HTTPだけを差し替え、アダプター・検証関数そのものをmockしません。期待値は固定データから独立に定め、snapshotだけ、mockが呼ばれたことだけを完了条件にしません。
+
+## 完了の判定
+
+TypeSafeの既存利用を保ち、Clefを選んだ要求が検証済み内部回答へ変換され、範囲外・不完全・失敗を黙って合格にしないことが必須です。公開前にP0の安全条件を満たすか、ユーザーが確認した明示的な対応範囲制限を設けます。未確認事項を書くだけで危険な成功経路を残さないでください。
+
+記録時には`src/config/api-config.ts:1`に`apikexport`という既存構文エラーを確認しました。実装開始時の作業ツリーと診断を再確認し、由来を推測して変更を戻さないでください。この記録作業では修正していません。
+
+## 2026-10-07 実装進捗
+
+### P0: 調査済み、完了条件は未達
+
+公式資料を再確認しても、Clefの自動切り詰めを防止・検出する契約や、全質問・サービス側プロンプト込みの正確な事前token予算を確認できませんでした。詳細は[調査追記](decision-provider-research.md#2026-10-07-p0再確認とp1の採用判断)を参照してください。
+
+認証情報は未設定でした。実APIは呼ばず、無害な入力による応答、最小権限、モデル品質も未実測です。接続成功と入力完全性をいずれも未確認として扱います。バイト上限を仮定してClefのPASSを許可する実装はしていません。
+
+次の対応範囲案はユーザー確認待ちです。Clefの明示選択、REST、ID復元は固定fixtureで実装・試験しますが、根拠が得られるまで送信対象のあるClefレビューを全モードで送信前ERRORにします。送信対象なしの認証・HTTP不要という契約は維持します。この案はまだ採用・実装していません。P2、P3には進んでいません。
+
+### P1: 共通境界とTypeSafe移行
+
+| 採用項目 | 実装 |
+| --- | --- |
+| 共通契約 | `src/type/review/request.ts`の`DecisionInput`、`EvaluateDecision`、自前のNoul質問・Fetch型。既存`ReviewResult`を再利用。 |
+| 応答検証 | `src/review/decision.ts`。ID完全一致、wire type、有限確率、model、非負の安全な整数のusage。欠落補完なし。 |
+| TypeSafe | `src/review/providers/typesafe.ts`だけがSDKに依存。`jev-latest`、URL検証、redirect拒否、log off、SDK既定再試行を維持。 |
+| 分割・詳細 | SDK例外を`InputLimitError`に変換。詳細のwire検証を境界へ移し、内部回答はtypeなし。質問文・criteria・閾値・分割方法は維持。 |
+| 公開互換性 | `ReviewOptions`の旧オプションは変更なし。通常応答も完全一致が必須になり、部分回答を返すカスタム接続はERRORになる。 |
+
+`test/review-test-helpers.ts`に、productionの質問一覧から独立した20問の合成fixtureを置きました。既存の部分回答による正常fixtureを更新し、部分回答はCLI・公開API・分割で失敗するケースとして残しています。HTTP境界以外のアダプター・検証関数はmockしていません。
+
+新規依存・Cloudflare SDK・Workers・デプロイ・コミット・ブランチ作成はありません。`.gitignore`の既存変更を保持し、READMEの既存変更にP1の事実を追記しました。
+
+`api-config.ts`のエディタbufferには`apikexport`と構文エラーが残る一方、ディスク・HEADの先頭行は正常でした。由来は判断せず、当該ファイルは編集していません。以下のコマンド結果はディスク上の内容に対するものです。
+
+### 検証経過
+
+- 変更前の`bun --no-env-file run typecheck`: 成功。ただし上記エディタ診断は残存。
+- P1の先行8ファイル: 初回80成功・2失敗。追加テストで同期専用の一時リポジトリヘルパーを非同期に使った点と、SDKが不正JSONを文字列で返す挙動への期待値を修正。
+- 同じ8ファイルの再実行: **82成功・失敗なし**。対象は`decision-providers`、`review-request`、`review-request-payload`、`review-detail-requests`、`review-request-partitions`、`review-request-details`、`cli-details`、`review`の各`.test.ts`。
+- P1変更後の`bun --no-env-file run typecheck`: 成功。
+- 読み取り専用の独立レビュー: P1内に具体的な不具合・契約漏れの指摘なし。Clefの完了判定ではありません。
+
+### P1時点の全体検証結果
+
+Bunは`1.4.2`、実行ホストは`linux-arm64`でした。
+
+| 実行内容 | 結果 |
+| --- | --- |
+| `bun --no-env-file run typecheck` | 成功。ディスク上のソースに対する結果。 |
+| `bun --no-env-file test` | 198成功、5スキップ、失敗なし。203件・19ファイル。スキップはPowerShell/Windows固有の試験。 |
+| `bun --no-env-file run build` | 成功。`dist/noulint-linux-arm64`を生成。 |
+| ホストバイナリの`--help`と`--version` | 両方とも終了コード0。versionは`noulint 0.1.0`。 |
+| `git diff --check` | 成功。 |
+
+バイナリ確認では`env -u`でTypeSafe・カスタムキー・Cloudflare認証を除き、`NOULINT_API_URL=http://invalid.example`を設定しました。help/versionが認証や設定解決を要求しないことを確認しています。ほかのOS向けバイナリはビルド・実行していません。
+
+エディタ診断は`api-config.ts:1`の既存構文エラーだけが残っています。ディスクの検証成功をもって、このbufferの問題を解消済みとは扱いません。
+
+SDK importがproductionではTypeSafeアダプターだけに存在することも確認しました。調査用の`rg`コマンドは環境にないため失敗し、その確認はファイルツールへ切り替えました。
+
+**P4全体の受入は未完了です。** Clefの限定対応への承認、P2/P3実装、認証付き実API試験、入力完全性の確認、モデル品質比較は残っています。上の成功はP1のオフライン実装に対するものです。
+
+### 追加指示: 請求なしの実API試験
+
+2026-10-07、ユーザーからテスト用envを用意する旨と、無料枠内でClefを試験・修正する指示を受けました。必要なのは`CLOUDFLARE_ACCOUNT_ID`、`CLOUDFLARE_API_TOKEN`、対象アカウントがWorkers Freeであることの確認です。環境変数は再確認時も未設定で、推論APIは呼んでいません。
+
+料金表によるFreeの10,000 Neurons/日と超過時エラーを利用し、PaidアカウントやAI Gatewayのクレジット課金経路では実行しません。初回試験は短い無害なテキスト・Noul最大2問でFlashとClefを各1回、合計最大2 POSTとし、自動再試行・並列送信をしません。枠不足や失敗なら停止し、巨大入力・失敗応答の試験はfixtureで行います。
+
+料金の根拠、認証準備、実施条件は[調査記録の追記](decision-provider-research.md#2026-10-07-無料枠内の実api試験に向けた準備)を参照してください。環境準備後にP0の実応答確認を進めます。この許可を、切り詰めによる不完全PASSや未検証の限定対応への承認と解釈しません。
+
+## 2026-10-08 限定実装と検証
+
+### P0の停止条件を維持
+
+`.env`の2変数は手動診断時だけメモリへ明示的に読みました。値の表示・保存はありません。認証付きGETの契約照会が`403/10000`で拒否されたため、Workers Freeを確認できていません。推論POSTは0回で、実応答・推論権限の確認は未実施です。
+
+Hosted RESTは長いstateを自動で切り詰めます。公開モデル実装も質問・プロンプト分の予算を差し引いた上でstateを切り詰め、usageはその後の入力長を返します。Hosted側の設定との一致や、切り詰め拒否・検出の契約は確認できませんでした。詳細は[追加調査](decision-provider-research.md#2026-10-08-実装再開時の確認)を参照してください。
+
+P0の完了条件を満たさないため、P2/P3は安全停止を維持する準備実装に限定しました。通常のClefレビューを有効にしたり、未検証の限定対応を完成品として受け入れたことにはしません。
+
+### P2/P3で実装した範囲
+
+| 項目 | 採用内容 |
+| --- | --- |
+| REST | `src/review/providers/cloudflare-clef.ts`の内部`createClefProbe`。固定Cloudflare HTTPS URL、短いbody model、Bearer、封筒検証。 |
+| ID・回答 | `q0`等の一対一対応表。wireの完全一致・共通検証後に内部IDへ復元。内部にtype・confidenceを持ち込まない。 |
+| 制限 | 診断body最大16 KiB、1〜64問、body読み取り込み10秒、redirect拒否、再試行0回。バイト上限をtoken・完全性・料金保証にしない。 |
+| レビュー | `evaluateClefReview`は常に送信前エラー。差分・プロジェクト・分割・詳細も対象。空の対象は既存どおり認証・HTTP不要。 |
+| 設定 | 提案した環境変数を採用。公開`provider`判別unionを追加。旧TypeSafeオプションとの混在を拒否し、未選択の認証を使わない。 |
+
+`429/3036`は無料枠消費、`429/3040`は一時容量不足として別メッセージにします。どちらも再試行しません。`413`はトークン分割を起動せず、未知の失敗も固定メッセージへ変換します。TypeSafe SDK既定の再試行に共通の再試行は重ねていません。
+
+`api-config.ts`のディスク先頭にも`apikexport`があったため、設定拡張の編集で構文を修正しました。由来を断定せず、ほかの既存変更は戻していません。新規依存・デプロイ・公開・コミット・新規ブランチはありません。
+
+### 回帰試験と修正履歴
+
+- 統合途中の型検査は、PASS戻り値とmodelの文字列リテラル拡大で失敗しました。`satisfies`による契約確認で修正し、再実行は成功しました。
+- Clef/TypeSafe契約試験の初回は60成功・1失敗でした。`result`欠落を回答エラーでなく封筒エラーとして拒否する実装に、テスト期待値を合わせました。
+- 追加回帰`test/provider-selection.test.ts`は16成功。モデル・ID・キーの設定失敗、旧公開API、新旧競合、選択先、無対象、分割、詳細、dotenv無効化を確認しました。その後の型検査で期待値オブジェクトのリテラル拡大による2エラーが出たため、`as const`で修正しました。環境変数を読まない公開APIの試験も、fixture値を実際に設定・復元する形で補強しました。
+- 関連10ファイルの再実行は**127成功・0失敗、973 assertions**でした。HTTPだけを差し替え、fixtureは実測応答と称していません。
+- 独立した静的レビューでは、CLI・`runReview`・TypeSafe互換経路に追加の具体的不具合は指摘されませんでした。内部診断関数は直接import可能であるため、セキュリティ境界や公開レビュー機能とは説明しません。
+
+関連テストの実行コマンド:
+
+```sh
+bun --no-env-file test test/cloudflare-clef.test.ts test/decision-providers.test.ts test/provider-selection.test.ts test/review-request.test.ts test/review-request-payload.test.ts test/review-detail-requests.test.ts test/review-request-partitions.test.ts test/review-request-details.test.ts test/cli-details.test.ts test/review.test.ts
+```
+
+### 最終確認
+
+Bun `1.4.2`、実行ホスト`linux-arm64`で確認しました。全コマンドは認証付き推論を行いません。
+
+| 実行内容 | 結果 |
+| --- | --- |
+| 上記の関連10ファイル | 127成功、0失敗、973 assertions。 |
+| `bun --no-env-file run typecheck` | 最終再実行成功。 |
+| `bun --no-env-file test` | **243成功、5スキップ、0失敗**。21ファイル、248件、1615 assertions。 |
+| `bun --no-env-file run build` | 成功。`dist/noulint-linux-arm64`を生成。 |
+| ホストバイナリ`--help` / `--version` | ともに終了コード0。versionは`noulint 0.1.0`。 |
+| `git --no-pager diff --check` | 成功。 |
+| エディタ診断 | 最終確認でエラー・警告なし。`apikexport`診断も残っていない。 |
+
+5件のスキップはWindows/PowerShell固有試験です。他OSバイナリのビルド・実行はしていません。全テストは固定fixtureであり、モデル品質の確認ではありません。
+
+バイナリ確認では`env -u`で`TYPESAFE_API_KEY`・`NOULINT_API_KEY`・Cloudflareの認証2変数を除き、`NOULINT_PROVIDER=invalid`、`NOULINT_API_URL=http://invalid.example`、`NOULINT_CLOUDFLARE_MODEL=invalid`を渡しました。認証や正しい接続設定なしでhelp/versionが動くことを確認しています。
+
+`.env`は`git check-ignore`で無視対象と確認しました。秘密値を読むコマンドや推論コマンドを通常の試験に追加していません。README両言語と保守記録を更新し、現在の対応範囲と過去の設計を区別しました。
+
+文書用の`simple-english`・`i-have-adhd`スキルは環境にありませんでした。日本語lintスクリプトもターミナルホストにないため実行していません。追加した日本語は手動チェックリストで確認し、これらの自動文書検査を成功扱いしていません。
+
+### 未完了の受入条件
+
+1. 対象アカウントのWorkers Freeをダッシュボード等で確認し、課金が発生しない条件を確定する。
+2. 許可された無害な短文・最大2問、FlashとClef各1回の診断で、実封筒・model・usage・ID往復・権限を確認する。失敗したら追加送信しない。
+3. 入力完全性を保証するHosted RESTの契約・予算を確定する。接続成功だけでは安全停止を解除しない。
+4. モデル品質や閾値の同等性は別途検証する。未検証の限定実装を完了として扱う場合はユーザーの明示確認を得る。
+
+README両言語と概要は現行の制限を説明し、この計画・調査記録は履歴として残します。完全なClefレビュー対応と、今回のオフライン準備を混同しません。
+
+## 2026-10-08 承認後の実API試験
+
+### 今回の許可と送信範囲
+
+ユーザーは無課金条件が未確認という説明に対し「問題ない、実行して」と指示しました。これを、課金条件未確認のまま、既に示した最大2 POSTの小規模試験を行う明示許可として扱いました。Workers Freeや請求額が確認できたという意味ではありません。入力完全性の制限解除や、リポジトリコード送信への許可にも広げていません。
+
+`bun --no-env-file`で`.env`を明示的にメモリへ読み、既存の`createClefProbe`を使いました。Flashの成功後にClefを実行し、各1回・合計2 POST、再試行・並列送信なしで終了しました。外部へ送ったのは次の無害な入力だけです。
+
+- state: `The sky is blue. The grass is green.`
+- `sky:blue`: `Is the sky described as blue?`（wire ID `q0`）
+- `sky.blue`: `Is the sky described as red?`（wire ID `q1`）
+
+秘密値・生のHTTP応答・アカウントIDを出力やfixtureへ保存していません。記録するのは検証済みの必要な応答フィールドだけです。
+
+### 観測結果
+
+| モデル | HTTP / success | 青という質問のNoul | 赤という質問のNoul | input / output tokens | 1回の所要時間 |
+| --- | --- | ---: | ---: | --- | --- |
+| `clef-flash` | `200` / `true` | `0.9761` | `0.0568` | `237` / `0` | 1112 ms |
+| `clef` | `200` / `true` | `0.9892` | `0.0282` | `237` / `0` | 434 ms |
+
+両応答の`errors`・`messages`は空配列で、返却modelは要求した短い名前と一致しました。既存アダプターの要求ID完全一致・wire type・確率・model・usage検証を通り、内部IDへの復元にも成功しました。当該トークンで両モデルのrunが可能と分かりましたが、トークンの最小権限は調べていません。1回ずつの所要時間は性能比較ではありません。
+
+実応答とアダプター契約の不一致は見つからず、productionの変換・検証処理の修正は不要でした。`test/cloudflare-clef.test.ts`に実測フィールドから再構成した固定fixtureを2件追加しました。raw HTTPの完全保存や将来の確率値の保証ではありません。既存の合成fixtureと明示的に区別し、通常の試験は引き続きネットワーク・実認証不要です。
+
+### 今回の検証と残る制限
+
+実測fixtureの追加後、以下を再実行しました。ローカル検証から実APIを呼ぶことはありません。
+
+| 検証 | 結果 |
+| --- | --- |
+| `bun --no-env-file test test/cloudflare-clef.test.ts` | 31成功、0失敗、102 assertions。 |
+| `bun --no-env-file run typecheck` | 成功。 |
+| `bun --no-env-file test` | 245成功、5スキップ、0失敗。21ファイル、250件、1617 assertions。 |
+| `bun --no-env-file run build` | 成功。`dist/noulint-linux-arm64`を生成。 |
+| ホストバイナリ`--help` / `--version` | 認証情報を除き不正な接続設定を渡した状態でも、ともに終了コード0。versionは`noulint 0.1.0`。 |
+| `git --no-pager diff --check`、文書6ファイルのローカルリンク確認 | 成功。 |
+| 変更したテストファイルのエディタ診断 | エラー・警告なし。 |
+
+5件のスキップはWindows/PowerShell固有です。productionの処理や対応範囲は変更せず、実測fixtureと文書の現在状態を更新しました。
+
+入力完全性は未解決のため、通常レビューの送信前ERRORは維持しています。今回の結果を全文ソースレビューやモデル品質の検証とは扱いません。実際の請求額・無料枠の残量は未確認です。許可された2 POSTは実行済みで、追加の実送信には範囲と予算の確認が必要です。

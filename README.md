@@ -81,7 +81,9 @@ The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper
 
 ## Configure the API endpoint and key
 
-By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY`. The model remains `jev-latest`. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`.
+`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. **TypeSafe reviews are available; Clef source reviews currently return `ERROR` before HTTP because input completeness cannot be verified.**
+
+By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY`. The model remains `jev-latest`. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`. The source commands use `bun --no-env-file`; putting credentials in `.env` alone does not configure the CLI.
 
 For a safe temporary zsh input that does not place the key in shell history:
 
@@ -93,7 +95,7 @@ export TYPESAFE_API_KEY
 
 For continued use, provide the key through an existing secret manager, CI/CD protected variable, or another environment-injection mechanism appropriate to your system. Do not commit the key or put it in command-line arguments.
 
-You can choose any trusted endpoint that meets the HTTPS URL requirements and API protocol below. There is no provider allowlist. Explicitly set both of these process environment variables:
+With `NOULINT_PROVIDER=typesafe` (or no provider setting), you can choose any trusted endpoint that meets the HTTPS URL requirements and API protocol below. There is no TypeSafe-compatible endpoint allowlist. Explicitly set both of these process environment variables:
 
 | Variable | Meaning |
 | --- | --- |
@@ -104,9 +106,48 @@ A nonempty `NOULINT_API_KEY` without `NOULINT_API_URL` is a configuration error.
 
 The URL must be absolute HTTPS. Credentials in the URL, queries, fragments, whitespace, control characters, backslashes, and invalid ports are rejected. Redirects are not followed, including redirects from the default endpoint. HTTPS IP literals, private-network hosts, valid custom ports, and base paths are allowed; DNS destinations are not restricted. Use only an endpoint you trust to receive both its key and the repository's code. Plain HTTP, including local HTTP development servers, is not supported.
 
-The endpoint must accept the TypeSafe SDK protocol: a Bearer-authenticated `POST` to `<base URL>/v1/systemone`, with `model`, `state`, and `questions`, returning TypeSafe-compatible answers with Noul values, model, and usage. Trailing slashes on the base URL are removed. Endpoints implementing this protocol need no provider-specific integration. Changing the URL and key does not translate other request or response formats.
+The endpoint must accept the TypeSafe SDK protocol: a Bearer-authenticated `POST` to `<base URL>/v1/systemone`, with `model`, `state`, and `questions`. Responses must contain exactly the requested answer IDs. Each answer must have `type: "noul"` and a finite `noul` value between 0 and 1, inclusive. The response must also include a nonblank `model` and non-negative safe integers for `usage.input_tokens` and `usage.output_tokens`. This applies to normal, partitioned, and detail reviews. Missing or invalid data yields `ERROR` (exit code `2`); Noulint does not fill in answers or metadata.
+
+Trailing slashes on the base URL are removed. Endpoints implementing this protocol need no provider-specific integration. Changing the URL and key does not translate other request or response formats. Programmatic `runReview` callers can still use `apiKey` and `apiUrl` for TypeSafe-compatible connections.
+
+### Cloudflare configuration and current restriction
+
+These settings select Cloudflare, but do not enable source review:
+
+| Variable | Meaning |
+| --- | --- |
+| `NOULINT_PROVIDER` | Set to `cloudflare` explicitly. |
+| `CLOUDFLARE_ACCOUNT_ID` | The account's 32-character hexadecimal ID. |
+| `CLOUDFLARE_API_TOKEN` | An API token scoped to that account with Workers AI permissions. |
+| `NOULINT_CLOUDFLARE_MODEL` | `clef` (default) or `clef-flash`; no catalog prefix. |
+
+Do not combine Cloudflare with `NOULINT_API_URL` or `NOULINT_API_KEY`, even if either is empty. An unselected `TYPESAFE_API_KEY` is ignored. TypeSafe ignores the Cloudflare settings. Account IDs and tokens are trimmed; missing or blank values are errors only for a nonempty target. Invalid nonblank IDs and invalid models fail configuration validation even when the target is empty. Help and version bypass configuration validation.
+
+All nonempty Clef source reviews, including diffs, projects, partitions and `--details`, fail without sending content. Empty targets still succeed without credentials or HTTP. There is no CLI or public review option to bypass this restriction. See [provider status](#provider-integration-status) and the [maintainer record](docs/decision-providers.md) before preparing live tests.
+
+### Programmatic use
+
+`runReview` takes explicit options and does not read provider settings or credentials from the environment. From a source checkout, select TypeSafe like this:
+
+```ts
+import { runReview } from "./src/index.ts";
+
+const apiKey = process.env["TYPESAFE_API_KEY"];
+if (!apiKey) throw new Error("Set TYPESAFE_API_KEY in the process environment.");
+
+const outcome = await runReview({
+    cwd: process.cwd(),
+    source: "diff",
+    provider: { name: "typesafe", apiKey },
+});
+process.exitCode = outcome.exitCode;
+```
+
+The TypeSafe provider also accepts `apiUrl`. The Cloudflare shape is `{ name: "cloudflare", accountId, apiToken, model: "clef" }`, with the same pre-HTTP restriction as the CLI. `ReviewProvider` and `ClefModel` are named type exports. Legacy top-level `apiKey`, `apiUrl`, and `apiKeyEnvironmentVariable` remain TypeSafe options; combining any of them with `provider` is an error.
 
 ## Usage
+
+The following source-review examples use TypeSafe. Selecting Cloudflare stops nonempty reviews before HTTP.
 
 Review the current unstaged tracked changes, excluding paths matched by Git ignore rules before Git reads their contents. The transmitted diff is the UTF-8 text emitted by Git for the remaining paths:
 
@@ -122,7 +163,7 @@ noulint --project
 
 The project review starts with tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Git ignore rules also exclude tracked files, including files added with `git add -f`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
 
-`--project` sends all reviewable files together first. Only an HTTP `400` response with `detail.error_type` set to `max_tokens_exceeded` triggers automatic partitioning. Each directory stays intact if it fits; only oversized groups split into subdirectories. Files directly in a directory stay together, and flat file groups are bisected when needed. A single oversized file is reported as incomplete, never truncated. Diff reviews do not use this fallback.
+For TypeSafe, `--project` sends all reviewable files together first. Only an HTTP `400` response with `detail.error_type` set to `max_tokens_exceeded` triggers automatic partitioning. Each directory stays intact if it fits; only oversized groups split into subdirectories. Files directly in a directory stay together, and flat file groups are bisected when needed. A single oversized file is reported as incomplete, never truncated. Diff reviews do not use this fallback.
 
 Partitioned reviews require extra API requests and are not equivalent to a whole-project review: relationships across partitions are not evaluated together. Each partition prints its file paths, per-question scores, and result. The final summary counts completed, incomplete, and BLOCK partitions.
 
@@ -205,7 +246,7 @@ Locations come from additional Noul evaluations of candidates built from the sav
 
 N does not cap API requests, extra questions, files, locations, or cost. A single judgment can require multiple questions and requests. `all` and larger limits can increase cost and runtime.
 
-Initial batches contain at most 16 questions from one scope. Only an exact `max_tokens_exceeded` error bisects a question batch; a single-question overflow is an API failure. Context is not truncated to obtain a location.
+TypeSafe detail batches initially contain at most 16 questions from one scope. Only an exact `max_tokens_exceeded` error bisects a question batch; a single-question overflow is an API failure. Context is not truncated to obtain a location.
 
 ## Results and exit codes
 
@@ -230,7 +271,7 @@ A `--details` local BLOCK alone does not produce exit code `1`, and a local PASS
 
 ## Privacy and data sent to the API
 
-A review sends the configured endpoint (TypeSafe AI by default) the review target and related code content, including:
+A TypeSafe review sends the configured endpoint (TypeSafe AI by default) the review target and related code content, including:
 
 - reviewable file paths;
 - in diff modes, Git's UTF-8 diff output after excluding ignored paths (unstaged by default, cached with `--staged`);
@@ -248,7 +289,21 @@ The filename-based sensitive/generated exclusions apply to supplementary source 
 
 Detail output excludes source code, API keys, and request `state`. It does print file paths and line ranges, so check who can read your CI logs. Special characters in paths are escaped.
 
-The TypeSafe SDK is configured with logging disabled. Noulint does not print the API key, and API failure messages are redacted against the configured key. Raw detail API errors are not printed.
+The TypeSafe SDK is configured with logging disabled. Noulint does not print the API key. The adapter omits raw API and transport error details from normal, partitioned, and detail failures; an HTTP failure reports only its status. Request errors are also redacted against the configured key.
+
+## Provider integration status
+
+| Path | Status |
+| --- | --- |
+| TypeSafe / TypeSafe-compatible HTTPS endpoints | SDK-backed reviews with strict response validation; existing partitioning and details are retained. |
+| Cloudflare Clef / Clef-flash | Explicit selection and REST diagnostic transport are implemented. Source reviews are disabled before HTTP. |
+| Clef live verification | One authenticated, two-question diagnostic call per model succeeded on 2026-10-08. This verifies the short-input REST contract, not source-review completeness or model quality. |
+
+Clef's published schema allows automatic truncation of long state. Neither the response nor its token usage proves that all input was evaluated. No byte or character limit is treated as a token guarantee. The restriction applies to diffs, projects and detail questions, regardless of input size. This is not full Clef support, nor an accepted limited-release completion.
+
+The internal diagnostic transport uses the fixed `api.cloudflare.com` host, rejects redirects and does not retry POSTs. It is not exposed through `runReview` or the CLI. Normal Clef reviews send no source content and never fall back to TypeSafe. The [maintainer record](docs/decision-providers.md) separates the current implementation from unresolved work.
+
+For no-charge live tests, confirm **Workers Free**, not a domain's Free plan, in the Cloudflare dashboard first. The [published pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) provides 10,000 Neurons/day: Free rejects excess use; Paid charges for excess use. An API token or a small request count does not prove that testing is free. After the account-plan check was denied with HTTP 403, the user explicitly approved the bounded test despite the unverified billing conditions. Two inference POSTs succeeded, with 237 input tokens and zero output tokens reported for each. Actual charges were not verified. No model-quality or threshold-equivalence claim has been established.
 
 ## Build standalone executables
 

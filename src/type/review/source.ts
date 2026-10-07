@@ -1,4 +1,4 @@
-import type { ApiKeyEnvironmentVariable } from "@/src/type/api/config.ts";
+import type { ReviewConnectionOptions } from "@/src/type/api/config.ts";
 
 export type ReviewSourceName =
     | "diff"
@@ -54,11 +54,8 @@ export type ReviewInputCollectionOptions = {
     details?: ReviewDetailLimit;
 };
 
-export type ReviewOptions = {
+export type ReviewOptions = ReviewConnectionOptions & {
     cwd: string;
-    apiKey?: string;
-    apiKeyEnvironmentVariable?: ApiKeyEnvironmentVariable;
-    apiUrl?: string;
     source: ReviewSourceName;
     details?: ReviewDetailLimit;
 };

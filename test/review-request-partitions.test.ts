@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Fetch } from "@typesafe-ai/sdk";
+import type { Fetch } from "@/src/type/review/request.ts";
+import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 import { runReviewRequest } from "@/src/review/request.ts";
 import type {
@@ -131,7 +132,7 @@ const runWithCapturedConsole = async (
 
 const successResponse = (probability: number): Response =>
     Response.json({
-        answers: { TEST_RULE: { noul: probability } },
+        answers: completeReviewAnswers({ F01_SHARED_MUTABLE_STATE: { noul: probability } }),
         model: MODEL,
         usage: { input_tokens: 7, output_tokens: 3 },
     });
@@ -352,9 +353,9 @@ test("flat nested groups bisect in order and retain a blocking leaf", async () =
         /not|instead|partial|subset/i,
     );
     expect(captured.output.error.join("\n")).toContain(
-        "BLOCK     TEST_RULE: 0.950",
+        "BLOCK     F01_SHARED_MUTABLE_STATE: 0.950",
     );
-    expect(captured.output.log.join("\n")).toContain("PASS      TEST_RULE: 0.100");
+    expect(captured.output.log.join("\n")).toContain("PASS      F01_SHARED_MUTABLE_STATE: 0.100");
     expect(captured.output.log.filter((line) => line === `Model: ${MODEL}`)).toHaveLength(2);
     expect(
         captured.output.log.filter(
@@ -418,7 +419,7 @@ test("a single oversized child reports its path and is not retried indefinitely"
         expectPartitionRequest(request, initial, [file]);
     }
     expect(captured.output.error.join("\n")).toContain(singleFilePath);
-    expect(captured.output.error.join("\n")).toContain("[REDACTED]");
+    expect(captured.output.error.join("\n")).toContain("Review input exceeds the provider token limit.");
     expect(captured.output.all.join("\n")).toMatch(/incomplete/i);
     expect(captured.output.all.join("\n")).not.toContain(API_KEY);
 });
@@ -466,7 +467,7 @@ test("oversized flat inputs terminate with an explicit error for every unsplitta
     }
 });
 
-test("a failed leaf does not stop later leaves and preserves their scores", async () => {
+test.each(["HTTP error", "incomplete response"])("a failed leaf (%s) does not stop later leaves and preserves their scores", async (failure) => {
     const files = [
         sourceFile("src/failed/request.ts", "export const failed = true;\n"),
         sourceFile("src/blocking/rule.ts", "export const blocking = true;\n"),
@@ -480,6 +481,13 @@ test("a failed leaf does not stop later leaves and preserves their scores", asyn
         recordingFetch(requests, (request) => {
             if (sameFiles(request, files)) return maxTokensResponse();
             if (sameFiles(request, groups[0] ?? [])) {
+                if (failure === "incomplete response") {
+                    return Response.json({
+                        answers: { F01_SHARED_MUTABLE_STATE: { type: "noul", noul: 0.1 } },
+                        model: MODEL,
+                        usage: { input_tokens: 7, output_tokens: 3 },
+                    });
+                }
                 return Response.json(
                     {
                         detail: {
@@ -518,9 +526,9 @@ test("a failed leaf does not stop later leaves and preserves their scores", asyn
     expect(captured.output.all.join("\n")).toContain(fileAt(files, 0).path);
     expect(captured.output.all.join("\n")).not.toContain(API_KEY);
     expect(captured.output.error.join("\n")).toContain(
-        "BLOCK     TEST_RULE: 0.950",
+        "BLOCK     F01_SHARED_MUTABLE_STATE: 0.950",
     );
-    expect(captured.output.log.join("\n")).toContain("PASS      TEST_RULE: 0.100");
+    expect(captured.output.log.join("\n")).toContain("PASS      F01_SHARED_MUTABLE_STATE: 0.100");
     expect(captured.output.log.filter((line) => line === `Model: ${MODEL}`)).toHaveLength(2);
     expect(
         captured.output.log.filter(

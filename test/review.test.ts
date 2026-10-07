@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { runReview } from "@/src/review/review.ts";
+import { runReview } from "@/src/index.ts";
+import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const expectsApiKey = (
@@ -11,6 +12,47 @@ const expectsApiKey = (
 ): void => {
     expect(message).toContain(`Missing ${apiKeyEnvironmentVariable}`);
 };
+
+test("public API legacy options keep TypeSafe routing and reject incomplete responses", async () => {
+    const requests: Array<{ url: string; authorization: string | null }> = [];
+    const responses = [
+        completeReviewAnswers(),
+        completeReviewAnswers(),
+        { F01_SHARED_MUTABLE_STATE: { type: "noul", noul: 0.1 } },
+    ];
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+        async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+            requests.push({ url: String(input), authorization: new Headers(init?.headers).get("authorization") });
+            return Response.json({
+                answers: responses.shift(),
+                model: "fixture-model",
+                usage: { input_tokens: 1, output_tokens: 1 },
+            });
+        },
+        { preconnect: globalThis.fetch.preconnect },
+    ));
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+        const outcomes = [
+            await withTemporaryRepository((cwd) => runReview({ cwd, source: "project", apiKey: "legacy-default-key" })),
+            await withTemporaryRepository((cwd) => runReview({ cwd, source: "project", apiKey: "legacy-custom-key", apiUrl: "https://proxy.example/review/" })),
+            await withTemporaryRepository((cwd) => runReview({ cwd, source: "project", apiKey: "legacy-default-key" })),
+        ];
+        expect(outcomes).toEqual([
+            { status: "PASS", exitCode: 0 },
+            { status: "PASS", exitCode: 0 },
+            { status: "ERROR", exitCode: 2, message: "Review request failed: Review response answer IDs do not match the request." },
+        ]);
+        expect(requests).toEqual([
+            { url: "https://api.typesafe.ai/v1/systemone", authorization: "Bearer legacy-default-key" },
+            { url: "https://proxy.example/review/v1/systemone", authorization: "Bearer legacy-custom-key" },
+            { url: "https://api.typesafe.ai/v1/systemone", authorization: "Bearer legacy-default-key" },
+        ]);
+    } finally {
+        fetch.mockRestore();
+        log.mockRestore();
+    }
+});
 
 test("programmatic detail limits are validated before input collection", async () => {
     const outcome = await withTemporaryRepository((cwd) =>

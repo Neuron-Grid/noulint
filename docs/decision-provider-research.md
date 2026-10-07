@@ -1,0 +1,238 @@
+# 両サービスの回答は共有できるが、HTTPと入力上限は別に扱う
+
+短い入力のClef/Flash REST診断は、ユーザー承認後に各1回成功しました。最新の観測は[実API試験記録](#2026-10-08-承認後の実api試験)を参照してください。回答型の互換性や接続成功だけでは、ソースレビューの完全性は保証できません。
+
+状態: 調査・実装判断の履歴。初回調査日: 2026-10-07、更新日: 2026-10-08。コード参照の基準HEAD: `599928e`（未コミットの作業ツリー）。現行仕様は概要の冒頭、最新結果は本書末尾を参照してください。設計の概要は[decision-providers.md](decision-providers.md)、実装順序は[実装計画](decision-provider-implementation-plan.md)を参照してください。
+
+## 2026-10-07の調査方法と限界
+
+以下は初回調査時の状態です。日付別の追記では、それぞれの時点で確認した事実と未解決事項を区別しています。
+
+- 現行ソース、関連テスト、README、インストール済みTypeSafe SDK `0.6.0`の型・実装を読んだ。
+- TypeSafeとCloudflareの公式文書、モデルページ、JSONスキーマを参照した。
+- 認証付き推論APIは呼んでいない。キーやリポジトリのコードを外部へ送っていない。
+- 以下は公開仕様とローカルコードからの確認結果。実応答、性能、費用、tokenizer、個別モデルのSLAは実測していない。
+
+文書上の制約、実APIの挙動、設計上の推奨を区別して読みます。モデル、価格、権限、上限は変わるため、実装時には参照先を再確認してください。
+
+## TypeSafe側で確認できた仕様
+
+[HTTP API](https://docs.typesafe.ai/api.md)は`POST https://api.typesafe.ai/v1/systemone`にBearer認証で`model`、`state`、`questions`を送る形式です。質問には`type`を使い、回答は同じIDで返ります。
+
+| 項目 | 調査時の仕様 |
+| --- | --- |
+| 既定モデル | `jev-latest`。調査時は`jev-1.13.0`を指す。返却`model`は実際のモデル名なので、要求aliasとの文字列一致を要求しない。 |
+| 入力 | テキスト、JSON object、array。Jevは画像・音声・動画非対応。 |
+| 上限 | 合計64k tokens、さらに`state`と単一の最長質問で32k tokens。 |
+| Noul回答 | `type: "noul"`と`noul: 0..1`。独立した`confidence`はない。 |
+| メタデータ | `model`、`usage.input_tokens`、`usage.output_tokens`。 |
+
+根拠: [モデル](https://docs.typesafe.ai/models.md)、[state](https://docs.typesafe.ai/concepts/state.md)、[confidence](https://docs.typesafe.ai/confidence.md)、[JavaScript SDK](https://docs.typesafe.ai/sdk/javascript.md)。
+
+インストール済みSDK `0.6.0`では、`noul()`は質問オブジェクトを作るだけです。`systemOne()`はJSONを解析して返しますが、要求IDとの完全一致や回答フィールドの実行時検証は行いません。型定義の保証と実行時検証を混同しないでください。
+
+SDKの既定値は1試行10秒、初回の後に最大2回の再試行です。`408`、`429`、`5xx`、接続・タイムアウト失敗を再試行対象とし、`Retry-After`等を扱います。今回の推奨案はSDKを維持し、本体からSDK型・エラー依存を取り除く形です。根拠となるローカルファイルは`node_modules/@typesafe-ai/sdk/dist/index.d.mts`と`index.mjs`です。
+
+## Clef側で確認できた仕様
+
+[Clefモデルページ](https://developers.cloudflare.com/workers-ai/models/clef/)と[Clef-flashモデルページ](https://developers.cloudflare.com/workers-ai/models/clef-flash/)にはREST呼び出し例があります。Bun固有の例は確認していませんが、CLIから通常のHTTPS POSTで呼べるため、Workerのデプロイは必須ではありません。
+
+| 項目 | 調査時の仕様 |
+| --- | --- |
+| Clef識別子 | `@cf/cloudflare/clef`。モデル説明は27B。 |
+| Clef-flash識別子 | `@cf/cloudflare/clef-flash`。モデル説明は9B。 |
+| REST | `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/cloudflare/clef`。Flashは末尾のモデル名を変更する。 |
+| 認証 | `Authorization: Bearer`でCloudflare API Tokenを渡す。 |
+| body | `model`、`state`、`questions`が必須。Clefの例は`input`wrapperを使わない。 |
+
+[入力スキーマ](https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json)の`model`は、パターン`^\s*(clef|clef-flash)\s*$`です。bodyには短い`clef`または`clef-flash`を渡し、URL側のカタログ識別子と整合させます。`jev-latest`や`@cf/cloudflare/clef`をbodyに流用しません。
+
+### 質問と回答の制約
+
+| 項目 | 調査時の仕様 |
+| --- | --- |
+| 質問数 | 1〜64問。Noulintは通常20問、詳細は1バッチ最大16問。 |
+| 質問ID | 説明文では英数字、`_`、`.`、`-`、最大100文字。キーに対する`pattern`や`propertyNames`はスキーマにない。 |
+| 型 | `noul`、`choice`、`score`。Noulintの初期対応はNoulだけ。 |
+| 回答payload | `model`、`answers`、`usage`。NoulはTypeSafeと同じ`type`と`noul`。 |
+| HTTP封筒 | Cloudflare RESTの一般形式は`result`、`success`、`errors`、`messages`。Clef固有の実応答JSONは未取得。 |
+
+根拠: [入力スキーマ](https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json)、[出力スキーマ](https://developers.cloudflare.com/workers-ai/models/clef/schema-output.json)、[Run API](https://developers.cloudflare.com/api/resources/ai/methods/run/)。
+
+Noulintの詳細質問IDには`F01_SHARED_MUTABLE_STATE:c1`のように`:`が入ります。公開説明の許容文字に含まれません。実APIで必ず拒否されるかは未確認ですが、アダプター内で`q0`等へ変換し、応答時に内部IDへ戻す案を推奨します。単純な文字置換は衝突する可能性があります。
+
+### 入力切り詰めは公開前に解決する
+
+両モデルのcontext window表示は65,536 tokensです。入力スキーマの`state`説明には次の原文があります。
+
+> Long text state is truncated to fit the model's token limit.
+
+切り詰め方、質問込みの正確な計数方法、切り詰め発生フラグ、context超過の専用エラーは確認できませんでした。[Workers AI索引](https://developers.cloudflare.com/workers-ai/llms.txt)と[AI API](https://developers.cloudflare.com/api/resources/ai/)を確認した範囲では、独立した事前tokenize REST endpointも見つかっていません。未掲載APIの不存在を示す調査ではありません。
+
+Noulintは現在、HTTP `400`かつ`detail.error_type === "max_tokens_exceeded"`を受けてからプロジェクトを分割します。Clefが切り詰めて成功するなら、その経路には入りません。バイト数・文字数の上限は厳密なトークン計数の代替と断言できず、`usage`だけで切り詰めを確実に検出できる根拠もありません。
+
+### 認証・失敗・再試行
+
+[RESTガイド](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)はWorkers AIのReadとEdit権限を案内します。一方、[Run API](https://developers.cloudflare.com/api/resources/ai/methods/run/)にはReadまたはWriteとの記載があります。[権限一覧](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)の名称とも差があるため、Readだけで十分とは断定しません。対象アカウントにスコープしたトークンで、必要な権限を確認する作業が残っています。
+
+[Workers AIエラー一覧](https://developers.cloudflare.com/workers-ai/platform/errors/)の主な例:
+
+| コード / HTTP | 意味 | 設計上の扱い |
+| --- | --- | --- |
+| `3006` / `413` | リクエストサイズ超過 | context超過と区別する。無条件でトークン分割へ変換しない。 |
+| `3036` / `429` | 無料枠の消費 | 短い再試行で解消する一時容量不足と区別する。 |
+| `3040` / `429` | 一時的な容量不足 | 上限付きbackoffの候補。 |
+| `3007` / `408` | タイムアウト | 重複実行・課金の可能性を考慮する。 |
+| `3042` / `404` | 不正なモデルID | 設定・要求の失敗として扱う。 |
+
+Clef固有の失敗JSON、コードが毎回`errors[]`に現れるか、`Retry-After`の有無、POSTのidempotency保証は未確認です。未知の`400`や全`429`を同じ再試行・分割対象にしません。Bearer tokenを含む要求では、現在のリダイレクト拒否を維持します。
+
+### 画像・価格・安定性
+
+入力スキーマにはPNG、JPEG、WebPの`images`配列があります。最大4画像、各4 MiB・16 megapixels、合計8 MiB decoded、body最大13 MiB、リモートURL非対応と記載されています。モデル説明には動画への言及がありますが、RESTでの渡し方は確認できません。これらはプロバイダーの能力差の調査結果であり、Noulintへの画像・動画機能追加は今回の対象外です。
+
+調査時の入力1M tokens当たりの公開価格は、TypeSafe Jev `$0.042`、Clef `$0.24`、Clef-flash `$0.09`です。TypeSafeは出力無料、Cloudflareの価格表にはClefの出力単価が掲載されていません。Noulintの実測総コストの比較ではありません。根拠: [TypeSafeモデル](https://docs.typesafe.ai/models.md)、[Workers AI価格](https://developers.cloudflare.com/workers-ai/platform/pricing/)。
+
+Workers AI全体のGA表示と、Clef個別の互換性・SLA保証は別です。個別モデルの保証は今回確認していません。[上限](https://developers.cloudflare.com/workers-ai/platform/limits/)や価格は実装時に再確認してください。
+
+## 2026-10-07のコードから確認した注意点
+
+| 箇所 | 確認結果 |
+| --- | --- |
+| `src/review/client.ts` | SDK固定、`jev-latest`固定。`buildReviewState`には保持すべきレビュー方針がある。 |
+| `src/review/rules.ts`、`details.ts`、`src/type/review/request.ts` | `noul()`、`NoulQuestion`、`Fetch`等でSDK依存が本体に残る。 |
+| `src/type/review/response.ts` | `ReviewResult`はSDK非依存。内部回答は`{ noul: number }`で、wire上の`type`を含まない。 |
+| `src/review/details.ts:85-130` | 詳細応答はID完全一致、型、確率を検証する。通常応答に同等の検証を追加する必要がある。 |
+| `src/cli/cli.ts` | help/versionは設定解決より先。環境・レビュー関数の注入とHTTPの`fetch`注入が使える。 |
+
+プロジェクトは全ファイルを送る一方、差分モードの補足ソースには既存の切り詰め上限と`truncated`情報があります。今回の「切り詰めを許さない」要件は、特にプロジェクト全文と、API側の未知の切り詰めを完全なレビューとして扱わないことです。既存の差分文脈方針を勝手に変更しません。
+
+記録時、`src/config/api-config.ts:1`は`apikexport`で始まり、前段の診断でも構文エラーを確認しています。修正していません。実装開始時に再確認し、既存変更の由来を決めつけず、検証の障害なら報告してください。
+
+次に確認するのは、Clefの実応答形式、入力上限と切り詰めを扱う安全な対応範囲、必要なトークン権限です。これらは[実装計画P0](decision-provider-implementation-plan.md)にまとめています。
+
+## 2026-10-07 P0再確認とP1の採用判断
+
+### 作業ツリーと実行環境
+
+HEADは`599928e`のまま。開始時点で`.gitignore`と両READMEに変更があり、`docs/`は未追跡でした。これらを戻していません。
+
+`src/config/api-config.ts:1`のエディタ内容は`apikexport`で、診断でも構文エラーを確認しました。一方、ディスク上とHEADは正常な`export`で、変更前の`bun --no-env-file run typecheck`は成功しました。この差の由来は判断せず、当該ファイルは編集していません。ディスクの検証成功はエディタ診断の解消を意味しません。
+
+環境変数の有無だけを、dotenvを読み込まないBunで確認しました。TypeSafeキー、カスタム接続用キー・URL、Cloudflareアカウント・トークンはいずれも未設定でした。値の表示・保存、認証付き推論、リポジトリコードの外部送信は行っていません。
+
+### Clefの入力完全性は未解決
+
+[Clef](https://developers.cloudflare.com/workers-ai/models/clef/)と[Flash](https://developers.cloudflare.com/workers-ai/models/clef-flash/)のモデルページ、両方の入力・出力スキーマを再確認しました。context表示は65,536 tokensで、長いstateを切り詰める記載も残っています。出力の必須項目に切り詰めフラグや元の入力token数はありません。
+
+[Workers AI索引](https://developers.cloudflare.com/workers-ai/llms.txt)と[AI API一覧](https://developers.cloudflare.com/api/resources/ai/)の調査では、stateと全質問、サービス側プロンプトの合計を事前計数する公開契約を確認できませんでした。非公開APIの不存在を断言するものではありません。`usage.input_tokens`や回答ID完全一致だけでは、state全体を処理したことは確認できません。
+
+バイト・文字数上限は厳密なtoken保証に採用しません。小さい入力であっても、公開資料だけから保証できる非空の入力予算を数値で定めていません。差分・詳細にも同じ問題があるため、プロジェクトだけを無効にする案も採用していません。
+
+**P0は未完了です。** 次の確認候補は、Clefの選択とRESTアダプターをオフラインで実装・試験しつつ、完全性の根拠が得られるまで送信対象のあるClefレビューを送信前にERRORにする制限です。この案はまだユーザー未承認で、実装していません。推論を行う限定対応や完全対応として受け入れたことにはしません。
+
+### REST契約と未確認事項
+
+| 項目 | 再確認結果 |
+| --- | --- |
+| URL/body | ClefはURL `@cf/cloudflare/clef`、body `model: clef`。Flashもそれぞれ`@cf/cloudflare/clef-flash`と`clef-flash`。wrapperは使わない。 |
+| ID | 1〜64問。ID説明は英数字・`_`・`.`・`-`、最大100文字。詳細IDの`:`はP2でwire IDへ対応付ける計画のまま。 |
+| 封筒 | RESTガイドは`result/success/errors/messages`、Run APIの200例は`result`のみ。Clef固有の実応答、返却model名、権限は未実測。 |
+| 権限 | RESTガイドのRead/EditとRun APIのRead/Writeに表記差が残る。最小権限は未確定。 |
+| 失敗 | `3006/413`はbody超過、`3036/429`は日次枠、`3040/429`は一時容量不足。timeout後のPOST再送、Retry-After、idempotencyは未確認。再試行方針もP2未着手。 |
+
+根拠は[RESTガイド](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)、[Run API](https://developers.cloudflare.com/api/resources/ai/methods/run/)、[エラー一覧](https://developers.cloudflare.com/workers-ai/platform/errors/)、[上限](https://developers.cloudflare.com/workers-ai/platform/limits/)、[権限一覧](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)です。入力・出力スキーマへのリンクは上のClef調査節を参照してください。
+
+### P1で採用した変更
+
+TypeSafeの[公式API](https://docs.typesafe.ai/api.md)、[SDK](https://docs.typesafe.ai/sdk/javascript.md)、[Noul](https://docs.typesafe.ai/primitives/noul.md)と、インストール済みSDKを再確認しました。SDKは維持し、本体のNoul質問・Fetch型からSDK依存を外しました。新規依存は追加していません。
+
+詳細用の回答検証をアダプター境界へ移し、通常・分割にも要求ID完全一致を適用しました。型・確率に加えてmodelとusageを必須検証し、内部には`type`やconfidenceを持ち込みません。`jev-latest`に対して返却実モデル名が異なることは許可します。
+
+API失敗はSDK例外を外へ渡さず、入力上限だけを専用エラーにします。その他はHTTPステータスなどの固定メッセージにし、コードやキーを含み得る生の応答を表示しません。SDKのタイムアウト・再試行設定は変更していません。
+
+通常の正常fixtureは20問の完全な合成回答に変更しました。失敗ケースとして部分回答を残し、CLI・公開API・分割のERRORを検証しました。これらは実測fixtureではありません。
+
+P1の関連テストは82件成功。全テストは198成功・5スキップ・失敗なしで、型検査とホスト向けbuildも成功しました。`linux-arm64`の生成バイナリは認証を除いた環境でhelp/versionとも終了コード0でした。初回テストの2失敗と修正経過を含むコマンド結果は[進捗記録](decision-provider-implementation-plan.md#2026-10-07-実装進捗)に保存しています。
+
+これらはP1のオフライン確認です。Clef実応答・権限・入力完全性・モデル品質は未確認のままで、P2/P3はユーザーの対応範囲確認待ちです。
+
+## 2026-10-07 無料枠内の実API試験に向けた準備
+
+ユーザーから、テスト用envを用意する旨と、料金を請求されない無料枠内でClefを試験・修正する指示を受けました。これは無料枠内の小規模な実API試験への許可であり、有料実行や入力完全性に関する制限の承認とは扱いません。
+
+[公式料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)を再確認しました（ページ更新日2026-10-01）。Workers Free/Paidとも無料枠は1日10,000 Neuronsで、00:00 UTCにリセットされます。Freeでは上限後の操作はエラーになり、Paidでは超過分に料金が発生します。ClefとFlashは、現在の有料支払方法必須モデルの一覧には含まれていません。
+
+請求を避ける試験には、対象アカウントのWorkersプランがFreeであることをダッシュボードで確認します。ドメインのFreeプランとは別です。Paidアカウントでの無料枠残量の推測や、少数リクエストであることだけを無課金保証とは扱いません。AI Gatewayのクレジット課金経路、プラン変更、Workerデプロイは使いません。
+
+必要な環境変数は`CLOUDFLARE_ACCOUNT_ID`と`CLOUDFLARE_API_TOKEN`です。[RESTガイド](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)のWorkers AIトークン作成手順を使い、対象アカウントに限定します。手動作成の場合の公式案内はWorkers AI Read/Editです。Global API KeyやTypeSafeキーは使いません。dotenvの自動読み込みは有効にせず、値はチャット・コード・記録に保存しません。
+
+今回も環境変数は有無だけを確認し、両方とも未設定でした。実APIへのリクエストはありません。準備後の初回試験は、短い無害なテキスト・Noul最大2問でFlashとClefを各1回、合計最大2 POST、並列送信・自動再試行なしとします。失敗や枠不足なら止めます。前後のNeuron使用量はダッシュボードで確認し、追加の実送信が必要なら予算と回数を再確認します。巨大入力や故意の失敗は固定fixtureで試験します。
+
+この小規模試験で封筒・model・usage・ID往復を確認できても、大きい入力の完全性は証明できません。認証とWorkers Freeの確認が得られるまで、実API試験と、それに基づく修正は未実施です。
+
+## 2026-10-08 実装再開時の確認
+
+### 認証は準備済み、無課金条件は未確認
+
+ユーザーから`.env`に`CLOUDFLARE_ACCOUNT_ID`と`CLOUDFLARE_API_TOKEN`を準備した旨と、作業完了の指示を受けました。許可は引き続き無料枠内の試験に限られます。値は表示・保存せず、`bun --no-env-file`下で`node:util`の`parseEnv`を使ってメモリ上だけで明示的に読みました。通常CLI・テスト・ビルドのdotenv自動読み込みは変更していません。
+
+Workersプランの確認に、認証付きの読み取り専用`GET /accounts/{account_id}/subscriptions`を1回実行しました。結果はHTTP `403`、`success: false`、エラーコード`10000`でした。この結果からプランや推論権限の有無は確定できません。リトライや推論POSTは行っていません。
+
+[料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)は再確認時も、Workers Freeでは10,000 Neurons/日を超えるとエラー、Workers Paidでは超過分に課金する契約でした。少数リクエストやキーの用意を無課金の証拠にしません。ドメインのFreeプランとも区別します。ダッシュボードで対象のWorkers Freeを確認できるまで、推論試験は停止します。
+
+### 公開モデル実装から分かったこと
+
+[Clefの`joint_schema_model.py`](https://huggingface.co/Cloudflare/clef/blob/main/joint_schema_model.py)と[Flashの同ファイル](https://huggingface.co/Cloudflare/clef-flash/blob/main/joint_schema_model.py)も確認しました。ここから分かるのは公開モデル実装の処理であり、Hosted RESTが同一コード・設定を使うという保証ではありません。
+
+- `encode_record`は質問・criteriaのschema、system prompt、suffixを先にtoken化し、その合計を`fixed_length`とします。
+- `state_ids[: max_length - fixed_length]`でstateを切り詰めます。任意の`max_state_tokens`指定でも切り詰めます。
+- `usage.input_tokens`は切り詰め後の`encoded.input_ids`の長さです。元のstate長や欠落を示しません。
+- 公開helperの既定`max_length`は16,384ですが、Hostedモデルページは65,536です。片方をもう片方の上限・設定とみなせません。
+
+[Clef入力schema](https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json)にも長いstateを切り詰める記載が残っています。[Flash出力schema](https://developers.cloudflare.com/workers-ai/models/clef-flash/schema-output.json)にも完全性フラグはありません。全質問・サービス側プロンプトを含むHosted RESTの正確な予算、切り詰め拒否オプション、信頼できる切り詰め通知は確認できませんでした。
+
+このため、文字数・UTF-8バイト数から安全なトークン予算を主張しません。末尾のsentinelを質問するだけでも、モデル判断を入力完全性の証明にはできません。小さい成功例の実測が得られても、この契約上の未解決事項は残ります。
+
+### 採用した限定実装と未受入事項
+
+1. P1の共通境界を維持し、CLIと公開APIに明示的な選択設定を接続しました。TypeSafeの旧オプション・SDK既定値・閾値・分割・詳細は維持します。
+2. Clef/FlashのREST、封筒検証、wire ID変換は内部`createClefProbe`として実装しました。固定HTTP fixtureだけで確認します。16 KiBの診断body上限は送信量制限であり、トークン数・料金・完全性の保証ではありません。
+3. 通常レビューは`evaluateClefReview`を通り、対象がある全モードでHTTP前にERRORとなります。自動転送や公開の解除オプションは設けません。診断関数は公開indexからexportしませんが、ソースへの直接importを防ぐセキュリティ境界ではありません。
+4. 再試行は0回、body読み取りを含む10秒のdeadline、redirect拒否を採用しました。日次枠と一時容量不足は区別し、`413`からトークン分割を推測しません。
+5. これはP0完了後の実接続対応ではなく、安全停止を維持したオフライン準備です。無料枠内の試験許可や「全部終わらせる」という指示を、未検証の限定対応を完成品として受け入れる承認とは扱いません。
+
+TypeSafeの[SDK文書](https://docs.typesafe.ai/sdk/javascript.md)と[Noul仕様](https://docs.typesafe.ai/primitives/noul.md)も再確認し、SDK `0.6.0`を維持しています。confidenceは追加していません。
+
+### 構文エラーと検証の扱い
+
+P3の設定編集前には、ディスク上にも`api-config.ts:1`の`apikexport`が確認されました。設定拡張と合わせて構文を修正しました。由来や保存した人は断定しておらず、ほかの既存変更は戻していません。P1時点の「エディタだけの差」という記録と区別します。
+
+型検査では統合途中に戻り値リテラルの拡大によるエラーが出たため、既存契約への`satisfies`で修正しました。その後の型検査は成功しています。Clef契約試験の初回は`result`欠落の期待値が誤っており、60成功・1失敗でした。実装は封筒エラーとして拒否しており、テストをその契約へ修正しました。
+
+CLI・公開API・無対象・分割・詳細の回帰を追加し、HTTP境界以外はmockしていません。追加テストの期待値の型でも2エラーが出ましたが、リテラルの型を維持して修正しました。
+
+この段階の結果は、関連127成功、全体243成功・5スキップ・0失敗、型検査・ホストbuild・生成バイナリhelp/version成功です。エディタ診断もエラー・警告なしでした。コマンド、スキップ理由、文書検査の未実行事項は[実装計画](decision-provider-implementation-plan.md#2026-10-08-限定実装と検証)に記録しています。この時点では実API応答・最小権限・請求額・モデル品質は未測定でした。
+
+## 2026-10-08 承認後の実API試験
+
+ユーザーから「無課金条件を確認できていません」という説明への応答として「問題ない、実行して」と明示指示がありました。課金条件の確認待ちを今回の小規模試験について解除し、事前に示した最大2 POSTだけを実行しました。契約GETの403が解消したわけではなく、Workers Freeと確認したことにもしていません。
+
+`createClefProbe`で、state `The sky is blue. The grass is green.`を送信しました。質問は`Is the sky described as blue?`と`Is the sky described as red?`の2つです。内部ID`sky:blue`・`sky.blue`を`q0`・`q1`に対応付けました。リポジトリコードは送りませんでした。
+
+| 確認項目 | Flash | Clef |
+| --- | --- | --- |
+| HTTP | `200` | `200` |
+| `success` / `errors` / `messages` | `true` / `[]` / `[]` | `true` / `[]` / `[]` |
+| 返却model | `clef-flash` | `clef` |
+| 青についてのNoul | `0.9761` | `0.9892` |
+| 赤についてのNoul | `0.0568` | `0.0282` |
+| `usage.input_tokens` / `output_tokens` | `237` / `0` | `237` / `0` |
+
+実装済みの応答検証を通り、wire IDから内部IDへの復元に成功しました。順次実行で合計2 POST、再試行なしです。アダプターに修正が必要な契約差は見つかりませんでした。当該トークンでのrun成功は確認できましたが、最小権限の構成や失敗応答は実測していません。
+
+秘密値と生のHTTP応答は保存せず、上記の必要な検証済みフィールドだけを記録しました。固定fixtureはそれらから再構成したもので、raw HTTPの完全な記録ではありません。新しいオフライン再生テストを`test/cloudflare-clef.test.ts`に追加し、合成fixtureと区別しています。
+
+今回の確認は短い入力のREST契約に限ります。usageを入力完全性の証明には使わず、長いstate・差分・分割・詳細の安全停止は維持します。実際の請求額、無料枠残量、モデル品質、判定閾値の同等性は未確認です。追加送信はしていません。
+
+実測fixture追加後の専用テストは31成功、全体は245成功・5スキップ・0失敗でした。型検査、ホストbuild、バイナリhelp/version、差分・ローカル文書リンク検査も成功しました。コマンドとスキップ理由は[実装計画の実API試験節](decision-provider-implementation-plan.md#2026-10-08-承認後の実api試験)に記録しました。

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Fetch, NoulQuestion } from "@typesafe-ai/sdk";
+import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
 
 import { createReviewRequest } from "@/src/review/client.ts";
 import {
@@ -484,7 +484,7 @@ const invalidResponseCases: Array<{
         name: "a non-finite probability parsed from JSON",
         respond: () =>
             new Response(
-                '{"answers":{"F01_SHARED_MUTABLE_STATE:c1":{"type":"noul","noul":1e400}}}',
+                '{"answers":{"F01_SHARED_MUTABLE_STATE:c1":{"type":"noul","noul":1e400}},"model":"detail-test-model","usage":{"input_tokens":1,"output_tokens":1}}',
                 { headers: { "content-type": "application/json" } },
             ),
     },

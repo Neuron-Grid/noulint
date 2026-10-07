@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Fetch, NoulQuestion } from "@typesafe-ai/sdk";
+import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 import { runReviewRequest } from "@/src/review/request.ts";
 import type {
@@ -83,7 +84,7 @@ const recordingFetch = (
 
 const baselineResponse = (answers: Record<string, { noul: number }>) =>
     Response.json({
-        answers,
+        answers: completeReviewAnswers(answers),
         model: MODEL,
         usage: { input_tokens: 7, output_tokens: 3 },
     });
@@ -324,7 +325,7 @@ test("baseline partition errors dominate detail errors while successful scopes a
     expect(captured.output.all.indexOf(summary)).toBeLessThan(
         captured.output.all.indexOf("DETAIL 1/2"),
     );
-    expect(captured.output.all.join("\n")).toContain("[REDACTED]");
+    expect(captured.output.all.join("\n")).toContain("TypeSafe request failed (HTTP 400). Raw error details are omitted.");
     expect(captured.output.all.join("\n")).not.toContain(API_KEY);
     expect(captured.output.all.join("\n")).not.toContain(detailSecret);
 });

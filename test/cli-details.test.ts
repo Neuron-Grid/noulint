@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { NoulQuestion } from "@typesafe-ai/sdk";
+import type { NoulQuestion } from "@/src/type/review/request.ts";
 
 import { main } from "@/src/cli/cli.ts";
 import { runReview } from "@/src/review/review.ts";
@@ -483,6 +483,27 @@ test("a detail API failure retains the normal report and question without leakin
     expect(displayed).not.toContain(API_KEY);
     expect(displayed).not.toContain(PRIVATE_CODE);
     expect(displayed).not.toContain(PRIVATE_STATE);
+});
+
+test("an incomplete normal response is ERROR and never starts details", async () => {
+    const run = await withTemporaryRepository((cwd) => {
+        changeTrackedFile(cwd);
+        return captureMainScenarios(cwd, [{ args: argsFor(cwd, "--details=all") }], () =>
+            Response.json({
+                answers: { F01_SHARED_MUTABLE_STATE: { type: "noul", noul: 0.1 } },
+                model: MODEL,
+                usage: { input_tokens: 7, output_tokens: 3 },
+            }),
+        );
+    });
+    expect(run.outcomes).toEqual([{
+        status: "ERROR",
+        exitCode: 2,
+        message: "Review request failed: Review response answer IDs do not match the request.",
+    }]);
+    expect(run.requests).toHaveLength(1);
+    expect(run.output.all.join("\n")).not.toContain("PASS");
+    expect(run.output.all.join("\n")).not.toContain("DETAIL");
 });
 
 test("an unmatched detail response is an error and keeps the original question", async () => {

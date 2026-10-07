@@ -1,7 +1,9 @@
-import { APIError, TypeSafeClient } from "@typesafe-ai/sdk";
-import type { Fetch } from "@typesafe-ai/sdk";
-import { resolveApiUrl } from "@/src/config/api-config.ts";
-
+import {
+    requireProviderCredentials,
+    resolveReviewProvider,
+} from "@/src/config/api-config.ts";
+import { evaluateClefReview } from "@/src/review/providers/cloudflare-clef.ts";
+import { createTypeSafeEvaluator } from "@/src/review/providers/typesafe.ts";
 import { questionsForSource } from "@/src/review/rules.ts";
 import type {
     ReviewClientOptions,
@@ -11,26 +13,6 @@ import type {
 import type { ReviewInput } from "@/src/type/review/source.ts";
 
 export type { ReviewClientOptions } from "@/src/type/review/request.ts";
-
-const TYPESAFE_MODEL = "jev-latest";
-
-export const isTokenLimitError = (error: unknown) => {
-    if (!(error instanceof APIError) || error.status !== 400) {
-        return false;
-    }
-    const { body } = error;
-    if (typeof body !== "object" || body === null || !("detail" in body)) {
-        return false;
-    }
-    const { detail } = body;
-    return (
-        typeof detail === "object" &&
-        detail !== null &&
-        "error_type" in detail &&
-        detail.error_type === "max_tokens_exceeded"
-    );
-};
-
 
 const buildReviewState = (
     input: ReviewInput,
@@ -104,33 +86,26 @@ const buildReviewState = (
 };
 
 /**
- * Creates a reusable TypeSafe request function with validated endpoint settings.
+ * Creates a review request function returning only validated internal results.
  * The returned function sends one scope; project partitioning belongs to the caller.
  * Optional per-call question overrides and detail focus policy leave baseline requests unchanged when omitted.
  */
-export const createReviewRequest = ({
-    apiKey,
-    apiUrl,
-    fetch,
-}: ReviewClientOptions) => {
-    const requestFetch: Fetch =
-        fetch ?? ((input, init) => globalThis.fetch(input, init));
-    const safeFetch: Fetch = (input, init) =>
-        requestFetch(input, { ...init, redirect: "error" });
-    const client = new TypeSafeClient({
-        apiKey,
-        baseURL: resolveApiUrl(apiUrl),
-        defaultModel: TYPESAFE_MODEL,
-        fetch: safeFetch,
-        logLevel: "off",
-    });
+export const createReviewRequest = (options: ReviewClientOptions) => {
+    const provider = requireProviderCredentials(resolveReviewProvider(options));
+    const evaluate = provider.name === "typesafe"
+        ? createTypeSafeEvaluator({
+              apiKey: provider.apiKey,
+              apiUrl: provider.apiUrl,
+              ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+          })
+        : evaluateClefReview;
 
     return (
         input: ReviewInput,
         scope: ReviewRequestScope,
         modifiers?: ReviewRequestModifiers,
     ) =>
-        client.systemOne({
+        evaluate({
             state: buildReviewState(input, scope, modifiers?.detailFocusPolicy),
             questions:
                 modifiers?.questionOverride ?? questionsForSource(input.source),
