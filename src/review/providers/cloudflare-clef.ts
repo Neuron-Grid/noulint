@@ -2,20 +2,18 @@ import {
     requireProviderCredentials,
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
-import { validateDecisionResponse } from "@/src/review/decision.ts";
+import { RequestBodyLimitError, validateDecisionResponse } from "@/src/review/decision.ts";
 import type { CloudflareCredentials } from "@/src/type/api/config.ts";
 import type { EvaluateDecision, Fetch } from "@/src/type/review/request.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
+const MAX_REVIEW_BODY_BYTES = 13 * 1024 * 1024;
 const MAX_PROBE_BODY_BYTES = 16 * 1024;
 
-export const CLEF_COMPLETENESS_ERROR =
-    "Clef review is unavailable: the provider may silently truncate state and input completeness cannot be verified. No review content was sent. Use TypeSafe or wait for a verified completeness contract.";
+type ClefClientOptions = CloudflareCredentials & { fetch?: Fetch };
 
-/** No review mode may turn an unverified, possibly truncated Clef result into a completed review. */
-export const evaluateClefReview: EvaluateDecision = async () => {
-    throw new Error(CLEF_COMPLETENESS_ERROR);
-};
+export const CLEF_COMPLETENESS_WARNING =
+    "Cloudflare Clef may silently truncate input. Input completeness is not verified; PASS does not guarantee that all supplied source was evaluated.";
 
 const httpError = (status: number, envelope: unknown) => {
     const errors = typeof envelope === "object" && envelope !== null && "errors" in envelope
@@ -27,6 +25,9 @@ const httpError = (status: number, envelope: unknown) => {
                 ? [error.code]
                 : [])
         : [];
+    if (status === 413) {
+        return new RequestBodyLimitError("Cloudflare request body was rejected as too large (HTTP 413). Raw error details are omitted; no retry was made.");
+    }
     if (status === 429 && codes.includes(3036)) {
         return new Error("Cloudflare daily free allocation exhausted (HTTP 429, code 3036). No retry was made.");
     }
@@ -36,14 +37,10 @@ const httpError = (status: number, envelope: unknown) => {
     return new Error(`Cloudflare request failed (HTTP ${status}). Raw error details are omitted; no retry was made.`);
 };
 
-/**
- * Creates an internal REST contract probe, not a source-review evaluator.
- * Only use with approved, harmless test data after checking the account's billing plan.
- * Validates the wire response, but cannot establish that Cloudflare processed all state.
- * The body-size cap bounds diagnostic traffic; it is not a token/completeness guarantee.
- * @param options Explicit account, token, model and optional HTTP transport.
- */
-export const createClefProbe = (options: CloudflareCredentials & { fetch?: Fetch }) => {
+const createClefRequest = (
+    options: ClefClientOptions,
+    bodyLimit: { bytes: number; message: string },
+) => {
     const provider = requireProviderCredentials(resolveReviewProvider({
         provider: {
             name: "cloudflare",
@@ -53,12 +50,12 @@ export const createClefProbe = (options: CloudflareCredentials & { fetch?: Fetch
         },
     }));
     if (provider.name !== "cloudflare") {
-        throw new Error("Invalid Cloudflare probe configuration.");
+        throw new Error("Invalid Cloudflare configuration.");
     }
     const url = `https://api.cloudflare.com/client/v4/accounts/${provider.accountId}/ai/run/@cf/cloudflare/${provider.model}`;
     const requestFetch: Fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
-    const probe: EvaluateDecision = async (input) => {
+    const evaluate: EvaluateDecision = async (input) => {
         const questions = Object.entries(input.questions);
         if (questions.length < 1 || questions.length > 64) {
             throw new Error("Clef requires between 1 and 64 questions. No request was sent.");
@@ -69,10 +66,10 @@ export const createClefProbe = (options: CloudflareCredentials & { fetch?: Fetch
         try {
             body = JSON.stringify({ model: provider.model, state: input.state, questions: wireQuestions });
         } catch {
-            throw new Error("Invalid Clef probe input. No request was sent.");
+            throw new Error("Invalid Clef input. No request was sent.");
         }
-        if (new TextEncoder().encode(body).byteLength > MAX_PROBE_BODY_BYTES) {
-            throw new Error("Clef diagnostic request exceeds the 16 KiB probe limit. No request was sent.");
+        if (new TextEncoder().encode(body).byteLength > bodyLimit.bytes) {
+            throw new RequestBodyLimitError(bodyLimit.message);
         }
 
         const controller = new AbortController();
@@ -132,5 +129,29 @@ export const createClefProbe = (options: CloudflareCredentials & { fetch?: Fetch
             clearTimeout(timer);
         }
     };
-    return probe;
+    return evaluate;
 };
+
+/**
+ * Creates a REST evaluator returning validated answers without an input-completeness guarantee.
+ * Sends the supplied state unchanged; Hosted REST may truncate it without notification.
+ * The 13 MiB local body cap is not an acceptance, token-budget or completeness guarantee.
+ * Throws RequestBodyLimitError for local body overflow or HTTP 413; the service may reject smaller bodies.
+ * @param options Explicit account, token, model and optional HTTP transport.
+ */
+export const createClefEvaluator = (options: ClefClientOptions) =>
+    createClefRequest(options, {
+        bytes: MAX_REVIEW_BODY_BYTES,
+        message: "Clef request exceeds the 13 MiB body limit. No request was sent.",
+    });
+
+/**
+ * Creates an internal probe for approved, harmless data, with a smaller traffic cap.
+ * The 16 KiB cap does not guarantee token count, input completeness or no charges.
+ * @param options Explicit account, token, model and optional HTTP transport.
+ */
+export const createClefProbe = (options: ClefClientOptions) =>
+    createClefRequest(options, {
+        bytes: MAX_PROBE_BODY_BYTES,
+        message: "Clef diagnostic request exceeds the 16 KiB probe limit. No request was sent.",
+    });

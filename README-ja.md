@@ -106,7 +106,7 @@ Windowsで手動インストールする場合は、`$env:LOCALAPPDATA\Noulint\b
 
 ## API の送信先とキーを設定する
 
-`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。**TypeSafeのレビューは利用できます。Clefのソースレビューは入力完全性を確認できないため、HTTP送信前に`ERROR`になります。**
+`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。**TypeSafe/JevとCloudflare Clef/Clef-flashを利用できます。Clefには入力の自動切り詰めがあり、PASSはソース全文の評価を保証しません。**
 
 既定では、`TYPESAFE_API_KEY`を使い、`https://api.typesafe.ai`にレビュー内容を送信します。モデルは`jev-latest`です。APIキーはプロセス環境変数からのみ読み取り、コマンドライン引数では受け付けません。単体実行ファイルは`.env`や`bunfig.toml`を自動で読み込みません。ソースからの実行にも`bun --no-env-file`を使います。`.env`に保存するだけでは、CLIに認証情報は渡りません。
 
@@ -152,9 +152,9 @@ APIキーとリポジトリのコードの両方を渡してよい、信頼で�
 
 ベースURLの末尾にあるスラッシュは取り除きます。このプロトコルに対応していれば、プロバイダーごとの追加実装は不要です。URLとキーを変更しても、別形式のリクエストやレスポンスに変換することはありません。公開APIの`runReview`でも、既存の`apiKey`・`apiUrl`をTypeSafe互換接続として利用できます。
 
-### Cloudflareの設定と現在の制限
+### Cloudflareの設定
 
-次の設定でCloudflareを選べますが、ソースレビューは有効になりません。
+次のプロセス環境変数を設定すると、Clefでレビューできます。
 
 | 変数 | 内容 |
 | --- | --- |
@@ -167,7 +167,14 @@ Cloudflare選択時は、`NOULINT_API_URL`・`NOULINT_API_KEY`を併用できま
 
 アカウントIDとトークンの前後の空白は取り除きます。未設定・空白の値を必須とするのはレビュー対象がある場合だけです。ただし、空白でない不正なIDや不正なモデル名は、対象が空でも設定エラーになります。help/versionは設定検証より先に処理します。
 
-Clefは、差分・プロジェクト・分割・`--details`を含む、対象のある全レビューを送信前に拒否します。対象なしなら認証・HTTP不要で成功します。この制限を解除するCLIや公開レビューAPIのオプションはありません。実API試験を準備する前に、[対応状況](#プロバイダー対応状況)と[保守担当者向け記録](docs/decision-providers.md)を確認してください。
+Clefはプロジェクト・差分・ステージ済み差分・詳細レビューに対応します。アカウントIDとトークンをプロセス環境へ注入した状態で実行してください。
+
+```sh
+NOULINT_PROVIDER=cloudflare noulint --project
+NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --project
+```
+
+対象のあるClefレビューでは、入力完全性が未確認であり、PASSが全文評価を保証しない旨を送信前に警告します。アダプターは収集済みstateを追加で切り詰めず送信し、JSON bodyが13 MiBを超える場合だけサイズ超過として送信前ERRORにします。これは送信サイズの制限であり、トークン予算や完全性の保証ではありません。対象なしなら認証・HTTP・この警告なしで成功します。
 
 ### 公開APIから使う
 
@@ -187,13 +194,13 @@ const outcome = await runReview({
 process.exitCode = outcome.exitCode;
 ```
 
-TypeSafeの`provider`には`apiUrl`も指定できます。Cloudflareの形は`{ name: "cloudflare", accountId, apiToken, model: "clef" }`で、CLIと同じ送信前の制限を受けます。`ReviewProvider`・`ClefModel`は名前付きでexportする型です。
+TypeSafeの`provider`には`apiUrl`も指定できます。Cloudflareの形は`{ name: "cloudflare", accountId, apiToken, model: "clef" }`で、CLIと同じ完全性の警告とbodyサイズ制限を適用します。`ReviewProvider`・`ClefModel`は名前付きでexportする型です。
 
 既存のトップレベル`apiKey`・`apiUrl`・`apiKeyEnvironmentVariable`はTypeSafe用として維持します。いずれかを`provider`と併用するとエラーになります。
 
 ## 使い方
 
-以下のソースレビュー例はTypeSafe用です。Cloudflareを選ぶと、対象のあるレビューはHTTP送信前に停止します。
+以下のコマンドは選択したプロバイダーを使います。既定はTypeSafeです。Cloudflareを使う場合は、上記の環境変数を設定してください。
 
 追跡済みファイルのうち、まだステージしていない変更をレビューします。Gitがファイル内容を読む前に、Gitの無視ルールに一致するパスを除外します。送信する差分は、残ったパスについてGitが出力したUTF-8テキストです。
 
@@ -212,6 +219,8 @@ noulint --project
 機密情報を含むと判断されるパス、生成物、依存パッケージ、シンボリックリンク、バイナリファイルは、プロジェクトのソースコードの送信対象から除外します。
 
 TypeSafeの`--project`は、まず全対象ファイルを一括送信します。HTTPステータスが`400`で、`detail.error_type`が`max_tokens_exceeded`の場合だけ、自動で分割して再送信します。上限に収まる親ディレクトリはまとめたままにし、超過した区分だけをサブディレクトリ単位に分割します。直下のファイルはひとまとめにし、サブディレクトリで分けられない場合はファイル群を二分します。単独でも上限を超えるファイルは切り詰めず、未完了とします。差分レビューでは、この分割処理は行いません。
+
+Clefはbodyサイズ制限内で収集済みプロジェクトを1リクエストとして送ります。TypeSafeのトークン上限による分割は使わず、HTTP 413も分割の合図にせずERRORとします。Hosted Clef側では、通知なしに入力が切り詰められる可能性があります。
 
 分割レビューには追加のAPIリクエストが必要です。区分をまたぐ関係はまとめて評価できないため、一括レビューと同等ではありません。各区分の対象パス・質問別の評価値・判定を表示し、最後に完了・未完了・BLOCKの区分数を表示します。
 
@@ -300,7 +309,7 @@ Details: 1 selected / 3 eligible; 2 omitted by count.
 
 NはAPIリクエスト数、追加質問数、ファイル数、箇所数、費用の上限ではありません。一つの通常判定に複数の質問・リクエストが必要になる場合があります。`all`や大きなNは費用と処理時間を増やす可能性があります。
 
-TypeSafeの詳細用初期バッチは同一区分で最大16問とし、正確な`max_tokens_exceeded`の場合だけ質問バッチを二分します。1問でも上限を超える場合はAPI失敗です。文脈を切り詰めて位置を補うことはありません。
+両プロバイダーとも詳細用初期バッチは同一区分で最大16問です。TypeSafeでは、正確な`max_tokens_exceeded`の場合だけ質問バッチを二分します。1問でも上限を超える場合はAPI失敗です。Noulintは位置取得のために文脈を追加で切り詰めません。Clefの詳細にも通常レビューと同じbodyサイズ制限と完全性の制約があり、API失敗や不正な応答はERRORになります。
 
 ## 判定結果と終了コード
 
@@ -325,7 +334,7 @@ TypeSafeの詳細用初期バッチは同一区分で最大16問とし、正確�
 
 ## プライバシーと API に送信するデータ
 
-TypeSafeのレビュー時には、設定した送信先（既定ではTypeSafe AI）に、レビュー対象と関連するコードを送信します。送信内容には次のものが含まれます。
+レビュー対象と関連するコードを、選択したプロバイダーへ送信します。TypeSafeはTypeSafe AIまたは設定した互換API、ClefはCloudflareの`api.cloudflare.com`が送信先です。送信内容には次のものが含まれます。
 
 - レビュー対象のファイルパス。
 - 差分モードでは、無視対象を除いたGitのUTF-8差分出力。既定では未ステージの差分、`--staged`ではステージ済みの差分です。
@@ -357,14 +366,16 @@ TypeSafe SDKのログ出力は無効にしています。NoulintはAPIキーを�
 | 経路 | 状態 |
 | --- | --- |
 | TypeSafe・TypeSafe互換HTTPS接続 | 既存SDKと厳密な応答検証を使います。分割・詳細も維持します。 |
-| Cloudflare Clef・Clef-flash | 明示選択とREST診断用通信は実装済みです。ソースレビューはHTTP送信前に停止します。 |
-| Clef実API確認 | 2026-10-08、各モデル1回・2問の認証付き診断に成功しました。短い入力のREST契約の確認であり、ソースレビューの完全性やモデル品質の検証ではありません。 |
+| Cloudflare Clef・Clef-flash | REST経由のプロジェクト・差分・詳細レビューに対応し、応答を厳密に検証します。入力完全性は保証しません。 |
+| Clef実API確認 | 2026-10-08、短い文字列と構造化stateの診断が両モデルで成功しました。認証付きで取得したモデルschemaにも切り詰めの記載があり、完全性を制御する項目はありません。ソースレビューの完全性やモデル品質は未検証です。 |
 
-Clefの公開スキーマは長いstateの自動切り詰めを認めています。応答やusageから、入力全体を評価したとは確認できません。文字数やバイト数の上限をトークン保証とは扱いません。入力サイズにかかわらず、差分・プロジェクト・詳細質問のすべてに制限を適用します。完全対応ではなく、限定対応としての完了承認も得ていません。
+Clefの公開スキーマは長いstateの自動切り詰めを認めています。応答やusageから、入力全体を評価したとは確認できません。文字数やバイト数の上限をトークン保証とは扱いません。この制約は差分・プロジェクト・詳細質問のすべてに当てはまります。Noulintは完全性の保証をClef利用の前提にしません。PASSや終了コード0は返却された判断の集計であり、ソース全文の評価済み証明ではありません。
 
-内部の診断用通信は、固定の`api.cloudflare.com`を使い、リダイレクトとPOST再試行をしません。CLIや`runReview`からは呼べません。通常のClefレビューでコードを送信したり、TypeSafeへ自動転送したりすることはありません。実装済み部分と未解決事項は[保守担当者向け記録](docs/decision-providers.md)で区別しています。
+Flashへの変更やファイルの小型化だけでは、Hosted RESTの安全な入力予算は確定しません。13 MiBのbody制限も送信サイズだけを制限します。現在の契約とCloudflare側の未保証事項は[保守担当者向け記録](docs/decision-providers.md)を参照してください。
 
-請求なしで実APIを試すには、Cloudflareダッシュボードで**Workers Free**を確認してください。ドメインのFreeプランとは別です。[公式料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)では1日10,000 Neuronsが無料で、Freeは超過後エラー、Paidは超過分課金です。トークンがあることや少数リクエストであることは、無課金の保証になりません。アカウント契約照会はHTTP 403でしたが、その後ユーザーが課金条件未確認での小規模試験を明示的に許可しました。推論POSTは2回成功し、各応答のusageは入力237・出力0 tokensでした。実際の請求額は未確認です。モデル品質や判定閾値の同等性も未確認です。
+通常のClefレビューと内部診断は、固定の`api.cloudflare.com`を使い、リダイレクトとPOST再試行をしません。内部probeは別途16 KiBの診断上限を持ち、CLIや`runReview`からは呼べません。通常レビューはソースコードをCloudflareへ送信し、TypeSafeへ自動転送しません。実装済み部分と未解決事項は[保守担当者向け記録](docs/decision-providers.md)で区別しています。
+
+請求なしで実APIを試すには、Cloudflareダッシュボードで**Workers Free**を確認してください。ドメインのFreeプランとは別です。[公式料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)では1日10,000 Neuronsが無料で、Freeは超過後エラー、Paidは超過分課金です。トークンがあることや少数リクエストであることは、無課金の保証になりません。以前のアカウント契約照会はHTTP 403で、課金条件は未確認です。最新のユーザー承認済み再調査ではschema取得2 GETと小規模推論2 POSTを実行し、各POSTのusageは入力244・出力0 tokensでした。リポジトリ内容は送っていません。範囲と結果は[検証記録](docs/decision-provider-implementation-plan.md#2026-10-08-head-405fe62での再開結果)を参照してください。実際の請求額、モデル品質、判定閾値の同等性は未確認です。
 
 ## 単体実行ファイルをビルドする
 

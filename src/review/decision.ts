@@ -8,6 +8,14 @@ export class InputLimitError extends Error {
     }
 }
 
+/** A request body was rejected as too large; this does not imply a token limit. */
+export class RequestBodyLimitError extends Error {
+    constructor(message = "Review request body exceeds the provider size limit.") {
+        super(message);
+        this.name = "RequestBodyLimitError";
+    }
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 

@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 
-import { InputLimitError } from "@/src/review/decision.ts";
-import { createClefProbe } from "@/src/review/providers/cloudflare-clef.ts";
+import { InputLimitError, RequestBodyLimitError } from "@/src/review/decision.ts";
+import { createClefEvaluator, createClefProbe } from "@/src/review/providers/cloudflare-clef.ts";
+import type { ClefModel } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 
 const accountId = "0123456789abcdef0123456789abcdef";
@@ -22,12 +23,13 @@ const result = {
 };
 const envelope = { success: true, errors: [], messages: [], result };
 
-const withResponse = (fetch: Fetch) => createClefProbe({ accountId, apiToken, fetch });
+const withResponse = (fetch: Fetch, model: ClefModel = "clef") =>
+    createClefEvaluator({ accountId, apiToken, model, fetch });
 
 for (const model of ["clef", "clef-flash"] as const) {
     test(`${model} uses the catalog URL, short body model and collision-free wire IDs`, async () => {
         const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
-        const probe = createClefProbe({
+        const probe = createClefEvaluator({
             accountId,
             apiToken,
             model,
@@ -127,13 +129,15 @@ const badResults: Array<{ name: string; payload: unknown; message: string }> = [
 ];
 for (const { name, payload, message } of badResults) {
     test(`Clef rejects ${name} rather than filling a result`, async () => {
-        let requests = 0;
-        const probe = withResponse(async () => {
-            requests += 1;
-            return Response.json({ ...envelope, result: payload });
-        });
-        await expect(probe(input)).rejects.toThrow(message);
-        expect(requests).toBe(1);
+        for (const model of ["clef", "clef-flash"] as const) {
+            let requests = 0;
+            const evaluate = withResponse(async () => {
+                requests += 1;
+                return Response.json({ ...envelope, result: payload });
+            }, model);
+            await expect(evaluate(input)).rejects.toThrow(message);
+            expect(requests).toBe(1);
+        }
     });
 }
 
@@ -160,6 +164,7 @@ for (const scenario of [
         try { await probe(input); } catch (error) { failure = error; }
         expect(failure).toBeInstanceOf(Error);
         expect(failure).not.toBeInstanceOf(InputLimitError);
+        expect(failure instanceof RequestBodyLimitError).toBe(scenario.status === 413);
         const message = failure instanceof Error ? failure.message : "";
         expect(message).toContain(scenario.message);
         expect(message).not.toContain(apiToken);
@@ -196,20 +201,61 @@ test("Clef sanitizes transport and interrupted-body failures without retrying", 
     }
 });
 
-test("Clef probe rejects empty/excess questions and oversized UTF-8 bodies before HTTP", async () => {
+test("Clef rejects empty/excess questions and keeps the smaller diagnostic body cap", async () => {
     let requests = 0;
-    const probe = withResponse(async () => { requests += 1; return Response.json(envelope); });
-    for (const count of [0, 65]) {
-        const questions = Object.fromEntries(Array.from({ length: count }, (_, index) => [
-            `rule:${index}`, { type: "noul" as const, instructions: "Is it blue?" },
-        ]));
-        await expect(probe({ state: "Blue", questions })).rejects.toThrow("between 1 and 64");
+    const fetch: Fetch = async () => { requests += 1; return Response.json(envelope); };
+    for (const model of ["clef", "clef-flash"] as const) {
+        const evaluate = withResponse(fetch, model);
+        for (const count of [0, 65]) {
+            const questions = Object.fromEntries(Array.from({ length: count }, (_, index) => [
+                `rule:${index}`, { type: "noul" as const, instructions: "Is it blue?" },
+            ]));
+            await expect(evaluate({ state: "Blue", questions })).rejects.toThrow("between 1 and 64");
+        }
+        const probe = createClefProbe({ accountId, apiToken, model, fetch });
+        await expect(probe({ ...input, state: "あ".repeat(6000) })).rejects.toThrow("16 KiB probe limit");
     }
-    await expect(probe({ ...input, state: "あ".repeat(6000) })).rejects.toThrow("16 KiB probe limit");
     expect(requests).toBe(0);
 });
 
-test("Clef probe accepts 64 questions without changing their internal IDs", async () => {
+for (const model of ["clef", "clef-flash"] as const) {
+    test(`${model} sends structured review state above the diagnostic cap without local truncation`, async () => {
+        const state = { source: "あ".repeat(6000), end: "source-end", nested: { enabled: true } };
+        const bodies: string[] = [];
+        const evaluate = withResponse(async (_url, init) => {
+            bodies.push(String(init?.body));
+            return Response.json({ ...envelope, result: { ...result, model } });
+        }, model);
+        expect(await evaluate({ ...input, state })).toEqual({
+            model,
+            answers: { "RULE:c1": { noul: 1 }, "RULE.c1": { noul: 0 } },
+            usage: { input_tokens: 12, output_tokens: 2 },
+        });
+        expect(bodies).toHaveLength(1);
+        expect(JSON.parse(bodies[0] ?? "{}").state).toEqual(state);
+    });
+}
+
+test("Clef rejects an oversized UTF-8 review body, including question content, before HTTP", async () => {
+    let requests = 0;
+    const evaluate = withResponse(async () => { requests += 1; return Response.json(envelope); });
+    const oversized = "あ".repeat(4_544_000);
+    for (const request of [
+        { ...input, state: oversized },
+        { state: "Blue", questions: { rule: { type: "noul" as const, instructions: oversized } } },
+    ]) {
+        let failure: unknown;
+        try { await evaluate(request); } catch (error) { failure = error; }
+        expect(failure).toBeInstanceOf(RequestBodyLimitError);
+        expect(failure).not.toBeInstanceOf(InputLimitError);
+        expect(failure instanceof Error ? failure.message : "").toBe(
+            "Clef request exceeds the 13 MiB body limit. No request was sent.",
+        );
+    }
+    expect(requests).toBe(0);
+});
+
+test("Clef accepts 64 questions without changing their internal IDs", async () => {
     const questions = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [
         `rule:${index}`, { type: "noul" as const, instructions: "Blue?" },
     ]));

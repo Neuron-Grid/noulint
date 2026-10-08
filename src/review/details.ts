@@ -4,7 +4,7 @@ import {
     classify,
 } from "@/src/review/analysis.ts";
 import type { createReviewRequest } from "@/src/review/client.ts";
-import { InputLimitError } from "@/src/review/decision.ts";
+import { InputLimitError, RequestBodyLimitError } from "@/src/review/decision.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import { buildLocationCandidates } from "@/src/review/locations.ts";
 import { questionForSource, questionsForSource } from "@/src/review/rules.ts";
@@ -176,7 +176,8 @@ const evaluateBatch = async (
             });
         }
     } catch (error) {
-        if (error instanceof InputLimitError && batch.length > 1) {
+        const limitExceeded = error instanceof InputLimitError || error instanceof RequestBodyLimitError;
+        if (limitExceeded && batch.length > 1) {
             const midpoint = Math.floor(batch.length / 2);
             const firstHalf = batch.slice(0, midpoint);
             const secondHalf = batch.slice(midpoint);

@@ -1,8 +1,8 @@
 # 両サービスの回答は共有できるが、HTTPと入力上限は別に扱う
 
-短い入力のClef/Flash REST診断は、ユーザー承認後に各1回成功しました。最新の観測は[実API試験記録](#2026-10-08-承認後の実api試験)を参照してください。回答型の互換性や接続成功だけでは、ソースレビューの完全性は保証できません。
+最新の採用方針は、Cloudflareの入力完全性保証を利用条件にせず、Clef/Flashを警告付きで利用することです。通常評価のREST経路を接続し、13 MiBのbodyサイズ制限と厳密な回答検証を適用します。これはユーザーの明示的な方針変更であり、完全性保証が得られたという意味ではありません。回答型の互換性や接続成功だけでは、ソースレビューの完全性は保証できません。
 
-状態: 調査・実装判断の履歴。初回調査日: 2026-10-07、更新日: 2026-10-08。コード参照の基準HEAD: `599928e`（未コミットの作業ツリー）。現行仕様は概要の冒頭、最新結果は本書末尾を参照してください。設計の概要は[decision-providers.md](decision-providers.md)、実装順序は[実装計画](decision-provider-implementation-plan.md)を参照してください。
+状態: 調査・実装判断の履歴。初回調査日: 2026-10-07、更新日: 2026-10-08。初回のコード参照基準は`599928e`の未コミット作業ツリーです。最新の再調査は`405fe62`で、開始時はクリーンでした。現行仕様は概要の冒頭、最新結果は本書末尾を参照してください。設計の概要は[decision-providers.md](decision-providers.md)、実装順序は[実装計画](decision-provider-implementation-plan.md)を参照してください。
 
 ## 2026-10-07の調査方法と限界
 
@@ -236,3 +236,69 @@ CLI・公開API・無対象・分割・詳細の回帰を追加し、HTTP境界�
 今回の確認は短い入力のREST契約に限ります。usageを入力完全性の証明には使わず、長いstate・差分・分割・詳細の安全停止は維持します。実際の請求額、無料枠残量、モデル品質、判定閾値の同等性は未確認です。追加送信はしていません。
 
 実測fixture追加後の専用テストは31成功、全体は245成功・5スキップ・0失敗でした。型検査、ホストbuild、バイナリhelp/version、差分・ローカル文書リンク検査も成功しました。コマンドとスキップ理由は[実装計画の実API試験節](decision-provider-implementation-plan.md#2026-10-08-承認後の実api試験)に記録しました。
+
+## 2026-10-08 HEAD 405fe62でのP0再調査
+
+**安全にレビューを有効化できる根拠は得られませんでした。** サービス自身のschemaにも自動切り詰めが残り、完全性を制御・確認する契約は未確認です。productionコードは変更していません。P0を未完了のままP2/P3の正常レビュー経路へ進めず、全モードの送信前ERRORを維持します。この停止措置を完成品として受け入れたことにはしません。
+
+今回の開始HEADは`405fe62`、作業ツリーはクリーン、ホストはLinux AArch64、Bunは1.4.2でした。指定の3文書を順に読み、実装と呼び出し元を確認しました。`createReviewRequest`から通常・分割・詳細のすべてが共通の判断境界を通り、Cloudflareでは`evaluateClefReview`の例外になります。過去の`599928e`上の未コミット状態や構文エラーを現状とみなしていません。
+
+### Hosted RESTと公開helperの契約は一致を保証できない
+
+| 確認対象 | Clef・Flashの確認結果 |
+| --- | --- |
+| 公式モデルページ | 両方ともcontext windowは65,536 tokens。stateに割り当てられる固定予算とは書かれていません。 |
+| 公開入力schemaと認証付きschema GET | 入力の宣言済みフィールドは`model/state/questions/images`。長いstateの切り詰めを明記。質問は1〜64問。切り詰めを無効化・拒否する項目は宣言されていません。 |
+| 公開出力schemaと認証付きschema GET | `model/answers/usage`が必須。usageは`input_tokens/output_tokens`のみ。切り詰め前の入力長・切り詰めフラグは宣言されていません。 |
+| 公開`encode_record` | system prompt、質問ID・instructions・criteriaを含むschema、suffixのtoken数を先に予約。残りへstateを切り詰めます。固定部分だけで上限を超えた場合は例外です。 |
+| 上限の違い | helperの既定`max_length`は16,384。公開モデルとtokenizerの設定値は262,144。Hostedの65,536と同じ制約ではありません。 |
+
+一次資料: [Clefモデル](https://developers.cloudflare.com/workers-ai/models/clef/)、[Flashモデル](https://developers.cloudflare.com/workers-ai/models/clef-flash/)、[Clef入力](https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json)・[出力](https://developers.cloudflare.com/workers-ai/models/clef/schema-output.json)、[Flash入力](https://developers.cloudflare.com/workers-ai/models/clef-flash/schema-input.json)・[出力](https://developers.cloudflare.com/workers-ai/models/clef-flash/schema-output.json)。
+
+公開helperはClef revision `ed3eed331870db2eff4b0db01237128ede8a00ce`とFlash revision `fde727a287004204b7518dcc983fe64379776712`を確認しました。両方の`joint_schema_model.py`は同一blobです。[Clefの103〜190行](https://huggingface.co/Cloudflare/clef/blob/ed3eed331870db2eff4b0db01237128ede8a00ce/joint_schema_model.py#L103)と[Flashの対応箇所](https://huggingface.co/Cloudflare/clef-flash/blob/fde727a287004204b7518dcc983fe64379776712/joint_schema_model.py#L103)では、`fixed_length`の予約後に`state_ids[: max_length - fixed_length]`を実行します。構造化stateもJSONへ変換してtoken化します。`max_state_tokens`は切り詰め量を変えるhelper引数で、拒否指定でもHostedの公開入力項目でもありません。
+
+[`systemone`の547〜576行](https://huggingface.co/Cloudflare/clef/blob/ed3eed331870db2eff4b0db01237128ede8a00ce/joint_schema_model.py#L547)で返すusageは、切り詰め後の`encoded.input_ids`の長さです。公開tokenizerは`Qwen2Tokenizer`ですが、Hostedが同じrevision・template・予算で動く保証は確認できませんでした。根拠は[Clef tokenizer設定](https://huggingface.co/Cloudflare/clef/blob/ed3eed331870db2eff4b0db01237128ede8a00ce/tokenizer_config.json)、[モデル設定](https://huggingface.co/Cloudflare/clef/blob/ed3eed331870db2eff4b0db01237128ede8a00ce/config.json)、[Flash tokenizer設定](https://huggingface.co/Cloudflare/clef-flash/blob/fde727a287004204b7518dcc983fe64379776712/tokenizer_config.json)、[モデル設定](https://huggingface.co/Cloudflare/clef-flash/blob/fde727a287004204b7518dcc983fe64379776712/config.json)です。
+
+[Run API](https://developers.cloudflare.com/api/resources/ai/methods/run/)と[AI API一覧](https://developers.cloudflare.com/api/resources/ai/)、[Workers AI索引](https://developers.cloudflare.com/workers-ai/llms.txt)にも、Clefの全入力を事前計数する公開契約は見つかりませんでした。Run APIの`max_tokens`は生成量、`raw`はchat templateの制御です。[`rejectIfBusy`](https://developers.cloudflare.com/workers-ai/features/reject-if-busy/)は容量待ちの拒否であり、入力切り詰めの拒否とは別です。未掲載の機構が存在しないとまでは断定しません。
+
+### 構造化stateでの実API確認は成功、完全性は未確認
+
+ユーザーは課金条件が未確認であることを理解したうえで、追加の少量・無害入力試験を許可しました。`.env`は`bun --no-env-file`のプロセス内で`node:util`の`parseEnv`を使い、明示的にメモリへ読みました。値・生レスポンス・アカウントIDは保存や出力をしていません。通常動作のautoload設定も変えていません。
+
+[モデルschema取得API](https://developers.cloudflare.com/api/resources/ai/subresources/models/subresources/schema/methods/get/)へ、`model=@cf/cloudflare/clef-flash`と`model=@cf/cloudflare/clef`を指定して各1 GETしました。両方HTTP 200で、上表の入力4フィールドと出力契約を確認しました。契約・無料枠残量を照会するGETは再実行していません。
+
+続いて内部`createClefProbe`へ、state `{"description":"A color sample.","sample":{"sky":"blue","grass":"green"}}`と2問を渡しました。質問は`Is the sky described as blue?`と`Is the sky described as red?`、内部IDは`sky:blue`と`sky.blue`です。wireの`q0/q1`へ変換し、検証後に復元しました。
+
+| 項目 | Flash | Clef |
+| --- | --- | --- |
+| HTTP / success | `200` / `true` | `200` / `true` |
+| JSON bodyのUTF-8サイズ | 253 bytes | 247 bytes |
+| 返却model | `clef-flash` | `clef` |
+| 青 / 赤のNoul | `0.9748` / `0.0472` | `0.9893` / `0.0267` |
+| input / output tokens | `244` / `0` | `244` / `0` |
+
+両方とも`errors/messages`は空で、`result`のフィールドは`model/answers/usage`の3つだけでした。回答ID完全一致、wire type、確率、model、usageの検証は成功しました。今回は順次実行の2 GET＋2 POST、再試行0回です。推論usage合計は入力488・出力0 tokensでした。以前の文字列stateによる2 POST（各237入力tokens）とは別の実測で、既存の実応答由来fixtureは更新していません。
+
+この実測は短い構造化stateのREST確認です。長い入力の切り詰め条件・発生時の挙動は試験せず、リポジトリコードも送っていません。HTTP 200、ID往復、usageを完全性の証明には使いません。[料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)の無料枠は引き続き10,000 Neurons/日ですが、対象アカウントのプラン、残量、実際の請求額は未確認です。
+
+### Cloudflareへの確認事項と再開条件
+
+Hosted RESTで次のいずれかを確認する必要があります。現状では、通常・差分・詳細のどれにも非空ソースを安全に送れる数値予算を設定できません。
+
+- **切り詰め拒否の契約:** 両モデルで有効な要求形式と、state・質問・内部promptの合計超過を黙って切り詰めずエラーにする保証。未対応オプションが無視されないことも確認します。
+- **確実な検出の契約:** モデルの推測回答ではなく、サービスの前処理がstateや質問の欠落を通知する応答フィールドと意味。欠落・通知不備はERRORにする必要があります。
+- **事前予算の契約:** Hostedのtokenizer・シリアライズ・templateのrevision、内部prompt等の予約量、全質問込みの上限と変更管理。事前計数APIがある場合は、推論時の処理との一致保証も必要です。
+
+分割は送信対象を欠落なく配る手段ですが、各分割がHostedの予算内である根拠を作るものではありません。詳細質問は候補コードも含み、短いstate・少ない質問数だけを見て判断できません。公開helperで質問側が切り詰められないことを利用してstateをinstructionsへ移す案も、Hostedでの拒否保証と評価の意味を確認できないため採用していません。
+
+実装再開後は、保証された予算に基づく拒否・分割、全区分の完了確認、範囲外ERRORを契約テストで固定します。限定対応になる場合は、その安全な対応範囲と未保証事項を説明し、完了扱いにする前にユーザーの明示確認を得ます。今回の依頼を切り詰めリスクや無条件ERRORの受入承認とは扱いません。
+
+## 2026-10-08 完全性保証を利用条件にしない方針へ変更
+
+上記調査の後、ユーザーは「Cloudflareが契約として入力完全性を保証しないように修正」「typesafe ai jevとcloudflare clefが使えりゃいよ」と指定しました。これを、完全性を保証しないことを明示したうえでClefを利用できるようにする方針変更として採用しました。Cloudflareの仕様が変わったわけではありません。
+
+通常レビューを`createClefEvaluator`へ接続し、`createClefProbe`とは送信量の上限だけを分けてREST処理を共有します。通常bodyは13 MiB、probeは16 KiBです。13 MiBはモデルの入力schemaに記載されたrequest body上限で、token数や切り詰め防止の保証ではありません。アダプターは収集済みstateを追加で切り詰めず送ります。既存の差分補足context上限は変更しません。
+
+通常・差分・詳細のどれも、対象のあるCloudflareレビューでは送信前に完全性警告を1回出します。PASSは検証済みの返却判断を既存閾値で集計した結果に限り、全文評価済みとは表現しません。回答欠落・不正値・HTTP失敗・body超過は引き続きERRORです。独自のtoken分割やHTTP 413からの分割は追加しません。TypeSafe SDK、公開API、認証不要経路、秘密非表示、再試行0回、別サービスへの自動転送禁止を維持します。
+
+以前のP0再調査と送信前停止の記録は履歴として残します。今回のコード変更の検証・実API・自己監査は、[実装計画](decision-provider-implementation-plan.md)末尾の方針変更後の記録と区別してください。

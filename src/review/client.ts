@@ -2,7 +2,7 @@ import {
     requireProviderCredentials,
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
-import { evaluateClefReview } from "@/src/review/providers/cloudflare-clef.ts";
+import { createClefEvaluator } from "@/src/review/providers/cloudflare-clef.ts";
 import { createTypeSafeEvaluator } from "@/src/review/providers/typesafe.ts";
 import { questionsForSource } from "@/src/review/rules.ts";
 import type {
@@ -98,7 +98,12 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
               apiUrl: provider.apiUrl,
               ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
           })
-        : evaluateClefReview;
+        : createClefEvaluator({
+                      accountId: provider.accountId,
+                      apiToken: provider.apiToken,
+                      model: provider.model,
+                      ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+                  });
 
     return (
         input: ReviewInput,

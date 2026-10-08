@@ -1,5 +1,6 @@
 import { createReviewRequest } from "@/src/review/client.ts";
-import { InputLimitError } from "@/src/review/decision.ts";
+import { InputLimitError, RequestBodyLimitError } from "@/src/review/decision.ts";
+import { CLEF_COMPLETENESS_WARNING } from "@/src/review/providers/cloudflare-clef.ts";
 import { splitProjectInput } from "@/src/review/partition.ts";
 import {
     evaluateReviewDetails,
@@ -35,7 +36,7 @@ const requestError = (error: unknown, apiKey: string, context = "") =>
 
 /**
  * Sends the whole review first. Project inputs are partitioned only after the
- * API rejects them with max_tokens_exceeded; each leaf keeps its own report.
+ * provider rejects their token count or request body size; each leaf keeps its own report.
  * Any incomplete partition yields ERROR, even when another partition blocks.
  */
 export const runReviewRequest = async ({
@@ -60,6 +61,9 @@ export const runReviewRequest = async ({
 
     try {
         const request = createReviewRequest(clientOptions);
+        if (selected?.name === "cloudflare") {
+            console.warn(CLEF_COMPLETENESS_WARNING);
+        }
         const pending = [input];
         let partitioned = false;
         let completed = 0;
@@ -106,14 +110,16 @@ export const runReviewRequest = async ({
                 }
                 console.log(`Partition result: ${outcome.status}`);
             } catch (error) {
-                const limitExceeded =
-                    current.source === "project" && error instanceof InputLimitError;
+                const bodyLimitExceeded = error instanceof RequestBodyLimitError;
+                const limitExceeded = current.source === "project" &&
+                    (error instanceof InputLimitError || bodyLimitExceeded);
+                const limit = bodyLimitExceeded ? "request body size" : "token";
                 const partitions = limitExceeded ? splitProjectInput(current) : [];
                 if (partitions.length > 0) {
                     console.warn(
                         partitioned
-                            ? "Partition exceeded the token limit; splitting it further."
-                            : "Project token limit exceeded; switching to partitioned review. This is not equivalent to a whole-project review: cross-partition relationships are not evaluated together.",
+                            ? `Partition exceeded the ${limit} limit; splitting it further.`
+                            : `Project ${limit} limit exceeded; switching to partitioned review. This is not equivalent to a whole-project review: cross-partition relationships are not evaluated together.`,
                     );
                     partitioned = true;
                     pending.push(...partitions.toReversed());

@@ -81,7 +81,7 @@ The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper
 
 ## Configure the API endpoint and key
 
-`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. **TypeSafe reviews are available; Clef source reviews currently return `ERROR` before HTTP because input completeness cannot be verified.**
+`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. **TypeSafe/Jev and Cloudflare Clef/Clef-flash are available. Clef may silently truncate input; PASS does not guarantee that all supplied source was evaluated.**
 
 By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY`. The model remains `jev-latest`. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`. The source commands use `bun --no-env-file`; putting credentials in `.env` alone does not configure the CLI.
 
@@ -110,9 +110,9 @@ The endpoint must accept the TypeSafe SDK protocol: a Bearer-authenticated `POST
 
 Trailing slashes on the base URL are removed. Endpoints implementing this protocol need no provider-specific integration. Changing the URL and key does not translate other request or response formats. Programmatic `runReview` callers can still use `apiKey` and `apiUrl` for TypeSafe-compatible connections.
 
-### Cloudflare configuration and current restriction
+### Cloudflare configuration
 
-These settings select Cloudflare, but do not enable source review:
+Set these process environment variables to review with Clef:
 
 | Variable | Meaning |
 | --- | --- |
@@ -123,7 +123,14 @@ These settings select Cloudflare, but do not enable source review:
 
 Do not combine Cloudflare with `NOULINT_API_URL` or `NOULINT_API_KEY`, even if either is empty. An unselected `TYPESAFE_API_KEY` is ignored. TypeSafe ignores the Cloudflare settings. Account IDs and tokens are trimmed; missing or blank values are errors only for a nonempty target. Invalid nonblank IDs and invalid models fail configuration validation even when the target is empty. Help and version bypass configuration validation.
 
-All nonempty Clef source reviews, including diffs, projects, partitions and `--details`, fail without sending content. Empty targets still succeed without credentials or HTTP. There is no CLI or public review option to bypass this restriction. See [provider status](#provider-integration-status) and the [maintainer record](docs/decision-providers.md) before preparing live tests.
+Clef supports project, diff, staged and detail reviews. With the account ID and token already provided through the process environment:
+
+```sh
+NOULINT_PROVIDER=cloudflare noulint --project
+NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --project
+```
+
+Each nonempty Clef review prints a warning before sending: input completeness is not verified, and PASS does not guarantee full-source evaluation. The adapter sends the collected state without further truncation and rejects JSON bodies above 13 MiB before HTTP. This is a transport-size cap, not a token budget or completeness guarantee. Empty targets still succeed without credentials, HTTP or this warning.
 
 ### Programmatic use
 
@@ -143,11 +150,11 @@ const outcome = await runReview({
 process.exitCode = outcome.exitCode;
 ```
 
-The TypeSafe provider also accepts `apiUrl`. The Cloudflare shape is `{ name: "cloudflare", accountId, apiToken, model: "clef" }`, with the same pre-HTTP restriction as the CLI. `ReviewProvider` and `ClefModel` are named type exports. Legacy top-level `apiKey`, `apiUrl`, and `apiKeyEnvironmentVariable` remain TypeSafe options; combining any of them with `provider` is an error.
+The TypeSafe provider also accepts `apiUrl`. The Cloudflare shape is `{ name: "cloudflare", accountId, apiToken, model: "clef" }`, with the same completeness warning and body-size cap as the CLI. `ReviewProvider` and `ClefModel` are named type exports. Legacy top-level `apiKey`, `apiUrl`, and `apiKeyEnvironmentVariable` remain TypeSafe options; combining any of them with `provider` is an error.
 
 ## Usage
 
-The following source-review examples use TypeSafe. Selecting Cloudflare stops nonempty reviews before HTTP.
+The following commands use the selected provider. TypeSafe is the default; select Cloudflare as described above.
 
 Review the current unstaged tracked changes, excluding paths matched by Git ignore rules before Git reads their contents. The transmitted diff is the UTF-8 text emitted by Git for the remaining paths:
 
@@ -164,6 +171,8 @@ noulint --project
 The project review starts with tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Git ignore rules also exclude tracked files, including files added with `git add -f`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
 
 For TypeSafe, `--project` sends all reviewable files together first. Only an HTTP `400` response with `detail.error_type` set to `max_tokens_exceeded` triggers automatic partitioning. Each directory stays intact if it fits; only oversized groups split into subdirectories. Files directly in a directory stay together, and flat file groups are bisected when needed. A single oversized file is reported as incomplete, never truncated. Diff reviews do not use this fallback.
+
+Clef sends the collected project in one request within its body-size cap. It does not use TypeSafe's token-limit fallback, and HTTP 413 is an error, not a token-partitioning signal. Hosted Clef may truncate the input without notification.
 
 Partitioned reviews require extra API requests and are not equivalent to a whole-project review: relationships across partitions are not evaluated together. Each partition prints its file paths, per-question scores, and result. The final summary counts completed, incomplete, and BLOCK partitions.
 
@@ -246,7 +255,7 @@ Locations come from additional Noul evaluations of candidates built from the sav
 
 N does not cap API requests, extra questions, files, locations, or cost. A single judgment can require multiple questions and requests. `all` and larger limits can increase cost and runtime.
 
-TypeSafe detail batches initially contain at most 16 questions from one scope. Only an exact `max_tokens_exceeded` error bisects a question batch; a single-question overflow is an API failure. Context is not truncated to obtain a location.
+Detail batches initially contain at most 16 questions from one scope for either provider. For TypeSafe, only an exact `max_tokens_exceeded` error bisects a question batch; a single-question overflow is an API failure. Noulint does not further truncate context to obtain a location. Clef detail requests use the same body-size cap and completeness limitations as normal reviews; API or validation failures yield ERROR.
 
 ## Results and exit codes
 
@@ -271,7 +280,7 @@ A `--details` local BLOCK alone does not produce exit code `1`, and a local PASS
 
 ## Privacy and data sent to the API
 
-A TypeSafe review sends the configured endpoint (TypeSafe AI by default) the review target and related code content, including:
+Reviews send the review target and related code to the selected provider: TypeSafe AI (or the configured TypeSafe-compatible endpoint), or Cloudflare at `api.cloudflare.com` for Clef. The payload includes:
 
 - reviewable file paths;
 - in diff modes, Git's UTF-8 diff output after excluding ignored paths (unstaged by default, cached with `--staged`);
@@ -296,14 +305,16 @@ The TypeSafe SDK is configured with logging disabled. Noulint does not print the
 | Path | Status |
 | --- | --- |
 | TypeSafe / TypeSafe-compatible HTTPS endpoints | SDK-backed reviews with strict response validation; existing partitioning and details are retained. |
-| Cloudflare Clef / Clef-flash | Explicit selection and REST diagnostic transport are implemented. Source reviews are disabled before HTTP. |
-| Clef live verification | One authenticated, two-question diagnostic call per model succeeded on 2026-10-08. This verifies the short-input REST contract, not source-review completeness or model quality. |
+| Cloudflare Clef / Clef-flash | REST-backed project, diff and detail reviews with strict response validation. Input completeness is not guaranteed. |
+| Clef live verification | Short text and structured-state diagnostics succeeded for both models on 2026-10-08. Authenticated model-schema requests still document state truncation and expose no completeness control. These checks do not verify source-review completeness or model quality. |
 
-Clef's published schema allows automatic truncation of long state. Neither the response nor its token usage proves that all input was evaluated. No byte or character limit is treated as a token guarantee. The restriction applies to diffs, projects and detail questions, regardless of input size. This is not full Clef support, nor an accepted limited-release completion.
+Clef's published schema allows automatic truncation of long state. Neither the response nor its token usage proves that all input was evaluated. No byte or character limit is treated as a token guarantee. This limitation applies to diffs, projects and detail questions. Noulint does not require a provider completeness guarantee to use Clef. PASS and exit code 0 summarize returned judgments; they do not certify full-source evaluation.
 
-The internal diagnostic transport uses the fixed `api.cloudflare.com` host, rejects redirects and does not retry POSTs. It is not exposed through `runReview` or the CLI. Normal Clef reviews send no source content and never fall back to TypeSafe. The [maintainer record](docs/decision-providers.md) separates the current implementation from unresolved work.
+Changing to Flash or reducing the file size does not establish a guaranteed Hosted REST input budget. The 13 MiB body cap only bounds request size. The [maintainer record](docs/decision-providers.md) describes the current contract and the unresolved provider-side limitations.
 
-For no-charge live tests, confirm **Workers Free**, not a domain's Free plan, in the Cloudflare dashboard first. The [published pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) provides 10,000 Neurons/day: Free rejects excess use; Paid charges for excess use. An API token or a small request count does not prove that testing is free. After the account-plan check was denied with HTTP 403, the user explicitly approved the bounded test despite the unverified billing conditions. Two inference POSTs succeeded, with 237 input tokens and zero output tokens reported for each. Actual charges were not verified. No model-quality or threshold-equivalence claim has been established.
+Both normal Clef reviews and internal probes use the fixed `api.cloudflare.com` host, reject redirects and do not retry POSTs. The internal probe retains its separate 16 KiB cap and is not exposed through `runReview` or the CLI. Normal Clef reviews send source content to Cloudflare and never fall back to TypeSafe. The [maintainer record](docs/decision-providers.md) separates the current implementation from unresolved work.
+
+For no-charge live tests, confirm **Workers Free**, not a domain's Free plan, in the Cloudflare dashboard first. The [published pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) provides 10,000 Neurons/day: Free rejects excess use; Paid charges for excess use. An API token or a small request count does not prove that testing is free. Billing conditions remain unverified after an earlier account-plan request returned HTTP 403. The latest user-approved recheck made two schema GETs and two small inference POSTs, with 244 input tokens and zero output tokens reported per POST. No repository content was sent. See the [verification record](docs/decision-provider-implementation-plan.md#2026-10-08-head-405fe62での再開結果) for scope and results. Actual charges, model quality, and threshold equivalence remain unverified.
 
 ## Build standalone executables
 
