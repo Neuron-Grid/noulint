@@ -2,15 +2,15 @@
 
 両サービスの接続を保守する際は、まず以下の対応範囲を確認してください。接続先URLの変更だけでは両対応になりません。
 
-**状態: TypeSafe/JevとCloudflare Clef/Clef-flashのレビュー経路を実装済みです。最新のユーザー指示により、Cloudflareの入力完全性保証を利用条件にしません。Clefは切り詰めの可能性を警告して送信し、PASSも全文評価を保証しません。** 更新日: 2026-10-08。初回設計の基準HEADは`599928e`、最新の再調査は`405fe62`（開始時の作業ツリーはクリーン）です。利用方法は[README-ja.md](../README-ja.md)、経緯・試験結果は[実装計画](decision-provider-implementation-plan.md)を参照してください。入力完全性と実際の請求額は未確認です。以前の送信前停止は下の日付付き履歴として残し、現行仕様とは区別します。
+**現行判断: Cloudflareの正式な入力完全性保証は必須ではありません。代わりにNoulint自身のSource / Rule / Evaluation / Aggregation検証を必須とし、どれか一つでも不完全・不明ならERRORにします。警告だけで通常判定を返す経路も廃止しました。** 更新日: 2026-10-08。利用方法は[README-ja.md](../README-ja.md)、検証状況は[実装計画](decision-provider-implementation-plan.md)を参照してください。以下の現行仕様を、日付付き旧設計より優先します。新しい差分probe方式の実API検証、実際の請求額、モデル品質は未確認です。
 
 ## 実装済みの内部契約（P1）
 
 - `src/type/review/request.ts`の`DecisionInput`と`EvaluateDecision`が、SDK非依存の`state`・Noul質問から検証済み`ReviewResult`への境界です。`client.ts`は既存のレビュー方針でstateを作り、この操作を呼びます。
 - `src/review/providers/typesafe.ts`だけがSDKをimportします。モデルは`jev-latest`、既存HTTPSカスタムURLも維持します。SDK既定のタイムアウト・再試行、ログ無効化、リダイレクト拒否を使います。
-- `src/review/decision.ts`は要求ID完全一致、wire上の`type: noul`、有限な`0..1`、空白だけでないmodel、非負の安全な整数のusageを検証します。回答やメタデータの補完はしません。modelは要求aliasとの一致を要求しません。
+- `src/review/decision.ts`は要求ID完全一致、wire上の`type: noul`、有限な`0..1`、空白だけでないmodel、非負の安全な整数のusageを検証します。回答やメタデータの補完はしません。TypeSafeのmodelはaliasとの一致を要求しません。Clefは要求した短いモデル名との完全一致を追加で要求します。
 - 内部回答は`{ noul: number }`だけです。詳細処理はwire上の`type`を再検証せず、正規化済み結果を使います。confidenceは追加しません。
-- TypeSafeではHTTP `400`かつ`detail.error_type === "max_tokens_exceeded"`だけを`InputLimitError`に変換します。ClefのHTTP 413はこのエラーへ変換せず、独自のtoken分割もしません。通常のプロジェクト分割と詳細バッチ分割がこのエラーを扱い、それ以外のAPI失敗は生の内容を表示しません。
+- TypeSafeではHTTP `400`かつ`detail.error_type === "max_tokens_exceeded"`だけを`InputLimitError`に変換します。Clefは観測済みのusage飽和・probe余裕不足を`InputLimitError`にします。actual要求のHTTP 413は`RequestBodyLimitError`であり、token超過とは区別します。どちらも既存のプロジェクト分割・詳細batch分割で扱います。校正中のbody超過や不明なusageは分割の根拠にせずERRORです。API失敗の生の内容は表示しません。
 
 `test/decision-providers.test.ts`はTypeSafe、`test/cloudflare-clef.test.ts`はClef通常評価と診断用通信のHTTP境界を差し替えた固定fixture試験です。Clefには合成fixtureに加え、実測した検証済みフィールドを再構成したfixtureを区別して置いています。`test/provider-selection.test.ts`と既存テストでCLI・公開API・分割・詳細も回帰確認しています。通常テストは実APIを呼びません。実送信の結果は[承認後の実API試験](decision-provider-implementation-plan.md#2026-10-08-承認後の実api試験)を参照してください。
 
@@ -29,7 +29,7 @@
 
 | 操作 | 責務と制限 |
 | --- | --- |
-| `createClefEvaluator` | 通常・差分・プロジェクト・詳細から呼ぶREST評価関数を作ります。収集済みstateを追加で切り詰めず送信し、応答を検証して返します。body上限は13 MiBで、token数や入力完全性は保証しません。 |
+| `createClefEvaluator` | 通常・差分・プロジェクト・詳細に実行時usage検証を適用します。object stateはkey順を固定したJSON文字列にして送信します。検証に成功したprobeなしの回答だけを返します。body上限13 MiBはtoken予算ではありません。 |
 | `createClefProbe` | 許可済みの無害な小さい入力でREST契約を確認する内部診断用です。CLI・公開indexからは呼べません。ソースから直接importできる内部モジュールであり、任意コードに対するセキュリティ境界ではありません。 |
 
 通常評価と診断で共有するRESTの契約:
@@ -40,13 +40,46 @@
 4. HTTPとbody読み取りを合わせて10秒で打ち切り、abortします。リダイレクト拒否、再試行0回です。`429/3036`は日次枠、`429/3040`は一時容量不足として区別します。`413`をトークン分割へ変換しません。
 5. 通常評価はJSON bodyのUTF-8サイズを13 MiBに制限し、超過は送信前ERRORにします。内部probeは別途16 KiBに制限します。どちらもtoken数・入力完全性・料金の保証ではありません。画像入力は実装しません。
 
-### 入力完全性を保証せず、警告付きで利用する
+### Runtime audit integrity
 
-公開スキーマは長いstateの切り詰めを許し、返却usageにも切り詰め前の長さはありません。公開されたモデル実装も、質問とプロンプトの予算を差し引いた残りへstateを切り詰めます。その実装とHosted RESTが同じ設定で動く保証は確認できませんでした。
+`AuditObligation = Scope * Rule`をHTTP要求より先に固定します。`src/review/audit.ts`の構造はprovider非依存ですが、今回の厳格な監査経路への適用はClefです。TypeSafeのSDK、既存context上限、判定意味論は変更しません。
 
-非空ソースの完全性を保証できる数値予算は確定していません。この制約を説明したうえで、ユーザーは完全性保証を利用の前提にせず両サービスを使う方針を指定しました。`runReviewRequest`は対象のあるCloudflareレビューのHTTP前に1回、切り詰めの可能性とPASSが全文評価を保証しない旨を警告します。公開`runReview`も同じ経路を使います。
+| 層 | 機械的な検証 |
+| --- | --- |
+| Source | 収集した入力を複製・deep-freeze。各ファイルのpath、UTF-8 byte length、SHA-256、半開区間`[start,end)`を記録。coreの和集合が対象全体に一致し、重複しないことを検証。contextの重複は所有権に数えない。 |
+| Rule | source modeに対応する既存質問・criteria・version・applicabilityをmanifestへ固定し、個別hashと全体hashを記録。送信直前の集合一致を要求。64問を超える場合のbatch分割も全質問IDを照合。 |
+| Evaluation | 各義務の回答とrequest証跡を対応付ける。Clef adapter内でusageの差分・成長・飽和・反復安定性を検査。応答ID、model、schema、型、確率、usageを厳密検証。 |
+| Aggregation | planned、evaluated、aggregated、request証跡のobligation集合が重複なく一致することを要求。確率と既存`classify`結果も照合し、集約hashへ含める。 |
 
-13 MiBの送信サイズ制限内なら通常評価へ進み、返却判断を既存閾値で集計します。TypeSafeの分割と、差分の補足contextに対する既存のサイズ上限は維持します。対象なしのPASSは「送信する対象がない」という既存契約であり、認証・HTTP・完全性警告は不要です。
+projectのcoreはファイル全文です。最初は全体を一括評価し、確認済み上限の場合だけ既存のファイル群分割を使います。ファイル内byte chunkingは追加していません。差分ではdiff全体がcoreで、ファイルは文脈です。文脈もsnapshot・送信照合の対象で、欠落を許しません。source mode、除外方針、差分本文の扱いは[README](../README-ja.md#プライバシーと-api-に送信するデータ)の範囲です。
+
+Clefの収集では補足contextを切り詰めず、外部diff・textconvを無効にし、不正UTF-8を拒否します。読み取れない・未対応の対象、truncated marker、pathの欠落・重複はERRORです。snapshotは収集済みメモリ入力を固定したものです。複数ファイルとGitを同時刻に固定するfilesystem transactionではありません。
+
+#### Clef differential probe
+
+同じmodel・wire質問集合を使い、次をadapter内で検証します。
+
+1. 空stateのbaselineと、未加工actualのusageを測定する。
+2. 決定的ASCII paddingを倍増させ、少なくとも2段階の非飽和成長と3段階連続のplateauを観測する。公称65,536や公開helperの16,384を採否に使わない。
+3. actualとactual＋約1 KiBのsuffixを反復測定する。`baseline < actual < actual+probe < observed ceiling`、増分32 tokens以上を要求する。probe-onlyの増分とのずれは境界tokenization用の3 tokens以内に限定する。
+4. 校正済み質問集合でもbaseline一致と、さらに長い2つのpaddingによるceiling一致を再確認する。末尾にbaselineとactualを再測定し、途中の変更も検出する。
+5. probe付きの判断は捨て、元のactual回答だけを採用する。probeが意味的に判断を変えても、採用回答へ混ぜない。
+
+元のactualを含む合計は、冷状態の校正で最大29 HTTP要求、校正済みで12要求です。1要求10秒・13 MiB、校正19段階の制限を持ちます。飽和点が観測できない、body制限に先に達する、usageが減る・不安定・増分不整合なら、そのevaluatorを無効にしてERRORにします。actualまたはactual＋suffixの観測ceiling到達は、分割可能な入力上限として扱います。probe-onlyの飽和や増分不整合はERRORです。反復は整合性測定であり、HTTP失敗の再試行ではありません。詳細・分割では複数評価が発生し、run全体の費用上限ではありません。
+
+#### 証跡とfail-closed
+
+`DecisionEvidence`は要求fingerprint、serialized state hash、question-set hash、手法名、各測定usageを持ちます。質問集合のhashとrule manifest hashは別物であり、上書きしません。内部`runReviewRequest`のoptional certificate callbackは、全検証完了後にsnapshot metadata、rules、obligations、request証跡、集約結果とhashを受け取れます。公開`runReview`の返却形式は変えません。CLIはplan・aggregation hashと義務数だけを表示し、証跡を自動保存しません。
+
+詳細評価は、選択されたscopeごとに全候補質問をbatch化前に固定します。各候補質問はその候補に属するscopeだけへ対応付け、無関係なファイルの評価済み義務に複製しません。重なる候補は独立した位置評価であり、source coreの二重所有ではありません。質問・回答・証跡・位置集約の全集合を検証して別certificateにします。通常と詳細のどれかが未完了なら、通常判定と成功certificateを出力せずERRORです。既存の詳細選択上限で対象外となる質問や、モデルが箇所を特定できないことは、輸送完全性の欠落とは区別します。
+
+missing / duplicate / unknown obligation・answer、wire ID復元失敗、重複JSON key（escape後同値を含む）、model不一致、追加を含むschema不一致、型不一致、NaN/Infinity、確率範囲外、criteria形状不正、choice/score混入、usage不正は拒否します。全質問と全区分が揃ってから既存閾値で最終判定を返します。
+
+#### 残存リスクと再調査条件
+
+公開実装ではusageは切り詰め後のsystem・質問・criteria・stateを数え、stateは末尾を切ります。Hostedに同じ契約はありません。Noulintが実測するのは、同じ質問集合で有効入力usageが安定した上限まで増えるという動作仮説です。先頭切り・末尾切りのいずれも、このcounterモデルなら飽和として検出しますが、任意の内容依存前処理、質問本文の隠れた書換え、不正確な計数、検査間だけのrouting変更は検出しきれません。暗号学的な全文到達証明とは呼びません。
+
+新しい手法のHosted実測は今回未実施です。既存の短文2問の成功記録は、新方式のconformance成功の代用ではありません。model alias・schema・tokenization・usage挙動の変更、誤受理の報告、校正不能の増加があれば、一次資料と合成failure fixtureを更新し、無害入力の実API検証を限定した予算で再実施します。正式なreject-on-overflow等が追加されれば検証を簡素化できますが、その提供待ちは実装の停止条件ではありません。モデルの誤判定や分割間の関係未評価は、完全性と別の品質・監査範囲の制限です。
 
 契約照会が`403/10000`で拒否された後、ユーザーは課金条件未確認での実行を明示的に許可しました。その範囲で無害な短文・2問をFlashとClefに各1回送信し、両方ともHTTP 200で検証に成功しました。合計2 POST、再試行なしです。キーをログ・fixture・記録へ保存せず、リポジトリコードも送信していません。実際の請求額は未確認です。詳細は[実API試験記録](decision-provider-research.md#2026-10-08-承認後の実api試験)に残しています。
 
@@ -60,7 +93,7 @@
 
 ## 以下の設計記録の位置付け
 
-以下は2026-10-07の設計記録です。現在はユーザーの方針変更によりClefの正常結果への経路も実装しました。完全性保証を必須にする当初の停止条件は、現在の利用条件ではありません。上に記した現行契約と、実装計画末尾の最新検証を優先してください。
+以下は2026-10-07の設計記録です。以下の「未解決」「再開条件」は当時の状態です。Cloudflareの正式保証を必須にする停止条件と、その後の警告のみで利用する中間方針は、いずれも現行要件ではありません。現在は上記のNoulint実行時検証を必須とします。上に記した現行契約と、実装計画末尾の最新検証を優先してください。
 
 ## 実装担当者が読む順序
 
@@ -144,4 +177,4 @@ Clefの文書には長いテキスト`state`を切り詰めるとあります。
 
 画像入力、自動フェイルオーバー、両モデル同時実行、新しいAI基盤、判定方針の変更は今回の対象外です。
 
-完全性保証を将来提供するには、Hosted RESTの切り詰め防止・検出か、正確な入力予算の契約が必要です。現在はその保証を前提にせず利用できる方針です。短い診断、HTTP 200、回答ID、usageから全文評価済みとは主張しません。
+旧判断の変更理由と一次資料は[研究記録の現行判断](decision-provider-research.md#current-decision-runtime-integrity)を参照してください。短い診断、HTTP 200、回答ID一致、usage単一値だけでは全文到達を主張しません。現行方式は複数の実測と義務集合の照合を要求します。

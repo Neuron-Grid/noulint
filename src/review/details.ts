@@ -3,6 +3,13 @@ import {
     analyzeReviewResult,
     classify,
 } from "@/src/review/analysis.ts";
+import {
+    createAuditCertificate,
+    createAuditPlan,
+    obligationsForInput,
+    type AuditAggregatedResult,
+    type AuditRequestEvidence,
+} from "@/src/review/audit.ts";
 import type { createReviewRequest } from "@/src/review/client.ts";
 import { InputLimitError, RequestBodyLimitError } from "@/src/review/decision.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
@@ -72,6 +79,16 @@ type DetailQuestion = {
     id: string;
     work: DetailWork;
     candidate: ReviewLocationCandidate;
+    question: NoulQuestion;
+};
+
+type DetailAudit = {
+    plan: ReturnType<typeof createAuditPlan>;
+    obligationIdsByQuestion: Map<string, string[]>;
+    evaluated: string[];
+    aggregated: string[];
+    requests: AuditRequestEvidence[];
+    aggregatedResults: AuditAggregatedResult[];
 };
 
 const DETAIL_QUESTION_BATCH_SIZE = 16;
@@ -119,41 +136,45 @@ const plannedQuestions = (work: DetailWork) => {
         return [];
     }
 
-    return work.candidates.map((candidate) => ({
-        id: `${work.target.row.rule}:${candidate.id}`,
-        work,
-        candidate,
-    }));
+    return work.candidates.map((candidate) => {
+        const criteria = work.target.scope.input.source === "project"
+            ? {
+                  true: "This candidate contains concrete evidence of the original violation at the stated location.",
+                  false: "This candidate does not contain concrete evidence of the original violation at the stated location.",
+              }
+            : {
+                  true: "This candidate shows that the supplied change introduced or materially worsened the original violation at the stated location.",
+                  false: "This candidate does not show that the supplied change introduced or materially worsened the original violation at the stated location.",
+              };
+        const question = Object.freeze({
+            type: "noul",
+            instructions: candidateQuestion(work.question, candidate),
+            criteria: Object.freeze(criteria),
+        } satisfies NoulQuestion);
+
+        return {
+            id: `${work.target.row.rule}:${candidate.id}`,
+            work,
+            candidate,
+            question,
+        };
+    });
 };
+
+const questionOverrideFor = (questions: readonly DetailQuestion[]) =>
+    Object.freeze(
+        Object.fromEntries(
+            questions.map(({ id, question }) => [id, question]),
+        ),
+    );
 
 const evaluateBatch = async (
     scope: ReviewDetailScope,
     batch: readonly DetailQuestion[],
     request: ReturnType<typeof createReviewRequest>,
+    audit?: DetailAudit,
 ) => {
-    const questionOverride = Object.fromEntries(
-        batch.map(({ id, work, candidate }) => {
-            const criteria =
-                work.target.scope.input.source === "project"
-                    ? {
-                          true: "This candidate contains concrete evidence of the original violation at the stated location.",
-                          false: "This candidate does not contain concrete evidence of the original violation at the stated location.",
-                      }
-                    : {
-                          true: "This candidate shows that the supplied change introduced or materially worsened the original violation at the stated location.",
-                          false: "This candidate does not show that the supplied change introduced or materially worsened the original violation at the stated location.",
-                      };
-
-            return [
-                id,
-                {
-                    type: "noul",
-                    instructions: candidateQuestion(work.question, candidate),
-                    criteria,
-                } satisfies NoulQuestion,
-            ];
-        }),
-    );
+    const questionOverride = questionOverrideFor(batch);
 
     try {
         const response = await request(
@@ -164,16 +185,77 @@ const evaluateBatch = async (
                 detailFocusPolicy: DETAIL_FOCUS_POLICY,
             },
         );
+        if (audit) {
+            const expectedQuestionIds = new Set(batch.map(({ id }) => id));
+            const answerIds = Object.keys(response.answers);
+            if (
+                answerIds.length !== expectedQuestionIds.size ||
+                answerIds.some((id) => !expectedQuestionIds.has(id))
+            ) {
+                throw new Error("Audit detail answers do not exactly cover their question batch.");
+            }
+
+            const requestEvidence = response.requestEvidence;
+            if (!requestEvidence?.length) {
+                throw new Error("Audit detail evaluation has no verified request evidence.");
+            }
+            const evidenceQuestionIds = requestEvidence.flatMap(
+                ({ questionIds }) => questionIds,
+            );
+            if (
+                evidenceQuestionIds.length !== expectedQuestionIds.size ||
+                new Set(evidenceQuestionIds).size !== evidenceQuestionIds.length ||
+                evidenceQuestionIds.some((id) => !expectedQuestionIds.has(id)) ||
+                requestEvidence.some(({ questionIds }) => questionIds.length === 0)
+            ) {
+                throw new Error("Audit detail request evidence does not exactly cover its question batch.");
+            }
+
+            const auditedRequests = requestEvidence.map(
+                ({ questionIds, evidence }) => {
+                    const obligationIds = questionIds.flatMap((id) =>
+                        audit.obligationIdsByQuestion.get(id) ?? [],
+                    );
+                    if (
+                        obligationIds.length === 0 ||
+                        questionIds.some((id) => !audit.obligationIdsByQuestion.has(id))
+                    ) {
+                        throw new Error(
+                            "Audit detail evidence has no matching planned obligations.",
+                        );
+                    }
+                    return { ...evidence, obligationIds };
+                },
+            );
+            audit.requests.push(...auditedRequests);
+        }
+
         for (const question of batch) {
             const probability = response.answers[question.id]?.noul;
             if (probability === undefined) {
                 throw new Error("Validated detail answer was not associated.");
             }
+            const status = classify(probability);
+            const obligationIds = audit?.obligationIdsByQuestion.get(question.id);
+            if (audit && (!obligationIds || obligationIds.length === 0)) {
+                throw new Error("Audit detail answer has no planned obligations.");
+            }
             question.work.locations.push({
                 candidate: question.candidate,
                 probability,
-                status: classify(probability),
+                status,
             });
+            if (audit && obligationIds) {
+                audit.evaluated.push(...obligationIds);
+                audit.aggregated.push(...obligationIds);
+                audit.aggregatedResults.push(
+                    ...obligationIds.map((obligationId) => ({
+                        obligationId,
+                        probability,
+                        status,
+                    })),
+                );
+            }
         }
     } catch (error) {
         const limitExceeded = error instanceof InputLimitError || error instanceof RequestBodyLimitError;
@@ -181,8 +263,8 @@ const evaluateBatch = async (
             const midpoint = Math.floor(batch.length / 2);
             const firstHalf = batch.slice(0, midpoint);
             const secondHalf = batch.slice(midpoint);
-            await evaluateBatch(scope, firstHalf, request);
-            await evaluateBatch(scope, secondHalf, request);
+            await evaluateBatch(scope, firstHalf, request, audit);
+            await evaluateBatch(scope, secondHalf, request, audit);
             return;
         }
 
@@ -198,27 +280,51 @@ const evaluateBatch = async (
  * and records API or invalid-response failures without exposing their raw details.
  * @param targets Selected scope/rule judgments to locate.
  * @param request The reusable request function created by `createReviewRequest`.
+ * @param onCertificate Optional callback for each fully verified scope certificate.
  * @example
- * const details = await evaluateReviewDetails(selection.targets, request);
+ * const details = await evaluateReviewDetails(selection.targets, request, onCertificate);
  */
 export const evaluateReviewDetails = async (
     targets: readonly ReviewDetailTarget[],
     request: ReturnType<typeof createReviewRequest>,
+    onCertificate?: (
+        certificate: ReturnType<typeof createAuditCertificate>,
+    ) => void,
 ) => {
     const work = targets.map(buildDetailWork);
+    const workByScope = new Map<ReviewDetailScope, DetailWork[]>();
     const questionsByScope = new Map<ReviewDetailScope, DetailQuestion[]>();
 
     for (const item of work) {
+        const scope = item.target.scope;
+        const scopeWork = workByScope.get(scope) ?? [];
+        scopeWork.push(item);
+        workByScope.set(scope, scopeWork);
+
         const planned = plannedQuestions(item);
-        if (planned.length === 0) {
-            continue;
+        if (onCertificate && planned.length === 0) {
+            item.failed = true;
         }
-        const scopeQuestions = questionsByScope.get(item.target.scope) ?? [];
+        const scopeQuestions = questionsByScope.get(scope) ?? [];
         scopeQuestions.push(...planned);
-        questionsByScope.set(item.target.scope, scopeQuestions);
+        questionsByScope.set(scope, scopeQuestions);
     }
 
-    for (const [scope, scopeQuestions] of questionsByScope) {
+    const auditsByScope = new Map<ReviewDetailScope, DetailAudit>();
+    let auditComplete = onCertificate !== undefined;
+    for (const [scope, scopeWork] of workByScope) {
+        const scopeQuestions = questionsByScope.get(scope) ?? [];
+        const incompleteCoverage =
+            scope.input.sourceContext.some(({ truncated }) => truncated) ||
+            scopeWork.some(({ unsupported }) => unsupported);
+        if (onCertificate && incompleteCoverage) {
+            for (const item of scopeWork) {
+                item.failed = true;
+            }
+            auditComplete = false;
+            continue;
+        }
+
         const firstQuestionById = new Map<string, DetailQuestion>();
         const duplicateIds = new Set<string>();
         for (const question of scopeQuestions) {
@@ -235,6 +341,74 @@ export const evaluateReviewDetails = async (
         const uniqueQuestions = scopeQuestions.filter(
             (question) => !duplicateIds.has(question.id),
         );
+        if (
+            onCertificate &&
+            (scopeQuestions.length === 0 ||
+                duplicateIds.size > 0 ||
+                scopeWork.some(({ failed }) => failed))
+        ) {
+            auditComplete = false;
+            if (scopeQuestions.length === 0) {
+                for (const item of scopeWork) {
+                    item.failed = true;
+                }
+            }
+        }
+
+        let audit: DetailAudit | undefined;
+        if (
+            onCertificate &&
+            scopeQuestions.length > 0 &&
+            duplicateIds.size === 0 &&
+            !scopeWork.some(({ failed }) => failed)
+        ) {
+            const allQuestions = questionOverrideFor(uniqueQuestions);
+            const ruleScopes = Object.fromEntries(
+                uniqueQuestions.map(({ id, candidate }) => [
+                    id,
+                    scope.input.source === "project"
+                        ? [...new Set(candidate.locations.map(({ path }) => path))]
+                        : ["diff"],
+                ]),
+            );
+            const plan = createAuditPlan(scope.input, allQuestions, ruleScopes);
+            const obligationIds = obligationsForInput(
+                plan,
+                scope.input,
+                allQuestions,
+            );
+            const scopedObligations = new Set(obligationIds);
+            const obligationIdsByQuestion = new Map<string, string[]>();
+            for (const question of uniqueQuestions) {
+                obligationIdsByQuestion.set(question.id, []);
+            }
+            for (const obligation of plan.obligations) {
+                if (!scopedObligations.has(obligation.id)) {
+                    continue;
+                }
+                obligationIdsByQuestion.get(obligation.ruleId)?.push(obligation.id);
+            }
+            const missingObligations = uniqueQuestions.some(
+                ({ id }) => obligationIdsByQuestion.get(id)?.length === 0,
+            );
+            if (missingObligations) {
+                for (const question of uniqueQuestions) {
+                    question.work.failed = true;
+                }
+                auditComplete = false;
+            } else {
+                audit = {
+                    plan,
+                    obligationIdsByQuestion,
+                    evaluated: [],
+                    aggregated: [],
+                    requests: [],
+                    aggregatedResults: [],
+                };
+                auditsByScope.set(scope, audit);
+            }
+        }
+
         const batches: DetailQuestion[][] = [];
         for (
             let offset = 0;
@@ -246,7 +420,27 @@ export const evaluateReviewDetails = async (
             );
         }
         for (const batch of batches) {
-            await evaluateBatch(scope, batch, request);
+            await evaluateBatch(scope, batch, request, audit);
+        }
+    }
+
+    if (
+        onCertificate &&
+        auditComplete &&
+        auditsByScope.size === workByScope.size &&
+        !work.some(({ failed }) => failed)
+    ) {
+        const certificates = [...auditsByScope.values()].map((audit) =>
+            createAuditCertificate(
+                audit.plan,
+                audit.evaluated,
+                audit.aggregated,
+                audit.requests,
+                audit.aggregatedResults,
+            ),
+        );
+        for (const certificate of certificates) {
+            onCertificate(certificate);
         }
     }
 

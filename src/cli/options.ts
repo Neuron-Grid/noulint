@@ -33,8 +33,9 @@ Custom endpoints must support the TypeSafe API; redirects are not followed.
 NOULINT_PROVIDER selects typesafe (default) or cloudflare; credentials never select it.
 Cloudflare uses CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and optional
 NOULINT_CLOUDFLARE_MODEL=clef|clef-flash (default clef). Do not combine it with
-NOULINT_API_URL or NOULINT_API_KEY. Clef may silently truncate input; input
-completeness is not verified. PASS does not guarantee full-source evaluation.
+NOULINT_API_URL or NOULINT_API_KEY. Clef uses multiple billable integrity probes.
+Unverified, saturated, or incomplete audits return ERROR, not a partial verdict.
+Integrity checks do not guarantee model accuracy or arbitrary server preprocessing.
 Environment files are not loaded automatically. No automatic provider fallback.
 Review targets resolve to a Git root containing a .git directory or file.
 Git ignore rules apply to all diff and source content, including tracked files.

@@ -7,7 +7,9 @@ import { resolveApiConfig } from "@/src/config/api-config.ts";
 import { createReviewRequest } from "@/src/review/client.ts";
 import { collectReviewInput } from "@/src/review/source.ts";
 import { runReview, type ReviewOptions } from "@/src/index.ts";
+import type { ReviewResult } from "@/src/type/review/response.ts";
 
+import { createClefTestTransport } from "@/test/clef-test-helpers.ts";
 import { createCliRunner } from "@/test/cli-test-helpers.ts";
 import {
     runGit,
@@ -19,12 +21,13 @@ const PROJECT_ROOT = join(import.meta.dir, "..");
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 const TYPESAFE_KEY = "provider-selection-typesafe-fixture-key";
 const CLOUDFLARE_TOKEN = "provider-selection-cloudflare-fixture-token";
-const CLEF_WARNING_MESSAGE =
-    "Cloudflare Clef may silently truncate input. Input completeness is not verified; PASS does not guarantee that all supplied source was evaluated.";
+
 const PROJECT_BODY_LIMIT_WARNING =
     "Project request body size limit exceeded; switching to partitioned review. This is not equivalent to a whole-project review: cross-partition relationships are not evaluated together.";
 const PARTITION_BODY_LIMIT_WARNING =
     "Partition exceeded the request body size limit; splitting it further.";
+const PROJECT_TOKEN_LIMIT_WARNING =
+    "Project token limit exceeded; switching to partitioned review. This is not equivalent to a whole-project review: cross-partition relationships are not evaluated together.";
 const runCli = createCliRunner({
     environment: { PATH: process.env["PATH"] ?? "" },
     executable: process.execPath,
@@ -42,38 +45,6 @@ const successfulResponse = (probability = 0.1) =>
 
 const cloudflareBodyLimitResponse = () => Response.json({}, { status: 413 });
 
-const successfulClefResponse = (
-    model: "clef" | "clef-flash",
-    {
-        questionCount,
-        missingLastAnswer = false,
-        probabilities,
-    }: {
-        questionCount?: number;
-        missingLastAnswer?: boolean;
-        probabilities?: Parameters<typeof completeReviewAnswers>[0];
-    } = {},
-) => {
-    const answers = Object.entries(completeReviewAnswers(probabilities));
-    const requestedAnswers = answers.slice(0, questionCount ?? answers.length);
-    const returnedAnswers = missingLastAnswer
-        ? requestedAnswers.slice(0, -1)
-        : requestedAnswers;
-
-    return Response.json({
-        success: true,
-        errors: [],
-        messages: [],
-        result: {
-            model,
-            answers: Object.fromEntries(
-                returnedAnswers.map(([, answer], index) => [`q${index}`, answer]),
-            ),
-            usage: { input_tokens: 7, output_tokens: 3 },
-        },
-    });
-};
-
 type RecordedRequest = {
     url: string;
     authorization: string | null;
@@ -82,8 +53,27 @@ type RecordedRequest = {
 
 const requestBody = (request: RecordedRequest) => JSON.parse(request.body);
 
+const missingClefAnswerResponse = (
+    model: "clef" | "clef-flash",
+    request: RecordedRequest,
+) => {
+    const questionIds = Object.keys(requestBody(request).questions);
+    return Response.json({
+        success: true,
+        errors: [],
+        messages: [],
+        result: {
+            model,
+            answers: Object.fromEntries(
+                questionIds.slice(0, -1).map((id) => [id, { type: "noul", noul: 0.1 }]),
+            ),
+            usage: { input_tokens: 1, output_tokens: 0 },
+        },
+    });
+};
+
 const captureHttp = (
-    responseFor: (index: number, request: RecordedRequest) => Response = () =>
+    responseFor: (index: number, request: RecordedRequest) => Response | Promise<Response> = () =>
         successfulResponse(),
     onRequest?: () => void,
 ) => {
@@ -110,24 +100,192 @@ const captureHttp = (
     return { requests, restore: () => fetch.mockRestore() };
 };
 
-const captureWarnings = (events?: string[]) => {
+const captureConsoleMessages = (
+    channel: "log" | "warn" | "error",
+    events?: string[],
+) => {
     const messages: string[] = [];
-    const warning = spyOn(console, "warn").mockImplementation((message) => {
+    const output = spyOn(console, channel).mockImplementation((message) => {
         messages.push(String(message));
-        events?.push("warning");
+        events?.push(channel === "warn" ? "warning" : channel);
     });
 
-    return { messages, restore: () => warning.mockRestore() };
+    return { messages, restore: () => output.mockRestore() };
+};
+
+const captureWarnings = (events?: string[]) => captureConsoleMessages("warn", events);
+
+const clefAnswerByWireId = (
+    probabilities: Parameters<typeof completeReviewAnswers>[0] = {},
+) => Object.fromEntries(
+    Object.values(completeReviewAnswers(probabilities)).map((answer, index) => [
+        `q${index}`,
+        answer.noul,
+    ]),
+);
+
+type ClefUsageResponder = (request: RecordedRequest) => Promise<Response>;
+type ClefResponseFor = (
+    index: number,
+    request: RecordedRequest,
+    respondWithUsageCounter: ClefUsageResponder,
+) => Response | Promise<Response>;
+type ClefHttpOptions = {
+    answerById?: Record<string, number>;
+    ceiling?: number;
+    inputTokenOverridesByState?: Record<string, readonly number[]>;
+    onRequest?: () => void;
+};
+
+const captureClefHttp = (
+    responseFor?: ClefResponseFor,
+    options: ClefHttpOptions = {},
+) => {
+    const transport = createClefTestTransport({
+        answerById: options.answerById ?? clefAnswerByWireId(),
+        ...(options.ceiling === undefined ? {} : { ceiling: options.ceiling }),
+        ...(options.inputTokenOverridesByState === undefined
+            ? {}
+            : { inputTokenOverridesByState: options.inputTokenOverridesByState }),
+    });
+    const fixtureBackedRequests: RecordedRequest[] = [];
+    const respondWithUsageCounter: ClefUsageResponder = async (request) => {
+        fixtureBackedRequests.push(request);
+        return transport.fetch(request.url, { body: request.body });
+    };
+    const http = captureHttp(
+        (index, request) => responseFor
+            ? responseFor(index, request, respondWithUsageCounter)
+            : respondWithUsageCounter(request),
+        options.onRequest,
+    );
+
+    return {
+        ...http,
+        fixtureBackedRequests,
+        fixtureRequests: transport.requests,
+    };
+};
+
+const clefReviewState = (request: RecordedRequest) => {
+    const state = requestBody(request).state;
+    if (typeof state !== "string") return undefined;
+
+    try {
+        const parsed = JSON.parse(state);
+        return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) &&
+                Array.isArray(parsed.review_paths)
+            ? parsed
+            : undefined;
+    } catch {
+        return undefined;
+    }
+};
+
+const logicalActualRequestKey = (request: RecordedRequest) => {
+    if (clefReviewState(request) === undefined) return undefined;
+    return `${requestBody(request).state}\n${JSON.stringify(requestBody(request).questions)}`;
+};
+
+// The actual state is sent at the start, repeat, and closing check of each completed evaluation.
+const createLogicalActualRequestTracker = () => {
+    const occurrences = new Map<string, number>();
+    let nextIndex = 0;
+
+    return (request: RecordedRequest) => {
+        const key = logicalActualRequestKey(request);
+        if (key === undefined) return undefined;
+
+        const occurrence = occurrences.get(key) ?? 0;
+        occurrences.set(key, occurrence + 1);
+        if (occurrence % 3 !== 0) return undefined;
+
+        const index = nextIndex;
+        nextIndex += 1;
+        return index;
+    };
+};
+
+const logicalActualRequests = (requests: readonly RecordedRequest[]) => {
+    const track = createLogicalActualRequestTracker();
+    return requests.filter((request) => track(request) !== undefined);
+};
+
+const isDetailRequest = (request: RecordedRequest) => {
+    const questions: unknown = requestBody(request).questions;
+    if (typeof questions !== "object" || questions === null || Array.isArray(questions)) {
+        return false;
+    }
+    return Object.values(questions).some((question: unknown) => {
+        if (typeof question !== "object" || question === null || !("instructions" in question)) {
+            return false;
+        }
+        const instructions = question.instructions;
+        return typeof instructions === "string" && instructions.includes("Evaluate only candidate");
+    });
+};
+
+const expectClefWireRequests = (
+    http: ReturnType<typeof captureClefHttp>,
+    model: "clef" | "clef-flash",
+    requireEveryRequestToUseUsageCounter = true,
+) => {
+    expect(http.requests.length).toBeGreaterThan(0);
+    expect(http.requests.every(({ url, authorization }) =>
+        url === `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/cloudflare/${model}` &&
+        authorization === `Bearer ${CLOUDFLARE_TOKEN}`
+    )).toBe(true);
+    for (const request of http.requests) {
+        const body = requestBody(request);
+        expect(body.model).toBe(model);
+        expect(typeof body.state).toBe("string");
+        const reviewState = clefReviewState(request);
+        if (reviewState !== undefined) {
+            expect(body.state).toBe(JSON.stringify(reviewState));
+            expect(typeof reviewState.review_source).toBe("string");
+        }
+        const questionIds = Object.keys(body.questions);
+        expect(questionIds.length).toBeGreaterThanOrEqual(1);
+        expect(questionIds.length).toBeLessThanOrEqual(64);
+        expect(questionIds).toEqual(questionIds.map((_, index) => `q${index}`));
+    }
+    expect(http.fixtureRequests.map(({ body }) => body)).toEqual(
+        http.fixtureBackedRequests.map(requestBody),
+    );
+    if (requireEveryRequestToUseUsageCounter) {
+        expect(http.fixtureBackedRequests).toEqual(http.requests);
+    }
+};
+
+const expectVerifiedQuestionCoverage = (
+    requestEvidence: ReviewResult["requestEvidence"],
+    questionIds: readonly string[],
+) => {
+    expect(requestEvidence?.flatMap(({ questionIds: batch }) => batch)).toEqual([...questionIds]);
+    expect(requestEvidence?.every(({ evidence }) =>
+        evidence.integrityStatus === "verified" &&
+        evidence.method === "cloudflare-clef-usage-plateau-v1"
+    )).toBe(true);
 };
 
 const expectProjectPartitionCoverage = (requests: readonly RecordedRequest[]) => {
-    const projectPaths = requests.map(
-        (request) => requestBody(request).state.review_paths,
-    );
+    const projectStates = requests.map((request) => {
+        const state = clefReviewState(request);
+        if (state === undefined) throw new Error("Expected a JSON-string Clef review state.");
+        return state;
+    });
+    const projectPaths = projectStates.map((state) => state.review_paths);
     const wholeProject = projectPaths[0];
     if (!wholeProject) {
         throw new Error("Expected the whole-project request.");
     }
+
+    const initialPartition = projectStates[1];
+    if (initialPartition === undefined) {
+        throw new Error("Expected the initial partitioned HTTP request.");
+    }
+    expect(initialPartition.review_scope).toBe("partition");
+    expect(projectStates.slice(1).every((state) => state.review_scope === "partition")).toBe(true);
 
     const finalPartitions = projectPaths.slice(2);
     expect([...wholeProject].sort()).toEqual([...PROJECT_FIXTURE_PATHS]);
@@ -523,7 +681,7 @@ test("an empty diff succeeds with Cloudflare selected and no credentials, warnin
     }
 });
 
-test("Cloudflare no-reviewable projects and ignored-only diffs pass without credentials, Clef warning, or HTTP", async () => {
+test("Cloudflare no-reviewable projects and ignored-only diffs pass without credentials, warnings, or HTTP", async () => {
     const http = captureHttp();
     const warnings = captureWarnings();
 
@@ -562,20 +720,19 @@ test("Cloudflare no-reviewable projects and ignored-only diffs pass without cred
         expect(ignoredDiff.changedPaths).toEqual([]);
         expect(await ignoredDiff.outcome).toEqual({ status: "PASS", exitCode: 0 });
         expect(http.requests).toHaveLength(0);
-        expect(warnings.messages).not.toContain(CLEF_WARNING_MESSAGE);
+        expect(warnings.messages).toEqual([
+            "SKIP source context for sensitive path: credentials.json",
+        ]);
     } finally {
         warnings.restore();
         http.restore();
     }
 });
 
-test("the CLI warns before sending a Cloudflare review and then succeeds", async () => {
+test("the CLI verifies a Cloudflare review without a completeness warning", async () => {
     const events: string[] = [];
     const warnings = captureWarnings(events);
-    const http = captureHttp(
-        () => successfulClefResponse("clef-flash"),
-        () => events.push("http"),
-    );
+    const http = captureClefHttp(undefined, { onRequest: () => events.push("http") });
 
     try {
         const outcome = await withTemporaryRepository((cwd) => {
@@ -594,22 +751,21 @@ test("the CLI warns before sending a Cloudflare review and then succeeds", async
         });
 
         expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-        expect(warnings.messages).toEqual([CLEF_WARNING_MESSAGE]);
-        expect(events).toEqual(["warning", "http"]);
-        expect(http.requests).toHaveLength(1);
+        expect(warnings.messages).toEqual([]);
+        expect(events).toHaveLength(http.requests.length);
+        expect(events.every((event) => event === "http")).toBe(true);
+        expect(logicalActualRequests(http.requests)).toHaveLength(1);
+        expectClefWireRequests(http, "clef-flash");
     } finally {
         warnings.restore();
         http.restore();
     }
 });
 
-test("the public API warns before sending a Cloudflare review and then succeeds", async () => {
+test("the public API verifies a Cloudflare review without a completeness warning", async () => {
     const events: string[] = [];
     const warnings = captureWarnings(events);
-    const http = captureHttp(
-        () => successfulClefResponse("clef"),
-        () => events.push("http"),
-    );
+    const http = captureClefHttp(undefined, { onRequest: () => events.push("http") });
 
     try {
         const outcome = await runReviewInTemporaryRepository("diff", {
@@ -617,9 +773,11 @@ test("the public API warns before sending a Cloudflare review and then succeeds"
         });
 
         expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-        expect(warnings.messages).toEqual([CLEF_WARNING_MESSAGE]);
-        expect(events).toEqual(["warning", "http"]);
-        expect(http.requests).toHaveLength(1);
+        expect(warnings.messages).toEqual([]);
+        expect(events).toHaveLength(http.requests.length);
+        expect(events.every((event) => event === "http")).toBe(true);
+        expect(logicalActualRequests(http.requests)).toHaveLength(1);
+        expectClefWireRequests(http, "clef");
     } finally {
         warnings.restore();
         http.restore();
@@ -628,8 +786,8 @@ test("the public API warns before sending a Cloudflare review and then succeeds"
 
 for (const model of ["clef", "clef-flash"] as const) {
     test(`${model} returns ERROR for a partial Cloudflare answer set`, async () => {
-        const http = captureHttp(() =>
-            successfulClefResponse(model, { missingLastAnswer: true }),
+        const http = captureClefHttp((_index, request) =>
+            missingClefAnswerResponse(model, request),
         );
         const warnings = captureWarnings();
 
@@ -641,8 +799,10 @@ for (const model of ["clef", "clef-flash"] as const) {
             expect(outcome.status).toBe("ERROR");
             expect(outcome.exitCode).toBe(2);
             expect(JSON.stringify(outcome)).not.toContain(CLOUDFLARE_TOKEN);
+            expect(logicalActualRequests(http.requests)).toHaveLength(1);
             expect(http.requests).toHaveLength(1);
-            expect(warnings.messages).toEqual([CLEF_WARNING_MESSAGE]);
+            expectClefWireRequests(http, model, false);
+            expect(warnings.messages).toEqual([]);
         } finally {
             warnings.restore();
             http.restore();
@@ -656,22 +816,20 @@ test("Cloudflare detail review succeeds with restored IDs and reports partial de
     };
 
     for (const detailFailure of [false, true]) {
-        const http = captureHttp((index) =>
-            successfulClefResponse("clef-flash", {
-                questionCount: index === 0 ? 20 : 1,
-                missingLastAnswer: detailFailure && index === 1,
-                probabilities,
-            }),
-        );
-        const warnings = captureWarnings();
-        const output: string[] = [];
-        const errors: string[] = [];
-        const log = spyOn(console, "log").mockImplementation((message) => {
-            output.push(String(message));
+        const events: string[] = [];
+        const trackActualRequest = createLogicalActualRequestTracker();
+        const http = captureClefHttp((_, request, respondWithUsageCounter) => {
+            const isLogicalFirst = trackActualRequest(request) !== undefined;
+            return detailFailure && isLogicalFirst && isDetailRequest(request)
+                ? missingClefAnswerResponse("clef-flash", request)
+                : respondWithUsageCounter(request);
+        }, {
+            answerById: clefAnswerByWireId(probabilities),
+            onRequest: () => events.push("http"),
         });
-        const error = spyOn(console, "error").mockImplementation((message) => {
-            errors.push(String(message));
-        });
+        const warnings = captureWarnings(events);
+        const output = captureConsoleMessages("log", events);
+        const errors = captureConsoleMessages("error", events);
 
         try {
             const outcome = await runReviewInTemporaryRepository(
@@ -680,41 +838,51 @@ test("Cloudflare detail review succeeds with restored IDs and reports partial de
                 "all",
             );
 
-            expect(http.requests).toHaveLength(2);
-            expect(
-                warnings.messages.filter((message) => message === CLEF_WARNING_MESSAGE),
-            ).toHaveLength(1);
-            if (detailFailure) {
-                expect(outcome.status).toBe("ERROR");
-                expect(outcome.exitCode).toBe(2);
-                expect(errors).toContain(
-                    "Local detail API failed; raw error details are omitted.",
-                );
-            } else {
-                expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-                expect(output).toContain("  Local result: WARN; p=0.840");
-            }
-
-            const detailRequest = http.requests[1];
-            if (!detailRequest) {
+            const actualRequests = logicalActualRequests(http.requests);
+            expect(actualRequests).toHaveLength(2);
+            const detailRequest = actualRequests.find(isDetailRequest);
+            if (detailRequest === undefined) {
                 throw new Error("Expected the detail HTTP request.");
             }
-            const detailQuestions = JSON.parse(detailRequest.body).questions;
+            expectClefWireRequests(http, "clef-flash", !detailFailure);
+            if (detailFailure) {
+                expect(outcome).toEqual({
+                    status: "ERROR",
+                    exitCode: 2,
+                    message: "Review request failed: Detail review request failed.",
+                });
+                expect(warnings.messages).toEqual([]);
+                expect(output.messages).toEqual([]);
+                expect(errors.messages).toEqual([]);
+                expect(events.every((event) => event === "http")).toBe(true);
+            } else {
+                expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+                expect(warnings.messages).toEqual([
+                    "WARN      F01_SHARED_MUTABLE_STATE: 0.840",
+                    "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.840",
+                ]);
+                expect(output.messages).toContain("  Local result: WARN; p=0.840");
+                expect(errors.messages).toEqual([]);
+                expect(events.indexOf("log")).toBeGreaterThan(events.lastIndexOf("http"));
+                expect(events.indexOf("warning")).toBeGreaterThan(events.lastIndexOf("http"));
+            }
+
+            const detailQuestions = requestBody(detailRequest).questions;
             expect(Object.keys(detailQuestions)).toEqual(["q0"]);
             expect(detailQuestions.q0.instructions).toContain(
                 "Evaluate only candidate",
             );
         } finally {
-            error.mockRestore();
-            log.mockRestore();
+            errors.restore();
+            output.restore();
             warnings.restore();
             http.restore();
         }
     }
 });
 
-test("nonempty Cloudflare sources send review requests with or without details", async () => {
-    const http = captureHttp(() => successfulClefResponse("clef-flash"));
+test("nonempty Cloudflare sources send verified requests with or without details", async () => {
+    const http = captureClefHttp();
     const warnings = captureWarnings();
 
     try {
@@ -730,18 +898,9 @@ test("nonempty Cloudflare sources send review requests with or without details",
             }
         }
 
-        expect(http.requests).toHaveLength(8);
-        expect(
-            http.requests.map(({ url, authorization }) => ({ url, authorization })),
-        ).toEqual(
-            Array.from({ length: 8 }, () => ({
-                url: `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai/run/@cf/cloudflare/clef-flash`,
-                authorization: `Bearer ${CLOUDFLARE_TOKEN}`,
-            })),
-        );
-        expect(warnings.messages).toEqual(
-            Array.from({ length: 8 }, () => CLEF_WARNING_MESSAGE),
-        );
+        expect(logicalActualRequests(http.requests)).toHaveLength(8);
+        expectClefWireRequests(http, "clef-flash");
+        expect(warnings.messages).toEqual([]);
     } finally {
         warnings.restore();
         http.restore();
@@ -751,47 +910,51 @@ test("nonempty Cloudflare sources send review requests with or without details",
 for (const model of ["clef", "clef-flash"] as const) {
     test(`${model} recursively partitions HTTP 413 projects without losing paths`, async () => {
         for (const failedLeaf of [false, true]) {
-            const http = captureHttp((index) => {
-                if (index < 2) {
+            const trackActualRequest = createLogicalActualRequestTracker();
+            const events: string[] = [];
+            const http = captureClefHttp((_, request, respondWithUsageCounter) => {
+                const logicalIndex = trackActualRequest(request);
+                if (logicalIndex !== undefined && logicalIndex < 2) {
                     return cloudflareBodyLimitResponse();
                 }
-                return failedLeaf && index === 3
-                    ? successfulClefResponse(model, { missingLastAnswer: true })
-                    : successfulClefResponse(model);
-            });
+                if (failedLeaf && logicalIndex === 5) {
+                    return missingClefAnswerResponse(model, request);
+                }
+                return respondWithUsageCounter(request);
+            }, { onRequest: () => events.push("http") });
             const warnings = captureWarnings();
+            const log = captureConsoleMessages("log", events);
 
             try {
                 const outcome = await runReviewInTemporaryRepository("project", {
                     provider: cloudflareProviderFor(model),
                 });
 
-                expect(http.requests).toHaveLength(6);
-                expectProjectPartitionCoverage(http.requests);
-                expect(
-                    warnings.messages.filter(
-                        (message) =>
-                            message === PROJECT_BODY_LIMIT_WARNING ||
-                            message === PARTITION_BODY_LIMIT_WARNING,
-                    ),
-                ).toEqual([
+                const actualRequests = logicalActualRequests(http.requests);
+                expect(actualRequests).toHaveLength(6);
+                expectProjectPartitionCoverage(actualRequests);
+                expect(http.requests.length - http.fixtureBackedRequests.length).toBe(
+                    failedLeaf ? 3 : 2,
+                );
+                expectClefWireRequests(http, model, false);
+                expect(warnings.messages).toEqual([
                     PROJECT_BODY_LIMIT_WARNING,
                     PARTITION_BODY_LIMIT_WARNING,
                 ]);
-                expect(
-                    warnings.messages.filter((message) => message === CLEF_WARNING_MESSAGE),
-                ).toHaveLength(1);
                 if (failedLeaf) {
                     expect(outcome).toEqual({
                         status: "ERROR",
                         exitCode: 2,
                         message:
-                            "Partitioned project review: ERROR; 3 completed, 1 incomplete, 0 BLOCK partition(s).",
+                            "Review request failed: Audit evaluation incomplete: 1 partition(s) failed.",
                     });
+                    expect(events.every((event) => event === "http")).toBe(true);
                 } else {
                     expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+                    expect(events.indexOf("log")).toBeGreaterThan(events.lastIndexOf("http"));
                 }
             } finally {
+                log.restore();
                 warnings.restore();
                 http.restore();
             }
@@ -800,7 +963,7 @@ for (const model of ["clef", "clef-flash"] as const) {
 }
 
 test("a single-file project and a diff stop after HTTP 413 without partitioning", async () => {
-    const projectHttp = captureHttp(() => cloudflareBodyLimitResponse());
+    const projectHttp = captureClefHttp(() => cloudflareBodyLimitResponse());
     const projectWarnings = captureWarnings();
 
     try {
@@ -824,18 +987,16 @@ test("a single-file project and a diff stop after HTTP 413 without partitioning"
         expect(projectOutcome.message).toContain(
             '["single.ts"] cannot be split further without truncating a file.',
         );
+        expect(logicalActualRequests(projectHttp.requests)).toHaveLength(1);
         expect(projectHttp.requests).toHaveLength(1);
-        expect(
-            projectWarnings.messages.some((message) =>
-                message.startsWith("Project request body size limit exceeded"),
-            ),
-        ).toBe(false);
+        expectClefWireRequests(projectHttp, "clef-flash", false);
+        expect(projectWarnings.messages).toEqual([]);
     } finally {
         projectWarnings.restore();
         projectHttp.restore();
     }
 
-    const diffHttp = captureHttp(() => cloudflareBodyLimitResponse());
+    const diffHttp = captureClefHttp(() => cloudflareBodyLimitResponse());
     const diffWarnings = captureWarnings();
     try {
         const diffOutcome = await runReviewInTemporaryRepository("diff", {
@@ -847,15 +1008,67 @@ test("a single-file project and a diff stop after HTTP 413 without partitioning"
         }
         expect(diffOutcome.exitCode).toBe(2);
         expect(diffOutcome.message).toContain("HTTP 413");
+        expect(logicalActualRequests(diffHttp.requests)).toHaveLength(1);
         expect(diffHttp.requests).toHaveLength(1);
-        expect(
-            diffWarnings.messages.some((message) =>
-                message.startsWith("Project request body size limit exceeded"),
-            ),
-        ).toBe(false);
+        expectClefWireRequests(diffHttp, "clef-flash", false);
+        expect(diffWarnings.messages).toEqual([]);
     } finally {
         diffWarnings.restore();
         diffHttp.restore();
+    }
+});
+
+test("Clef retries an InputLimit project as partitions and buffers ordinary logs until verified", async () => {
+    const usageCeiling = 50_000;
+    const inputTokenOverridesByState: Record<string, readonly number[]> = {};
+    const trackActualRequest = createLogicalActualRequestTracker();
+    const events: string[] = [];
+    const http = captureClefHttp((_, request, respondWithUsageCounter) => {
+        if (trackActualRequest(request) === 0) {
+            const state = requestBody(request).state;
+            if (typeof state !== "string") {
+                throw new Error("Expected the whole-project Clef state to be a JSON string.");
+            }
+            inputTokenOverridesByState[state] = [usageCeiling, usageCeiling];
+        }
+        return respondWithUsageCounter(request);
+    }, {
+        ceiling: usageCeiling,
+        inputTokenOverridesByState,
+        onRequest: () => events.push("http"),
+    });
+    const warnings = captureWarnings();
+    const output = captureConsoleMessages("log", events);
+
+    try {
+        const outcome = await runReviewInTemporaryRepository("project", {
+            provider: cloudflareProvider,
+        });
+
+        expect(warnings.messages).toEqual([PROJECT_TOKEN_LIMIT_WARNING]);
+        const actualRequests = logicalActualRequests(http.requests);
+        expect(actualRequests).toHaveLength(4);
+        const actualStates = actualRequests.map(clefReviewState);
+        const wholeProjectState = actualStates[0];
+        if (wholeProjectState === undefined) {
+            throw new Error("Expected the initial whole-project Clef request.");
+        }
+        expect(wholeProjectState.review_paths).toEqual([...PROJECT_FIXTURE_PATHS]);
+        expect(wholeProjectState.review_scope).toBeUndefined();
+        const partitionStates = actualStates.slice(1);
+        expect(partitionStates.every((state) => state?.review_scope === "partition")).toBe(true);
+        const partitionPaths = partitionStates.map((state) => state?.review_paths ?? []);
+        expect(partitionPaths.map((paths) => paths.length).sort()).toEqual([1, 1, 2]);
+        expect(partitionPaths.flat().sort()).toEqual([...PROJECT_FIXTURE_PATHS]);
+        expect(new Set(partitionPaths.flat()).size).toBe(PROJECT_FIXTURE_PATHS.length);
+        expectClefWireRequests(http, "clef-flash");
+        expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+        expect(output.messages.length).toBeGreaterThan(0);
+        expect(events.indexOf("log")).toBeGreaterThan(events.lastIndexOf("http"));
+    } finally {
+        output.restore();
+        warnings.restore();
+        http.restore();
     }
 });
 
@@ -865,27 +1078,26 @@ test("detail batches split on HTTP 413 and report a single-question failure", as
     };
 
     for (const singleQuestionFails of [false, true]) {
-        const http = captureHttp((index, request) => {
-            if (
-                index === 1 ||
-                (singleQuestionFails && (index === 2 || index === 3))
-            ) {
-                return cloudflareBodyLimitResponse();
+        const trackActualRequest = createLogicalActualRequestTracker();
+        let detailRequestIndex = 0;
+        const events: string[] = [];
+        const http = captureClefHttp((_, request, respondWithUsageCounter) => {
+            const logicalIndex = trackActualRequest(request);
+            if (logicalIndex !== undefined && isDetailRequest(request)) {
+                const detailIndex = detailRequestIndex;
+                detailRequestIndex += 1;
+                if (detailIndex === 0 || singleQuestionFails && detailIndex < 3) {
+                    return cloudflareBodyLimitResponse();
+                }
             }
-
-            const questionCount = index === 0
-                ? 20
-                : Object.keys(requestBody(request).questions).length;
-            return successfulClefResponse("clef-flash", {
-                questionCount,
-                probabilities,
-            });
+            return respondWithUsageCounter(request);
+        }, {
+            answerById: clefAnswerByWireId(probabilities),
+            onRequest: () => events.push("http"),
         });
-        const warnings = captureWarnings();
-        const errors: string[] = [];
-        const error = spyOn(console, "error").mockImplementation((message) => {
-            errors.push(String(message));
-        });
+        const warnings = captureWarnings(events);
+        const output = captureConsoleMessages("log", events);
+        const errors = captureConsoleMessages("error", events);
 
         try {
             const outcome = await runReviewInTemporaryRepository(
@@ -894,36 +1106,44 @@ test("detail batches split on HTTP 413 and report a single-question failure", as
                 "all",
             );
 
-            const questionCounts = http.requests.slice(1).map((request) =>
+            const detailRequests = logicalActualRequests(http.requests).filter(isDetailRequest);
+            const questionCounts = detailRequests.map((request) =>
                 Object.keys(requestBody(request).questions).length,
             );
             expect(questionCounts).toEqual(
                 singleQuestionFails ? [4, 2, 1, 1, 2] : [4, 2, 2],
             );
-            expect(
-                warnings.messages.filter((message) => message === CLEF_WARNING_MESSAGE),
-            ).toHaveLength(1);
+            expectClefWireRequests(http, "clef-flash", false);
             if (singleQuestionFails) {
-                expect(outcome.status).toBe("ERROR");
-                expect(outcome.exitCode).toBe(2);
-                expect(errors).toContain(
-                    "Local detail API failed; raw error details are omitted.",
-                );
+                expect(outcome).toEqual({
+                    status: "ERROR",
+                    exitCode: 2,
+                    message: "Review request failed: Detail review request failed.",
+                });
+                expect(warnings.messages).toEqual([]);
+                expect(output.messages).toEqual([]);
+                expect(errors.messages).toEqual([]);
+                expect(events.every((event) => event === "http")).toBe(true);
             } else {
                 expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-                expect(
-                    errors.some((message) => message.includes("Partition result: ERROR.")),
-                ).toBe(false);
+                expect(warnings.messages).toEqual([
+                    "WARN      F01_SHARED_MUTABLE_STATE: 0.840",
+                    "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.840",
+                ]);
+                expect(errors.messages).toEqual([]);
+                expect(events.indexOf("log")).toBeGreaterThan(events.lastIndexOf("http"));
+                expect(events.indexOf("warning")).toBeGreaterThan(events.lastIndexOf("http"));
             }
         } finally {
-            error.mockRestore();
+            errors.restore();
+            output.restore();
             warnings.restore();
             http.restore();
         }
     }
 });
 
-test("partitioned and colon-ID detail requests succeed for both Clef models", async () => {
+test("partitioned and colon-ID detail requests preserve verified answers for both Clef models", async () => {
     const input = withTemporaryRepository((cwd) => {
         prepareReviewSource(cwd, "project");
         return collectReviewInput(cwd, "project");
@@ -935,9 +1155,7 @@ test("partitioned and colon-ID detail requests succeed for both Clef models", as
     } as const;
 
     for (const model of ["clef", "clef-flash"] as const) {
-        const http = captureHttp((index) =>
-            successfulClefResponse(model, { questionCount: index === 0 ? 20 : 1 }),
-        );
+        const http = captureClefHttp();
         const request = createReviewRequest({ provider: cloudflareProviderFor(model) });
 
         try {
@@ -957,22 +1175,95 @@ test("partitioned and colon-ID detail requests succeed for both Clef models", as
             );
             expect(partitioned.answers["F01_SHARED_MUTABLE_STATE"]).toEqual({ noul: 0.1 });
             expect(partitioned.answers).not.toHaveProperty("q0");
-            expect(detail).toEqual({
+            expectVerifiedQuestionCoverage(
+                partitioned.requestEvidence,
+                Object.keys(completeReviewAnswers()),
+            );
+            expect(detail).toMatchObject({
                 model,
                 answers: { [detailQuestionId]: { noul: 0.1 } },
-                usage: { input_tokens: 7, output_tokens: 3 },
             });
-            expect(http.requests).toHaveLength(2);
+            expectVerifiedQuestionCoverage(detail.requestEvidence, [detailQuestionId]);
+            expect(detail.usage.input_tokens).toBeGreaterThan(0);
+            expect(detail.usage.output_tokens).toBeGreaterThan(0);
 
-            const partitionRequest = http.requests[0];
-            const detailRequest = http.requests[1];
+            const actualRequests = logicalActualRequests(http.requests);
+            expect(actualRequests).toHaveLength(2);
+            expectClefWireRequests(http, model);
+            const partitionRequest = actualRequests[0];
+            const detailRequest = actualRequests[1];
             if (!partitionRequest || !detailRequest) {
                 throw new Error("Expected partitioned and detail HTTP requests.");
             }
-            expect(JSON.parse(partitionRequest.body).state.review_scope).toBe("partition");
-            expect(JSON.parse(detailRequest.body).questions).toEqual({
-                q0: detailQuestion,
+            const partitionState = clefReviewState(partitionRequest);
+            if (partitionState === undefined) {
+                throw new Error("Expected a string-serialized partition state.");
+            }
+            expect(partitionState.review_scope).toBe("partition");
+            expect(requestBody(detailRequest).questions).toEqual({ q0: detailQuestion });
+        } finally {
+            http.restore();
+        }
+    }
+});
+
+test("Clef detail question coverage is complete across the 64-question wire batches", async () => {
+    const input = withTemporaryRepository((cwd) => {
+        prepareReviewSource(cwd, "project");
+        return collectReviewInput(cwd, "project");
+    });
+    const questionIds = Array.from({ length: 65 }, (_, index) => `detail-question-${index}`);
+    const questionOverride = Object.fromEntries(questionIds.map((id, index) => [id, {
+        type: "noul" as const,
+        instructions: `Evaluate detail candidate ${index}.`,
+    }]));
+    const answerById = Object.fromEntries(
+        Array.from({ length: 64 }, (_, index) => [`q${index}`, 0.1]),
+    );
+
+    for (const model of ["clef", "clef-flash"] as const) {
+        const http = captureClefHttp(undefined, { answerById });
+        const request = createReviewRequest({ provider: cloudflareProviderFor(model) });
+
+        try {
+            const result = await request(
+                input,
+                { partitioned: false },
+                {
+                    questionOverride,
+                    detailFocusPolicy: "Evaluate only each selected detail candidate.",
+                },
+            );
+
+            expect(result.answers).toEqual(
+                Object.fromEntries(questionIds.map((id) => [id, { noul: 0.1 }])),
+            );
+            expect(result.requestEvidence?.map(({ questionIds: batch }) => batch)).toEqual([
+                questionIds.slice(0, 64),
+                questionIds.slice(64),
+            ]);
+            expectVerifiedQuestionCoverage(result.requestEvidence, questionIds);
+            const actualUsage = result.requestEvidence?.map(({ evidence }) => {
+                const sample = evidence.usage.find(({ stage }) => stage === "actual-1");
+                if (sample === undefined) {
+                    throw new Error("Expected measured usage for every actual detail batch.");
+                }
+                return sample;
             });
+            if (actualUsage === undefined) {
+                throw new Error("Expected verified detail batch evidence.");
+            }
+            expect(result.usage).toEqual({
+                input_tokens: actualUsage.reduce((sum, sample) => sum + sample.inputTokens, 0),
+                output_tokens: actualUsage.reduce((sum, sample) => sum + sample.outputTokens, 0),
+            });
+
+            const actualRequests = logicalActualRequests(http.requests);
+            expect(actualRequests).toHaveLength(2);
+            expect(actualRequests.map((request) =>
+                Object.keys(requestBody(request).questions).length,
+            )).toEqual([64, 1]);
+            expectClefWireRequests(http, model);
         } finally {
             http.restore();
         }
@@ -1028,7 +1319,7 @@ test("CLI help and version bypass invalid provider configuration without credent
     const version = runCli(["--version"], { environment });
     const http = captureHttp();
     const warnings = captureWarnings();
-    const log = spyOn(console, "log").mockImplementation(() => {});
+    const log = captureConsoleMessages("log");
 
     try {
         const helpOutcome = await main(["--help"], PROJECT_ROOT, undefined, environment);
@@ -1047,7 +1338,7 @@ test("CLI help and version bypass invalid provider configuration without credent
         expect(help.stdout + version.stdout).not.toContain(TYPESAFE_KEY);
         expect(help.stdout + version.stdout).not.toContain(CLOUDFLARE_TOKEN);
     } finally {
-        log.mockRestore();
+        log.restore();
         warnings.restore();
         http.restore();
     }

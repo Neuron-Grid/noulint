@@ -81,7 +81,7 @@ The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper
 
 ## Configure the API endpoint and key
 
-`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. **TypeSafe/Jev and Cloudflare Clef/Clef-flash are available. Clef may silently truncate input; PASS does not guarantee that all supplied source was evaluated.**
+`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. **TypeSafe/Jev and Cloudflare Clef/Clef-flash are available. Clef requires Noulint's runtime integrity checks; incomplete or unverifiable audits return ERROR. Input integrity and model accuracy are separate concerns.**
 
 By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY`. The model remains `jev-latest`. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`. The source commands use `bun --no-env-file`; putting credentials in `.env` alone does not configure the CLI.
 
@@ -130,7 +130,9 @@ NOULINT_PROVIDER=cloudflare noulint --project
 NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --project
 ```
 
-Each nonempty Clef review prints a warning before sending: input completeness is not verified, and PASS does not guarantee full-source evaluation. The adapter sends the collected state without further truncation and rejects JSON bodies above 13 MiB before HTTP. This is a transport-size cap, not a token budget or completeness guarantee. Empty targets still succeed without credentials, HTTP or this warning.
+Each nonempty Clef review fixes an immutable input snapshot and rule manifest before evaluation. Noulint tracks scope/rule obligations through evaluation and aggregation, rejects incomplete responses, and checks input usage with repeated differential probes. Missing, duplicate, unknown, saturated or unverifiable obligations yield ERROR; normal verdicts are withheld until all checks finish. Empty targets still succeed without credentials or HTTP.
+
+Integrity checks make additional billable requests. Including the original actual request, each logical evaluation uses up to 29 requests for a cold question-set calibration and 12 for a cached set. The cache is local to one evaluator and is not retained across CLI runs. Partitioning and details add evaluations. The 13 MiB per-body cap bounds traffic, not tokens or total cost. Displayed result tokens cover the adopted actual response, not all probes; internal evidence records probe usage. Read the [integrity model and limits](docs/decision-providers.md#runtime-audit-integrity) before enabling Clef.
 
 ### Programmatic use
 
@@ -150,7 +152,7 @@ const outcome = await runReview({
 process.exitCode = outcome.exitCode;
 ```
 
-The TypeSafe provider also accepts `apiUrl`. The Cloudflare shape is `{ name: "cloudflare", accountId, apiToken, model: "clef" }`, with the same completeness warning and body-size cap as the CLI. `ReviewProvider` and `ClefModel` are named type exports. Legacy top-level `apiKey`, `apiUrl`, and `apiKeyEnvironmentVariable` remain TypeSafe options; combining any of them with `provider` is an error.
+The TypeSafe provider also accepts `apiUrl`. The Cloudflare shape is `{ name: "cloudflare", accountId, apiToken, model: "clef" }`, with the same fail-closed integrity checks and body-size cap as the CLI. `ReviewProvider` and `ClefModel` are named type exports. Legacy top-level `apiKey`, `apiUrl`, and `apiKeyEnvironmentVariable` remain TypeSafe options; combining any of them with `provider` is an error.
 
 ## Usage
 
@@ -172,7 +174,7 @@ The project review starts with tracked files and non-ignored untracked files fro
 
 For TypeSafe, `--project` sends all reviewable files together first. Only an HTTP `400` response with `detail.error_type` set to `max_tokens_exceeded` triggers automatic partitioning. Each directory stays intact if it fits; only oversized groups split into subdirectories. Files directly in a directory stay together, and flat file groups are bisected when needed. A single oversized file is reported as incomplete, never truncated. Diff reviews do not use this fallback.
 
-Clef sends the collected project in one request within its body-size cap. It does not use TypeSafe's token-limit fallback, and HTTP 413 is an error, not a token-partitioning signal. Hosted Clef may truncate the input without notification.
+Clef first evaluates the complete project with integrity probes. Actual or actual-plus-suffix usage reaching the observed ceiling triggers file-group partitioning; an actual-request body overflow or HTTP 413 also permits partitioning, without calling it a token error. Probe-only saturation and inconsistent increments are ERROR, not partition signals. Every leaf must pass its own integrity checks and discharge its planned obligations exactly once. Unknown or unstable usage disables the evaluator for that run. A single oversized file and oversized diffs return ERROR, rather than dropping bytes.
 
 Partitioned reviews require extra API requests and are not equivalent to a whole-project review: relationships across partitions are not evaluated together. Each partition prints its file paths, per-question scores, and result. The final summary counts completed, incomplete, and BLOCK partitions.
 
@@ -255,7 +257,7 @@ Locations come from additional Noul evaluations of candidates built from the sav
 
 N does not cap API requests, extra questions, files, locations, or cost. A single judgment can require multiple questions and requests. `all` and larger limits can increase cost and runtime.
 
-Detail batches initially contain at most 16 questions from one scope for either provider. For TypeSafe, only an exact `max_tokens_exceeded` error bisects a question batch; a single-question overflow is an API failure. Noulint does not further truncate context to obtain a location. Clef detail requests use the same body-size cap and completeness limitations as normal reviews; API or validation failures yield ERROR.
+Detail batches initially contain at most 16 questions from one scope for either provider. For TypeSafe, only an exact `max_tokens_exceeded` error bisects a question batch; a single-question overflow is an API failure. Noulint does not further truncate context to obtain a location. Clef details use the same integrity gate as normal reviews and track a separate fixed plan for all selected candidate questions. Confirmed input/body limits permit question-batch bisection; a failed single-question request, unsupported coverage, missing evidence or incomplete aggregation yields ERROR.
 
 ## Results and exit codes
 
@@ -276,7 +278,7 @@ Only `BLOCK` exits with status `1`. The thresholds are Noulint policy rather tha
 
 Partition scores are not averaged. Any incomplete partition takes precedence over BLOCK and yields exit code `2`. If all partitions complete, any BLOCK yields `1`; otherwise the command exits with `0`.
 
-A `--details` local BLOCK alone does not produce exit code `1`, and a local PASS does not clear a normal BLOCK. Failed or invalid detail API responses preserve completed normal results and details but yield `2`. An incomplete normal review takes precedence over detail errors. Unlocated findings, unsupported input, and judgments omitted by count keep the normal exit code.
+A `--details` local BLOCK alone does not produce exit code `1`, and a local PASS does not clear a normal BLOCK. Failed or invalid detail API responses yield `2`. TypeSafe preserves completed normal results and details; Clef withholds normal reports until the entire planned audit succeeds. An incomplete normal review takes precedence over detail errors. Unlocated findings and judgments omitted by count keep the normal exit code. Unsupported detail coverage is ERROR for Clef; TypeSafe retains its existing unsupported reporting.
 
 ## Privacy and data sent to the API
 
@@ -285,12 +287,12 @@ Reviews send the review target and related code to the selected provider: TypeSa
 - reviewable file paths;
 - in diff modes, Git's UTF-8 diff output after excluding ignored paths (unstaged by default, cached with `--staged`);
 - in project mode, all reviewable, non-ignored source files without the per-file or total source-context truncation used by diff reviews;
-- for diff reviews, related source context up to 128 KiB per file and 512 KiB in total;
+- for TypeSafe diff reviews, related source context up to 128 KiB per file and 512 KiB in total; Clef retains the complete collected context and rejects invalid UTF-8 or unreadable/unsupported source;
 - the evaluation policy and Functional/SOLID questions.
 
 The diff and source code leave the local machine and are processed by the configured API. Setting `NOULINT_API_URL` changes where the code and its configured API key are sent. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Noulint.
 
-Paths matched by Git ignore rules are excluded before source contents or diff text are collected. Paths named like `.env`, credentials, private keys, keystores, and secret files are also excluded from source-context and project-source collection. Common lockfiles, generated directories, minified files, and binary files are skipped there. Working-tree symlinks are skipped; staged context reads index entries, which can include a symlink's link text without following it.
+Paths matched by Git ignore rules are excluded before source contents or diff text are collected. Paths named like `.env`, credentials, private keys, keystores, and secret files are also excluded from source-context and project-source collection. Common lockfiles, generated directories, minified files, and binary files are skipped there. Working-tree symlinks are not followed; Clef treats unsupported or unreadable selected source as ERROR, including a project containing only unsupported files. TypeSafe retains its skip behavior. Staged context reads index entries, which can include a symlink's link text without following it. Clef disables external diff and textconv transformations and strictly decodes the collected bytes as UTF-8.
 
 The filename-based sensitive/generated exclusions apply to supplementary source and project source, not to diff text. A non-ignored tracked file's diff can still contain sensitive or generated content. Ignore filtering is not a substitute for secret scanning: inspect `git diff` or `git diff --cached` before sending it, and do not place credentials in otherwise reviewable source files.
 
@@ -305,12 +307,14 @@ The TypeSafe SDK is configured with logging disabled. Noulint does not print the
 | Path | Status |
 | --- | --- |
 | TypeSafe / TypeSafe-compatible HTTPS endpoints | SDK-backed reviews with strict response validation; existing partitioning and details are retained. |
-| Cloudflare Clef / Clef-flash | REST-backed project, diff and detail reviews with strict response validation. Input completeness is not guaranteed. |
+| Cloudflare Clef / Clef-flash | REST-backed project, diff and detail reviews with snapshot, rule, runtime usage and aggregation checks. Unverified audits fail closed. |
 | Clef live verification | Short text and structured-state diagnostics succeeded for both models on 2026-10-08. Authenticated model-schema requests still document state truncation and expose no completeness control. These checks do not verify source-review completeness or model quality. |
 
-Clef's published schema allows automatic truncation of long state. Neither the response nor its token usage proves that all input was evaluated. No byte or character limit is treated as a token guarantee. This limitation applies to diffs, projects and detail questions. Noulint does not require a provider completeness guarantee to use Clef. PASS and exit code 0 summarize returned judgments; they do not certify full-source evaluation.
+Clef's published schema allows automatic truncation of long state. A single response or token count cannot establish input integrity. Noulint observes a growing-to-saturated usage curve with the same questions, rechecks cached ceilings, and requires stable baseline, actual and actual-plus-probe counts below that ceiling. Only unpadded actual answers are adopted. No advertised window, character/token estimate or public tokenizer equivalence determines acceptance.
 
-Changing to Flash or reducing the file size does not establish a guaranteed Hosted REST input budget. The 13 MiB body cap only bounds request size. The [maintainer record](docs/decision-providers.md) describes the current contract and the unresolved provider-side limitations.
+These checks rely on the empirically tested model that usage counts effective input tokens up to a stable truncation ceiling. Arbitrary content-dependent preprocessing or misleading service accounting can evade them. Cloudflare's formal guarantee is not required; Noulint's checks are. PASS is still a model judgment, not proof of semantic correctness. The new differential protocol has not been tested against the live service in this change.
+
+Changing to Flash or reducing the file size does not establish a guaranteed Hosted REST input budget. The 13 MiB body cap only bounds request size. The [maintainer record](docs/decision-providers.md#runtime-audit-integrity) describes the current integrity contract, evidence and residual risks.
 
 Both normal Clef reviews and internal probes use the fixed `api.cloudflare.com` host, reject redirects and do not retry POSTs. The internal probe retains its separate 16 KiB cap and is not exposed through `runReview` or the CLI. Normal Clef reviews send source content to Cloudflare and never fall back to TypeSafe. The [maintainer record](docs/decision-providers.md) separates the current implementation from unresolved work.
 

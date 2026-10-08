@@ -1,6 +1,6 @@
 # 両サービスの回答は共有できるが、HTTPと入力上限は別に扱う
 
-最新の採用方針は、Cloudflareの入力完全性保証を利用条件にせず、Clef/Flashを警告付きで利用することです。通常評価のREST経路を接続し、13 MiBのbodyサイズ制限と厳密な回答検証を適用します。これはユーザーの明示的な方針変更であり、完全性保証が得られたという意味ではありません。回答型の互換性や接続成功だけでは、ソースレビューの完全性は保証できません。
+現行の採用方針は[Current decision: runtime integrity](#current-decision-runtime-integrity)です。Cloudflareによる正式な完全性保証は不要ですが、Noulint自身のSource / Rule / Evaluation / Aggregation検証は必須です。検証不能ならERRORにします。正式保証待ちの旧停止条件と、警告のみで続行する中間方針はどちらも撤回されました。以下の日付付き記録は当時の調査・判断であり、現行要件ではありません。
 
 状態: 調査・実装判断の履歴。初回調査日: 2026-10-07、更新日: 2026-10-08。初回のコード参照基準は`599928e`の未コミット作業ツリーです。最新の再調査は`405fe62`で、開始時はクリーンでした。現行仕様は概要の冒頭、最新結果は本書末尾を参照してください。設計の概要は[decision-providers.md](decision-providers.md)、実装順序は[実装計画](decision-provider-implementation-plan.md)を参照してください。
 
@@ -283,7 +283,9 @@ CLI・公開API・無対象・分割・詳細の回帰を追加し、HTTP境界�
 
 ### Cloudflareへの確認事項と再開条件
 
-Hosted RESTで次のいずれかを確認する必要があります。現状では、通常・差分・詳細のどれにも非空ソースを安全に送れる数値予算を設定できません。
+**旧前提の記録: 以下の契約を実装再開の必須条件にする要件は撤回済みです。** 現行の停止条件は[Noulint側の実行時検証](#current-decision-runtime-integrity)です。次の照会項目は将来の簡素化候補として残します。
+
+当時はHosted RESTで次のいずれかを確認する必要があると判断しました。現状では、通常・差分・詳細のどれにも非空ソースを安全に送れる数値予算を設定できません。
 
 - **切り詰め拒否の契約:** 両モデルで有効な要求形式と、state・質問・内部promptの合計超過を黙って切り詰めずエラーにする保証。未対応オプションが無視されないことも確認します。
 - **確実な検出の契約:** モデルの推測回答ではなく、サービスの前処理がstateや質問の欠落を通知する応答フィールドと意味。欠落・通知不備はERRORにする必要があります。
@@ -295,10 +297,44 @@ Hosted RESTで次のいずれかを確認する必要があります。現状で
 
 ## 2026-10-08 完全性保証を利用条件にしない方針へ変更
 
+**中間方針の履歴です。警告だけで続行する下記実装も、現在は実行時fail-closed検証へ置き換えています。**
+
 上記調査の後、ユーザーは「Cloudflareが契約として入力完全性を保証しないように修正」「typesafe ai jevとcloudflare clefが使えりゃいよ」と指定しました。これを、完全性を保証しないことを明示したうえでClefを利用できるようにする方針変更として採用しました。Cloudflareの仕様が変わったわけではありません。
 
 通常レビューを`createClefEvaluator`へ接続し、`createClefProbe`とは送信量の上限だけを分けてREST処理を共有します。通常bodyは13 MiB、probeは16 KiBです。13 MiBはモデルの入力schemaに記載されたrequest body上限で、token数や切り詰め防止の保証ではありません。アダプターは収集済みstateを追加で切り詰めず送ります。既存の差分補足context上限は変更しません。
 
 通常・差分・詳細のどれも、対象のあるCloudflareレビューでは送信前に完全性警告を1回出します。PASSは検証済みの返却判断を既存閾値で集計した結果に限り、全文評価済みとは表現しません。回答欠落・不正値・HTTP失敗・body超過は引き続きERRORです。独自のtoken分割やHTTP 413からの分割は追加しません。TypeSafe SDK、公開API、認証不要経路、秘密非表示、再試行0回、別サービスへの自動転送禁止を維持します。
 
-以前のP0再調査と送信前停止の記録は履歴として残します。今回のコード変更の検証・実API・自己監査は、[実装計画](decision-provider-implementation-plan.md)末尾の方針変更後の記録と区別してください。
+以前のP0再調査と送信前停止の記録は履歴として残します。この中間実装時点の試験と、下記の現行方式の検証は区別してください。
+
+## Current decision: runtime integrity
+
+### Previous assumption
+
+当初はHosted RESTのreject on overflow、確実な切り詰め通知、または正確な入力予算の契約を必須としました。その後、完全性未検証を警告して続行する中間方針を採用しました。いずれも現在の要件ではありません。
+
+### Current decision and reason for change
+
+Cloudflareを信頼境界の外側に置き、Noulintが監査義務を定義・検査・追跡します。正式保証は待ちませんが、不完全な入力を推測で正常扱いすることも認めません。実装は[現行設計](decision-providers.md#runtime-audit-integrity)を参照してください。完全性とモデルの判断精度は別の問題です。
+
+### Primary evidence
+
+2026-10-08に公式Clef / Clef Flashモデルページ、両Hosted REST schema、上記revisionの公開実装を再確認しました。schemaは依然として`Long text state is truncated to fit the model's token limit.`と記載し、`usage.input_tokens`の計数位置や切り詰め方向を契約として定義していません。
+
+公開`encode_record`は質問ID・instructions・criteriaとsystem/prefix/suffixを先に構築し、その予約量を引いた残りへ`state_ids[: max_length - fixed_length]`を収めます。stateの先頭を残し、末尾を切る実装です。`systemone`の`len(encoded.input_ids)`は切り詰め後の全入力列を数えます。このコードは動作仮説の根拠であって、Hostedが同一実装・tokenizer・上限を使う保証ではありません。65,536、16,384、262,144の各値から安全なstate budgetを導いていません。
+
+### Implemented checks
+
+同一質問集合で空baseline、actual、actual＋十分大きいsuffixを比較します。単なる`U1 > U0`、`U2 > U1`だけでなく、段階増加paddingによる成長と3段階plateau、反復の安定性、probe-onlyとの差分整合、ceiling未満の余裕を要求します。微小probeを避け、最低増分32 tokens、境界差分3 tokens以内を採用しました。末尾probeの回答は捨てるため、probeの内容で通常判断の意味を変えません。
+
+毎評価でbaselineとactualを前後測定し、校正cache利用時も長い2段階のpaddingでceilingを再確認します。usageがpre-truncation countで増え続ける場合は校正失敗です。HTTP 413だけでpost-truncation countと判定しません。snapshot/rule manifest、質問batch、回答ID、評価済み・集約済みobligationもそれぞれ集合照合します。独立した合成カウンターfixtureで成功と失敗を分けて試験し、過去の小入力実測fixtureを成功conformance fixtureへ転用していません。
+
+### Residual risks
+
+実測で検証する仮説は「usageが有効入力を数え、同一質問集合の安定した上限で飽和する」です。このモデル下の長さ制限による欠落は検出対象ですが、任意の隠れた内容依存前処理、質問書換え、偽のusageや検査間だけ変わるroutingまでは証明できません。モデル誤判定、file partitionをまたぐ関係、同時刻のfilesystem snapshotも別の問題です。
+
+今回、新しいconformance方式の認証付き実API試験は行っていません。実装が安全に拒否できることのoffline確認と、現在のHostedで正常入力が実際に合格することは区別します。過去の237/244 tokensの診断成功は、新方式がHostedで成立する証拠ではありません。追加probeは課金・待ち時間・rate limitへ影響し、actualの表示usageだけでは総使用量を表せません。
+
+### Revisit conditions
+
+schema、model alias、tokenizer、usageまたはrouting挙動の変更、誤受理や校正不能の報告が再調査条件です。旧「Cloudflareの正式保証が得られなければ実装不可」へ戻さず、一次資料・failure fixture・限定した無害な実API試験で仮説を再検証してください。reject-on-overflow等が提供されれば簡素化を検討しますが、現行検証を黙って弱めません。

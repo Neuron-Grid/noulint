@@ -40,6 +40,11 @@ const DIFF_SOURCE_CONTEXT_LIMITS: SourceContextLimits = {
     maxTotalBytes: MAX_TOTAL_SOURCE_CONTEXT_BYTES,
 };
 
+type ReadDiffOptions = {
+    cached?: boolean;
+    strictUtf8?: boolean;
+};
+
 type ReviewSourceStrategy = {
     labels: ReviewLabels;
     collectPaths: (cwd: string) => SourcePaths;
@@ -48,6 +53,7 @@ type ReviewSourceStrategy = {
         cwd: string,
         paths: readonly string[],
         ignoredPaths: readonly string[],
+        options: ReadDiffOptions,
     ) => string;
     sourceContextLimits: SourceContextLimits | null;
 };
@@ -61,26 +67,32 @@ const readDiff = (
     cwd: string,
     paths: readonly string[],
     ignoredPaths: readonly string[],
-    cached = false,
-) =>
-    paths.length === 0
-        ? ""
-        : runGit(
-              [
-                  // Gitが無関係なファイルの内容を読んでインデックスを更新するのを防ぎます。
-                  "-c",
-                  "diff.autoRefreshIndex=false",
-                  "diff",
-                  ...(cached ? ["--cached"] : []),
-                  // 名前変更やコピーの類似度を判定する際も、除外したファイルは読みません。
-                  ...(ignoredPaths.length > 0 ? ["--no-renames"] : []),
-                  "--",
-                  ...ignoredPaths.map(
-                      (path) => `:(top,exclude,literal)${path}`,
-                  ),
-              ],
-              cwd,
-          ).toString("utf8");
+    options: ReadDiffOptions = {},
+) => {
+    if (paths.length === 0) return "";
+
+    const output = runGit(
+        [
+            // Gitが無関係なファイルの内容を読んでインデックスを更新するのを防ぎます。
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "diff",
+            ...(options.strictUtf8 ? ["--no-ext-diff", "--no-textconv"] : []),
+            ...(options.cached ? ["--cached"] : []),
+            // 名前変更やコピーの類似度を判定する際も、除外したファイルは読みません。
+            ...(ignoredPaths.length > 0 ? ["--no-renames"] : []),
+            "--",
+            ...ignoredPaths.map(
+                (path) => `:(top,exclude,literal)${path}`,
+            ),
+        ],
+        cwd,
+    );
+
+    return options.strictUtf8
+        ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output)
+        : output.toString("utf8");
+};
 
 const gitDiffStrategy: ReviewSourceStrategy = {
     labels: {
@@ -118,8 +130,8 @@ const sourceStrategies: Record<ReviewSourceName, ReviewSourceStrategy> = {
         },
         collectPaths: (cwd) => collectDiffPaths(cwd, true),
         readFile: readIndexFile,
-        readDiff: (cwd, paths, ignoredPaths) =>
-            readDiff(cwd, paths, ignoredPaths, true),
+        readDiff: (cwd, paths, ignoredPaths, options) =>
+            readDiff(cwd, paths, ignoredPaths, { ...options, cached: true }),
         sourceContextLimits: DIFF_SOURCE_CONTEXT_LIMITS,
     },
     "working-tree": gitDiffStrategy,
@@ -188,10 +200,15 @@ export const collectReviewInput = (
         isSensitivePath,
     });
 
+    const strictUtf8 = options.completeContext === true;
     const captureDiffLocations =
         source !== "project" && options.details !== undefined && options.details !== 0;
     const locationMetadata = captureDiffLocations
-        ? { unanchoredDiffPaths: collectUnanchoredDiffPaths(root, changedPaths) }
+        ? {
+              unanchoredDiffPaths: strictUtf8
+                  ? []
+                  : collectUnanchoredDiffPaths(root, changedPaths),
+          }
         : {};
 
     return {
@@ -199,11 +216,14 @@ export const collectReviewInput = (
         labels: strategy.labels,
         changedPaths,
         reviewablePaths: reviewable.files.map((file) => file.path),
-        diff: strategy.readDiff(root, changedPaths, [...ignoredPaths]),
+        diff: strategy.readDiff(root, changedPaths, [...ignoredPaths], {
+            strictUtf8,
+        }),
         ...locationMetadata,
         sourceContext: buildSourceContext(
             reviewable.files,
-            strategy.sourceContextLimits,
+            options.completeContext ? null : strategy.sourceContextLimits,
+            { strictUtf8 },
         ),
         skippedSensitive: reviewable.skippedSensitive,
         skippedGenerated: reviewable.skippedGenerated,

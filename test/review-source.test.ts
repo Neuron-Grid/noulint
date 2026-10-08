@@ -322,11 +322,18 @@ test("details capture textconv provenance without changing the reviewed diff or 
             const baseline = collectReviewInput(cwd, source);
             const zero = collectReviewInput(cwd, source, { details: 0 });
             const snapshot = collectReviewInput(cwd, source, { details: "all" });
+            const completeSnapshot = collectReviewInput(cwd, source, {
+                completeContext: true,
+                details: "all",
+            });
             expect(baseline).not.toHaveProperty("unanchoredDiffPaths");
             expect(zero).toEqual(baseline);
             expect(snapshot.unanchoredDiffPaths).toEqual(["tracked.ts"]);
             expect(snapshot.diff).toBe(baseline.diff);
             expect(snapshot.diff).toContain("converted const tracked");
+            expect(completeSnapshot.unanchoredDiffPaths).toEqual([]);
+            expect(completeSnapshot.diff).toContain("export const tracked");
+            expect(completeSnapshot.diff).not.toContain("converted const tracked");
             expect(snapshot.sourceContext).toEqual(baseline.sourceContext);
             expect(buildLocationCandidates(snapshot)).toEqual({ candidates: [], unsupported: true });
         }
@@ -361,6 +368,88 @@ test("detail snapshots retain raw diff mappings without further Git or file read
             }],
             unsupported: false,
         });
+    });
+});
+
+test("complete context retains source beyond the default byte limits", () => {
+    withTemporaryRepository((cwd) => {
+        const largeSource = `export const value = "${"x".repeat(513 * 1024)}";\n`;
+        writeFileSync(join(cwd, "tracked.ts"), largeSource);
+
+        const limited = collectReviewInput(cwd, "diff");
+        const complete = collectReviewInput(cwd, "diff", { completeContext: true });
+
+        expect(limited.sourceContext).toEqual([{
+            path: "tracked.ts",
+            content: "",
+            truncated: true,
+        }]);
+        expect(complete.sourceContext).toEqual([{
+            path: "tracked.ts",
+            content: largeSource,
+            truncated: false,
+        }]);
+    });
+});
+
+test("complete context rejects invalid UTF-8 source and default decoding is unchanged", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, "tracked.ts"), Buffer.from([0x65, 0x80, 0x78, 0x0a]));
+
+        expect(collectReviewInput(cwd, "project").sourceContext).toEqual([{
+            path: "tracked.ts",
+            content: "e\uFFFDx\n",
+            truncated: false,
+        }]);
+        expect(() =>
+            collectReviewInput(cwd, "project", { completeContext: true }),
+        ).toThrow(TypeError);
+    });
+});
+
+test("complete context preserves a UTF-8 byte-order mark", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(
+            join(cwd, "tracked.ts"),
+            Buffer.concat([
+                Buffer.from([0xef, 0xbb, 0xbf]),
+                Buffer.from("export const value = true;\n"),
+            ]),
+        );
+
+        expect(collectReviewInput(cwd, "project", { completeContext: true }).sourceContext).toEqual([{
+            path: "tracked.ts",
+            content: "\uFEFFexport const value = true;\n",
+            truncated: false,
+        }]);
+    });
+});
+
+test("complete context rejects invalid UTF-8 in Git diff output", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, "tracked.ts"), Buffer.from([0x65, 0x80, 0x78, 0x0a]));
+
+        expect(collectReviewInput(cwd, "diff").diff).toContain("\uFFFD");
+        expect(() =>
+            collectReviewInput(cwd, "diff", { completeContext: true }),
+        ).toThrow(TypeError);
+    });
+});
+
+test("complete context disables external Git diff while default mode honors it", () => {
+    withTemporaryRepository((cwd) => {
+        runGit(cwd, ["config", "diff.external", "true"]);
+        writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 2;\n");
+
+        expect(collectReviewInput(cwd, "diff").diff).toBe("");
+        const completeSnapshot = collectReviewInput(cwd, "diff", {
+            completeContext: true,
+            details: 1,
+        });
+        expect(completeSnapshot.unanchoredDiffPaths).toEqual([]);
+        expect(completeSnapshot.diff).toContain("diff --git a/tracked.ts b/tracked.ts");
+        expect(completeSnapshot.diff).toContain("@@ -1 +1 @@");
+        expect(completeSnapshot.diff).toContain("+export const tracked = 2;");
     });
 });
 

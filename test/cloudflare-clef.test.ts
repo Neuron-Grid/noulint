@@ -5,6 +5,8 @@ import { createClefEvaluator, createClefProbe } from "@/src/review/providers/clo
 import type { ClefModel } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 
+import { createClefTestTransport } from "./clef-test-helpers.ts";
+
 const accountId = "0123456789abcdef0123456789abcdef";
 const apiToken = "clef-fixture-token";
 const input: DecisionInput = {
@@ -28,30 +30,21 @@ const withResponse = (fetch: Fetch, model: ClefModel = "clef") =>
 
 for (const model of ["clef", "clef-flash"] as const) {
     test(`${model} uses the catalog URL, short body model and collision-free wire IDs`, async () => {
-        const requests: Array<{ url: string; init: RequestInit | undefined }> = [];
-        const probe = createClefEvaluator({
-            accountId,
-            apiToken,
-            model,
-            fetch: async (url, init) => {
-                requests.push({ url, init });
-                return Response.json({ ...envelope, result: { ...result, model } });
-            },
-        });
-        expect(await probe(input)).toEqual({
-            model,
-            answers: { "RULE:c1": { noul: 1 }, "RULE.c1": { noul: 0 } },
-            usage: { input_tokens: 12, output_tokens: 2 },
-        });
-        expect(requests).toHaveLength(1);
-        expect(requests[0]?.url).toBe(`https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run/@cf/cloudflare/${model}`);
-        const init = requests[0]?.init;
+        const transport = createClefTestTransport({ answerById: { q0: 1, q1: 0 } });
+        const evaluate = createClefEvaluator({ accountId, apiToken, model, fetch: transport.fetch });
+        const response = await evaluate(input);
+        expect(response.model).toBe(model);
+        expect(response.answers).toEqual({ "RULE:c1": { noul: 1 }, "RULE.c1": { noul: 0 } });
+        expect(response.evidence.integrityStatus).toBe("verified");
+        expect(transport.requests.filter(({ body }) => body.state === input.state)).toHaveLength(3);
+        expect(transport.requests[0]?.url).toBe(`https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run/@cf/cloudflare/${model}`);
+        const init = transport.requests[0]?.init;
         expect(init?.method).toBe("POST");
         expect(init?.redirect).toBe("error");
         expect(init?.signal).toBeInstanceOf(AbortSignal);
         expect(new Headers(init?.headers).get("authorization")).toBe("Bearer clef-fixture-token");
         expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
-        expect(JSON.parse(String(init?.body))).toEqual({
+        expect(transport.requests[0]?.body).toEqual({
             model,
             state: "The sky is blue.",
             questions: {
@@ -116,6 +109,41 @@ for (const [index, body] of badEnvelopes.entries()) {
     });
 }
 
+test("Clef rejects invalid UTF-8 in success and error bodies without exposing raw content", async () => {
+    const invalidUtf8MessagesBody = new Uint8Array([
+        ...new TextEncoder().encode(`{"success":true,"errors":[],"messages":["${apiToken} `),
+        0xff,
+        ...new TextEncoder().encode(` PRIVATE_CODE"],"result":${JSON.stringify(result)}}`),
+    ]);
+
+    for (const status of [200, 503]) {
+        const probe = createClefProbe({
+            accountId,
+            apiToken,
+            fetch: async () => new Response(invalidUtf8MessagesBody.slice(), { status }),
+        });
+        let failure: unknown;
+        try { await probe(input); } catch (error) { failure = error; }
+        expect(failure).toBeInstanceOf(Error);
+        const message = failure instanceof Error ? failure.message : "";
+        expect(message).toContain("Cloudflare response was not valid UTF-8");
+        expect(message).not.toContain(apiToken);
+        expect(message).not.toContain("PRIVATE_CODE");
+    }
+});
+
+test("Clef accepts a valid Unicode replacement character in messages", async () => {
+    const body = JSON.stringify({ ...envelope, messages: ["\uFFFD"] });
+    const probe = createClefProbe({
+        accountId,
+        apiToken,
+        fetch: async () => new Response(body),
+    });
+    const resultWithReplacement = await probe(input);
+
+    expect(resultWithReplacement.answers).toEqual({ "RULE:c1": { noul: 1 }, "RULE.c1": { noul: 0 } });
+});
+
 const badResults: Array<{ name: string; payload: unknown; message: string }> = [
     { name: "missing result", payload: undefined, message: "invalid success envelope" },
     { name: "missing ID", payload: { ...result, answers: { q0: { type: "noul", noul: 1 } } }, message: "IDs do not match" },
@@ -124,20 +152,18 @@ const badResults: Array<{ name: string; payload: unknown; message: string }> = [
     { name: "wrong type", payload: { ...result, answers: { ...result.answers, q0: { type: "score", noul: 1 } } }, message: "invalid Noul answer" },
     { name: "missing type", payload: { ...result, answers: { ...result.answers, q0: { noul: 1 } } }, message: "invalid Noul answer" },
     { name: "out-of-range probability", payload: { ...result, answers: { ...result.answers, q0: { type: "noul", noul: -0.01 } } }, message: "invalid Noul probability" },
-    { name: "missing model", payload: { ...result, model: undefined }, message: "invalid model" },
-    { name: "missing usage", payload: { ...result, usage: undefined }, message: "invalid token usage" },
+    { name: "missing model", payload: { ...result, model: undefined }, message: "invalid result schema" },
+    { name: "missing usage", payload: { ...result, usage: undefined }, message: "invalid result schema" },
 ];
 for (const { name, payload, message } of badResults) {
     test(`Clef rejects ${name} rather than filling a result`, async () => {
-        for (const model of ["clef", "clef-flash"] as const) {
-            let requests = 0;
-            const evaluate = withResponse(async () => {
-                requests += 1;
-                return Response.json({ ...envelope, result: payload });
-            }, model);
-            await expect(evaluate(input)).rejects.toThrow(message);
-            expect(requests).toBe(1);
-        }
+        let requests = 0;
+        const evaluate = withResponse(async () => {
+            requests += 1;
+            return Response.json({ ...envelope, result: payload });
+        });
+        await expect(evaluate(input)).rejects.toThrow(message);
+        expect(requests).toBe(1);
     });
 }
 
@@ -175,7 +201,7 @@ for (const scenario of [
 
 for (const [body, message] of [
     ['{"private":"clef-fixture-token"', "invalid JSON"],
-    [JSON.stringify(envelope).replace('"noul":1', '"noul":1e400'), "invalid Noul probability"],
+    [JSON.stringify(envelope).replace('"noul":1', '"noul":1e400'), "invalid JSON"],
 ] as const) {
     test(`Clef rejects raw ${message}`, async () => {
         const probe = withResponse(async () => new Response(body));
@@ -221,18 +247,14 @@ test("Clef rejects empty/excess questions and keeps the smaller diagnostic body 
 for (const model of ["clef", "clef-flash"] as const) {
     test(`${model} sends structured review state above the diagnostic cap without local truncation`, async () => {
         const state = { source: "あ".repeat(6000), end: "source-end", nested: { enabled: true } };
-        const bodies: string[] = [];
-        const evaluate = withResponse(async (_url, init) => {
-            bodies.push(String(init?.body));
-            return Response.json({ ...envelope, result: { ...result, model } });
-        }, model);
-        expect(await evaluate({ ...input, state })).toEqual({
-            model,
-            answers: { "RULE:c1": { noul: 1 }, "RULE.c1": { noul: 0 } },
-            usage: { input_tokens: 12, output_tokens: 2 },
-        });
-        expect(bodies).toHaveLength(1);
-        expect(JSON.parse(bodies[0] ?? "{}").state).toEqual(state);
+        const serializedState = `{"end":"source-end","nested":{"enabled":true},"source":"${state.source}"}`;
+        const transport = createClefTestTransport();
+        const evaluate = createClefEvaluator({ accountId, apiToken, model, fetch: transport.fetch });
+        const response = await evaluate({ ...input, state });
+        expect(response.model).toBe(model);
+        expect(response.answers).toEqual({ "RULE:c1": { noul: 0.25 }, "RULE.c1": { noul: 0.25 } });
+        expect(transport.requests.filter(({ body }) => body.state === serializedState)).toHaveLength(3);
+        expect(transport.requests[0]?.body.state).toBe(serializedState);
     });
 }
 
@@ -259,11 +281,9 @@ test("Clef accepts 64 questions without changing their internal IDs", async () =
     const questions = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [
         `rule:${index}`, { type: "noul" as const, instructions: "Blue?" },
     ]));
-    const answers = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [
-        `q${index}`, { type: "noul", noul: 0.25 },
-    ]));
-    const probe = withResponse(async () => Response.json({ ...envelope, result: { ...result, answers } }));
-    const response = await probe({ state: "Blue", questions });
+    const transport = createClefTestTransport();
+    const evaluate = createClefEvaluator({ accountId, apiToken, fetch: transport.fetch });
+    const response = await evaluate({ state: "Blue", questions });
     expect(Object.keys(response.answers)).toHaveLength(64);
     expect(response.answers["rule:0"]).toEqual({ noul: 0.25 });
     expect(response.answers["rule:63"]).toEqual({ noul: 0.25 });

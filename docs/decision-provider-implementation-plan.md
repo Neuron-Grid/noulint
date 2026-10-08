@@ -1,18 +1,18 @@
 # 共通境界を先に作り、Clefを段階的に接続する
 
-[概要](decision-providers.md)と[調査記録](decision-provider-research.md)を読んでから、下の進捗を確認してください。この文書は実装担当者向けの計画と進捗記録です。更新日: 2026-10-08。初回基準HEADは`599928e`の未コミット作業ツリー、最新確認は`405fe62`（開始時クリーン）です。最新のユーザー指示により、Cloudflareの入力完全性保証を利用条件にせず、Clefの通常REST評価を接続しました。入力完全性と実際の請求額は未確認ですが、切り詰めの可能性を警告して利用できます。方針変更前の停止判断は履歴として残し、現行仕様と区別します。
+[概要](decision-providers.md)と[調査記録](decision-provider-research.md)を読んでから、下の進捗を確認してください。この文書は実装担当者向けの計画と進捗記録です。更新日: 2026-10-08。初回基準HEADは`599928e`の未コミット作業ツリー、最新確認は`405fe62`（開始時クリーン）です。現行実装はNoulint側のSource / Rule / Evaluation / Aggregation検証を必須にします。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は撤回済みです。現行仕様は[Runtime audit integrity](decision-providers.md#runtime-audit-integrity)、今回の変更と未完了事項は本書末尾を参照してください。過去の停止判断と試験結果は履歴として残します。
 
-工程の作業項目は2026-10-07の初期計画を残しています。完全性保証を必須とした当初のP0停止条件は、最新の方針変更で利用条件から外れました。現在の接続・警告・制限は[現行概要](decision-providers.md#明示選択とclefの現在の境界)、検証結果は本書末尾の方針変更後の記録を優先してください。
+下の工程本文と日付別記録は当時の計画です。そこでいう契約保証や再開条件を、現行の必須要件として適用しないでください。現行の停止条件はNoulintの実行時完全性検証の失敗です。
 
 ## 工程の依存関係
 
 | ID | 工程 | 依存 | 状態 |
 | --- | --- | --- | --- |
-| P0 | Clef仕様・対応範囲の確認 | なし | 完全性を保証せず利用する方針をユーザーが指定。schema・REST確認済み。完全性保証・請求額は未確認事項として維持 |
+| P0 | Clef仕様・対応範囲の確認 | なし | 正式保証必須を撤回。公開schema・実装を再確認しusage動作仮説を採用。Hostedの新conformance実測は未実施 |
 | P1 | 共通契約・回答検証・TypeSafe移行 | なし。P0と調査を並行可能 | 実装済み。通常・分割・詳細を回帰試験 |
-| P2 | Clef RESTアダプター | P0、P1 | 通常評価と内部probeで通信を共有。通常body13 MiB・診断16 KiB、厳密回答検証を維持 |
-| P3 | CLI・公開API・分割と詳細の接続 | P1、P2 | Clef通常・差分・詳細を接続。非空レビューのHTTP前に完全性警告を1回表示 |
-| P4 | 回帰・文書・配布・品質の確認 | P3 | 方針変更後の検証は末尾へ記録。Biomeはホストに未導入。モデル品質と完全性保証は別途未確認 |
+| P2 | Clef RESTアダプター | P0、P1 | 実行時差分probe、成長・飽和校正、反復安定性、厳密schema/ID/model検証を実装 |
+| P3 | CLI・公開API・分割と詳細の接続 | P1、P2 | snapshot/rule plan、評価・集約集合、詳細certificateを接続。未完了ならERROR、通常出力は保留 |
+| P4 | 回帰・文書・配布・品質の確認 | P3 | 現行方式の検証は末尾。Biome未導入・認証付き自己監査と新方式Hosted実測は未完了。モデル品質は別問題 |
 
 ```mermaid
 flowchart TD
@@ -26,6 +26,8 @@ flowchart TD
 並列化するならP0の調査とP1の実装に限り、同じファイルを同時編集しません。アダプターを追加するためだけにファイルを分割したり、汎用プラグイン基盤を作ったりする必要はありません。
 
 ## P0: 応答形式と入力上限の方針を確定する
+
+以下は初期計画の履歴です。現在は正式なservice-side guaranteeや正確な事前予算を必須にせず、[実行時検証](decision-providers.md#runtime-audit-integrity)を適用します。
 
 ### 作業
 
@@ -354,6 +356,8 @@ README両言語と概要は現行の制限を説明し、この計画・調査�
 
 ## 2026-10-08 HEAD 405fe62での再開結果
 
+以下は旧要件による停止時点の記録です。この節だけを根拠に現行の実装を停止しないでください。
+
 **要求されたClefソースレビューの修正は未解決です。** 最新の公式資料・公開実装・認証付きschemaからも、Hostedの切り詰めを防止・確実に検出する方法や安全な入力予算は確認できませんでした。根拠は[今回のP0調査](decision-provider-research.md#2026-10-08-head-405fe62でのp0再調査)に記録しています。
 
 開始時の作業ツリーはクリーンでした。既存の共通境界、TypeSafe SDK、ClefのREST診断、設定、回答検証、分割・詳細処理はそのままです。無条件ERRORの削除、probeの通常経路への接続、token予算の仮定、質問や判定閾値の変更はしていません。runtime・依存・公開型・ブランチも変更していません。
@@ -394,4 +398,38 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 
 ### 再開に必要な確認
 
-P0を解除するには[Cloudflareへの確認事項](decision-provider-research.md#cloudflareへの確認事項と再開条件)のいずれかを満たす契約が必要です。それが得られれば、既存のHTTP境界テストへ予算・範囲外・欠落検出を追加し、P2/P3のレビュー接続、P4の実API・全分割完了を検証します。現在の無条件ERRORへの受入や、切り詰めリスクの黙認を求めるものではありません。
+当時は、P0解除に[Cloudflareへの確認事項](decision-provider-research.md#cloudflareへの確認事項と再開条件)のいずれかを満たす契約が必要と判断しました。この必須条件は現在撤回済みです。それが得られれば、既存のHTTP境界テストへ予算・範囲外・欠落検出を追加し、P2/P3のレビュー接続、P4の実API・全分割完了を検証します。当時の無条件ERRORへの受入や、切り詰めリスクの黙認を求めた記録ではありません。
+
+## 2026-10-08 Noulint側の完全性検証への移行
+
+### 採用した境界
+
+- `audit.ts`: UTF-8 byte範囲、immutable snapshot、rule manifest、scope/rule義務を固定。評価・集約・request evidenceの集合一致と集約結果を検証する。
+- `clef-integrity.ts`とREST adapter: 同一質問集合で成長・plateau・差分・前後反復を確認する。schema/model/ID/usage不正はfail-closed。失敗したHTTPの再試行や他providerへのfallbackはしない。
+- `client.ts`と`request.ts`: 質問batchの網羅、要求fingerprintとの証跡照合、全leafの完了を検証する。正常出力はcertificate作成まで保留する。
+- `details.ts`: 選択された全候補質問を事前計画し、位置への集約まで別certificateで追跡する。
+- source収集: Clefだけcontext上限による省略を止め、厳密UTF-8と変換なしdiffを使用する。TypeSafeの既存挙動は維持する。
+
+### 履歴と現行要件
+
+旧前提はCloudflare自身の正式保証を必須とすることでした。現在の判断は、Noulintが実測・照合可能な運用上の完全性モデルを持ち、確認できない監査をERRORにすることです。正式保証待ちへ戻すことも、警告だけで正常扱いすることも認めません。一次資料、根拠、検出限界、再調査条件は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)にまとめました。
+
+### 今回の検証状況
+
+監査plan、range不変条件、rule/batch欠落、回答欠落・重複・未知ID、usage成功・plateau・異常、provider失敗、部分成功、集約欠落・重複、全義務成功をoffline fixtureで検証しました。失敗fixtureを正常fixtureとして使っていません。詳細候補のscope過大計上、UTF-8置換、外部diff無効化と位置情報の不整合も修正・回帰確認しました。
+
+| 実行した検証 | 結果 |
+| --- | --- |
+| 関連テスト | audit、Clef HTTP/usage、provider選択、source収集、detail完全性の各対象テストが成功。 |
+| `bun --no-env-file run typecheck` | 成功。 |
+| `bun --no-env-file test` | 312成功、5スキップ、0失敗。24ファイル、6,930 assertions。 |
+| `bun --no-env-file run build` | 成功。ホスト用`dist/noulint-linux-arm64`を生成。 |
+| ホストbinary `--version` / `--help` | 成功。`noulint 0.1.0`と新しい完全性検証の説明を確認。 |
+| `bun --no-env-file run audit` | 終了コード2。`TYPESAFE_API_KEY`がなく自己監査は実行できなかった。HTTP送信・lint成功として扱わない。 |
+| `bunx --no-install biome check`（変更コードを指定） | 終了コード1。既存Biome binaryが見つからずformatter/linter未実行。依存追加なし。 |
+| `git --no-pager diff --check` | 成功。 |
+| 6文書のローカルリンク・見出し参照 | 独立した読取レビューで解決を確認。 |
+
+5スキップはWindows x64 / PowerShell固有のインストーラー試験です。他ホスト用binaryの動作確認はしていません。全テスト成功は合成fixtureに対する実装検証であり、Hostedが動作仮説を満たすことの実測証明ではありません。commit・pushはしていません。
+
+新conformance方式の実API試験は未実施です。過去の小入力実測から成功を推定しません。Biome実行環境と認証付きNoulint自己監査が利用できない場合も、成功と記録しません。実行時の検証が不成立なら利用者のrunはERRORになります。未知の任意前処理、モデル精度、原子的filesystem snapshot、partition間の関係は未保証です。

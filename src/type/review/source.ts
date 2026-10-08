@@ -52,6 +52,8 @@ export type ReviewDetailLimit = number | "all";
 
 export type ReviewInputCollectionOptions = {
     details?: ReviewDetailLimit;
+    /** Retain all collected source bytes for fail-closed provider audits. */
+    completeContext?: boolean;
 };
 
 export type ReviewOptions = ReviewConnectionOptions & {

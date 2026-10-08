@@ -55,9 +55,10 @@ export const runReview = async ({
     const detailsEnabled = details !== undefined && details !== 0;
 
     try {
-        input = detailsEnabled
-            ? collectReviewInput(cwd, source, { details })
-            : collectReviewInput(cwd, source);
+        input = collectReviewInput(cwd, source, {
+            ...(detailsEnabled ? { details } : {}),
+            ...(provider.name === "cloudflare" ? { completeContext: true } : {}),
+        });
     } catch (error) {
         return reviewError(
             `Unable to collect review input: ${errorMessage(error)}`,
@@ -81,6 +82,10 @@ export const runReview = async ({
         );
     }
 
+    if (provider.name === "cloudflare" && input.skippedUnsupported.length > 0) {
+        return reviewError("Audit snapshot failed: unsupported or unreadable source files were skipped.");
+    }
+
     if (input.changedPaths.length === 0) {
         console.log(input.labels.noChanges);
         return { status: "PASS", exitCode: 0 } satisfies ReviewOutcome;
@@ -92,6 +97,9 @@ export const runReview = async ({
             return { status: "PASS", exitCode: 0 } satisfies ReviewOutcome;
         }
     } else if (input.diff.length === 0) {
+        if (provider.name === "cloudflare") {
+            return reviewError("Audit snapshot failed: changed paths have no diff content.");
+        }
         console.log(input.labels.noDiff);
         return { status: "PASS", exitCode: 0 } satisfies ReviewOutcome;
     }

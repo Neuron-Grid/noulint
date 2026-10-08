@@ -1,0 +1,503 @@
+import { createHash } from "node:crypto";
+
+import {
+    decisionInputHash,
+    InputLimitError,
+    RequestBodyLimitError,
+    validateDecisionResponse,
+} from "@/src/review/decision.ts";
+import type { ClefModel } from "@/src/type/api/config.ts";
+import type { DecisionInput, NoulQuestion } from "@/src/type/review/request.ts";
+import type { ReviewResult } from "@/src/type/review/response.ts";
+
+import { parseStrictJson } from "./strict-json.ts";
+
+/** Maximum UTF-8 request body accepted locally for review traffic. */
+export const MAX_CLEF_REQUEST_BODY_BYTES = 13 * 1024 * 1024;
+// 1 actual + 2 baseline + 19 calibration + 1 repeat + 2 probe-only + 2 suffix + 2 closing checks.
+const MAX_EVALUATION_REQUESTS = 29;
+const MAX_CALIBRATION_STAGES = 19;
+const MAX_CALIBRATION_PADDING_BYTES = MAX_CLEF_REQUEST_BODY_BYTES - 1024 * 1024;
+const PLATEAU_CONFIRMATIONS = 3;
+const USAGE_REPETITIONS = 2;
+const MIN_PROBE_INCREMENT_TOKENS = 32;
+const PROBE_INCREMENT_TOLERANCE = 3;
+const CALIBRATION_UNIT = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!\n";
+const PROBE_SUFFIX = `\n${"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!?\n".repeat(16)}`;
+const INTEGRITY_METHOD = "cloudflare-clef-usage-plateau-v1";
+
+export type ClefPreparedInput = {
+    state: string;
+    wireQuestions: Record<string, NoulQuestion>;
+    ids: Array<{ internal: string; wire: string }>;
+    requestHash: string;
+    sourceHash: string;
+    questionSetHash: string;
+};
+
+type UsageObservation = {
+    stage: string;
+    inputTokens: number;
+    outputTokens: number;
+};
+
+type Calibration = {
+    baselineTokens: number;
+    ceiling: number;
+    plateauPaddingLength: number;
+};
+
+type CalibrationRun = {
+    calibration: Calibration;
+    usage: UsageObservation[];
+};
+
+type ClefRequest = (prepared: ClefPreparedInput, state: string) => Promise<ReviewResult>;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+    isRecord(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+
+const hasExactKeys = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
+    isRecord(value) &&
+    Object.keys(value).length === keys.length &&
+    keys.every((key) => Object.hasOwn(value, key));
+
+const canonicalJson = (value: unknown) => {
+    const active = new WeakSet<object>();
+    const validate = (entry: unknown) => {
+        if (entry === null || typeof entry === "string" || typeof entry === "boolean") return;
+        if (typeof entry === "number") {
+            if (!Number.isFinite(entry)) throw new Error("Invalid JSON number.");
+            return;
+        }
+        if (typeof entry !== "object") throw new Error("Invalid JSON value.");
+        if (active.has(entry)) throw new Error("Cyclic JSON value.");
+        active.add(entry);
+        try {
+            if (Array.isArray(entry)) {
+                if (Object.getPrototypeOf(entry) !== Array.prototype || Reflect.ownKeys(entry).length !== entry.length + 1) {
+                    throw new Error("Invalid JSON array.");
+                }
+                for (let index = 0; index < entry.length; index += 1) {
+                    const descriptor = Object.getOwnPropertyDescriptor(entry, String(index));
+                    if (descriptor === undefined || !("value" in descriptor) || !descriptor.enumerable) {
+                        throw new Error("Invalid JSON array item.");
+                    }
+                    validate(descriptor.value);
+                }
+                return;
+            }
+            if (!isPlainRecord(entry)) throw new Error("Invalid JSON object.");
+            const ownKeys = Reflect.ownKeys(entry);
+            const keys = Object.keys(entry);
+            if (ownKeys.length !== keys.length) throw new Error("Invalid JSON object key.");
+            for (const key of keys) {
+                const descriptor = Object.getOwnPropertyDescriptor(entry, key);
+                if (descriptor === undefined || !("value" in descriptor) || !descriptor.enumerable) {
+                    throw new Error("Invalid JSON object property.");
+                }
+                validate(descriptor.value);
+            }
+        } finally {
+            active.delete(entry);
+        }
+    };
+    validate(value);
+    const serialized = JSON.stringify(value, (_key, entry: unknown) =>
+        isPlainRecord(entry)
+            ? Object.fromEntries(Object.keys(entry).sort().map((key) => [key, Reflect.get(entry, key)]))
+            : entry,
+    );
+    if (typeof serialized !== "string") throw new Error("Invalid JSON value.");
+    return serialized;
+};
+
+const validateQuestion = (value: unknown) => {
+    if (
+        !isPlainRecord(value) ||
+        value["type"] !== "noul" ||
+        typeof value["instructions"] !== "string" ||
+        value["instructions"].trim().length === 0
+    ) {
+        throw new Error("Invalid Clef question. No request was sent.");
+    }
+    const hasCriteria = Object.hasOwn(value, "criteria");
+    const expectedKeys = hasCriteria ? ["type", "instructions", "criteria"] : ["type", "instructions"];
+    if (!hasExactKeys(value, expectedKeys)) throw new Error("Invalid Clef question. No request was sent.");
+    if (!hasCriteria) return { type: "noul", instructions: value["instructions"] } satisfies NoulQuestion;
+    const criteria = value["criteria"];
+    if (
+        !isPlainRecord(criteria) ||
+        !hasExactKeys(criteria, ["true", "false"]) ||
+        typeof criteria["true"] !== "string" ||
+        typeof criteria["false"] !== "string"
+    ) {
+        throw new Error("Invalid Clef question criteria. No request was sent.");
+    }
+    return {
+        type: "noul",
+        instructions: value["instructions"],
+        criteria: { true: criteria["true"], false: criteria["false"] },
+    } satisfies NoulQuestion;
+};
+
+const sha256 = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
+
+/**
+ * Validates runtime CLEF input and creates stable wire state and question fingerprints.
+ * @param input Review state and questions supplied to the provider.
+ * @param model Selected Cloudflare CLEF model.
+ */
+export const prepareClefInput = (input: DecisionInput, model: ClefModel) => {
+    const requestHash = decisionInputHash(input);
+    const value: unknown = input;
+    if (!isPlainRecord(value)) throw new Error("Invalid Clef input. No request was sent.");
+    const stateValue = value["state"];
+    const questionsValue = value["questions"];
+    if (!isPlainRecord(questionsValue)) throw new Error("Invalid Clef input. No request was sent.");
+
+    let state: string;
+    try {
+        if (typeof stateValue === "string") state = stateValue;
+        else if (isPlainRecord(stateValue)) state = canonicalJson(stateValue);
+        else throw new Error("Invalid state.");
+    } catch {
+        throw new Error("Invalid Clef input. No request was sent.");
+    }
+
+    const entries = Object.entries(questionsValue);
+    if (entries.length < 1 || entries.length > 64) {
+        throw new Error("Clef requires between 1 and 64 questions. No request was sent.");
+    }
+    const ids = entries.map(([internal, question], index) => {
+        if (internal.length === 0) throw new Error("Invalid Clef question ID. No request was sent.");
+        return { internal, wire: `q${index}`, question: validateQuestion(question) };
+    });
+    const wireQuestions = Object.fromEntries(ids.map(({ wire, question }) => [wire, question]));
+    const questionSet = ids.map(({ internal, question }) => [internal, question]);
+    return {
+        requestHash,
+        state,
+        wireQuestions,
+        ids: ids.map(({ internal, wire }) => ({ internal, wire })),
+        sourceHash: sha256(state),
+        questionSetHash: sha256(canonicalJson({ model, questions: questionSet })),
+    };
+};
+
+/**
+ * Parses and validates an untrusted CLEF success response against the requested wire contract.
+ * @param text Raw HTTP response body.
+ * @param model Selected model whose exact name must be returned.
+ * @param expectedIds Exact question IDs sent on the wire.
+ */
+export const parseClefResponse = (text: string, model: ClefModel, expectedIds: readonly string[]) => {
+    let envelope: unknown;
+    try {
+        envelope = parseStrictJson(text);
+    } catch (error) {
+        if (error instanceof Error && error.message === "Duplicate JSON object key.") {
+            throw new Error("Cloudflare returned duplicate JSON object keys. Raw response details are omitted.");
+        }
+        throw new Error("Cloudflare returned invalid JSON. Raw response details are omitted.");
+    }
+    if (
+        !hasExactKeys(envelope, ["success", "errors", "messages", "result"]) ||
+        envelope["success"] !== true ||
+        !Array.isArray(envelope["errors"]) || envelope["errors"].length !== 0 ||
+        !Array.isArray(envelope["messages"])
+    ) {
+        throw new Error("Cloudflare returned an invalid success envelope. Raw response details are omitted.");
+    }
+
+    const result = envelope["result"];
+    if (!hasExactKeys(result, ["model", "answers", "usage"])) {
+        throw new Error("Cloudflare returned an invalid result schema. Raw response details are omitted.");
+    }
+    if (result["model"] !== model) {
+        throw new Error("Cloudflare returned an invalid model. Raw response details are omitted.");
+    }
+    if (!hasExactKeys(result["usage"], ["input_tokens", "output_tokens"])) {
+        throw new Error("Cloudflare returned invalid token usage. Raw response details are omitted.");
+    }
+    const validated = validateDecisionResponse(result, expectedIds);
+    const answers = result["answers"];
+    if (!isRecord(answers)) throw new Error("Cloudflare returned an invalid answer schema. Raw response details are omitted.");
+    for (const id of expectedIds) {
+        if (!hasExactKeys(answers[id], ["type", "noul"])) {
+            throw new Error("Cloudflare returned an invalid answer schema. Raw response details are omitted.");
+        }
+    }
+    if (validated.usage.input_tokens < 1) {
+        throw new Error("Cloudflare returned invalid token usage. Raw response details are omitted.");
+    }
+    return validated;
+};
+
+const restoreAnswers = (result: ReviewResult, prepared: ClefPreparedInput) => Object.fromEntries(
+    prepared.ids.map(({ internal, wire }) => {
+        const answer = result.answers[wire];
+        if (answer === undefined) throw new Error("Validated CLEF answer was not associated with its question.");
+        return [internal, answer];
+    }),
+);
+
+const observe = (stage: string, result: ReviewResult) => ({
+    stage,
+    inputTokens: result.usage.input_tokens,
+    outputTokens: result.usage.output_tokens,
+});
+
+const stableUsage = (stage: string, samples: readonly UsageObservation[]) => {
+    const first = samples[0];
+    if (first === undefined || samples.length < USAGE_REPETITIONS) {
+        throw new Error("Cloudflare CLEF usage verification produced an incomplete sample.");
+    }
+    if (samples.some((sample) =>
+        sample.inputTokens !== first.inputTokens || sample.outputTokens !== first.outputTokens
+    )) {
+        throw new Error(`Cloudflare CLEF ${stage} usage was unstable; integrity could not be verified.`);
+    }
+    return first;
+};
+
+// HF clef ed3eed331870db2eff4b0db01237128ede8a00ce and flash
+// fde727a287004204b7518dcc983fe64379776712 count post-truncation IDs; Hosted REST offers no
+// equivalent contract. This assumes usage.input_tokens tracks the effective system, schema,
+// question, criteria and state tokens monotonically until truncation. It is an operational
+// hypothesis, not a formal completeness guarantee; missing plateaus or unstable usage fail closed.
+const calibrationPadding = (paddingLength: number) =>
+    CALIBRATION_UNIT.repeat(paddingLength / CALIBRATION_UNIT.length);
+
+const nextCalibrationPadding = (paddingLength: number) => {
+    const nextLength = Math.min(paddingLength * 2, MAX_CALIBRATION_PADDING_BYTES);
+    if (nextLength <= paddingLength) return undefined;
+    return { length: nextLength, state: calibrationPadding(nextLength) };
+};
+
+const calibrateCeiling = async (
+    baselineTokens: number,
+    send: (stage: string, state: string) => Promise<ReviewResult>,
+) => {
+    let paddingLength = CALIBRATION_UNIT.length;
+    let previousTokens = baselineTokens;
+    let previousProbeTokens: number | undefined;
+    let plateauRun = 0;
+    let foundPlateau = false;
+    const growthValues: number[] = [];
+    const usage: UsageObservation[] = [];
+
+    for (let index = 0; index < MAX_CALIBRATION_STAGES; index += 1) {
+        const stage = `calibration-padding-${index + 1}`;
+        const response = await send(stage, calibrationPadding(paddingLength));
+        const sample = observe(stage, response);
+        usage.push(sample);
+        if (sample.inputTokens < previousTokens) {
+            throw new Error("Cloudflare CLEF usage decreased as deterministic padding grew; integrity could not be verified.");
+        }
+        if (sample.inputTokens > previousTokens) growthValues.push(sample.inputTokens);
+        if (sample.inputTokens === previousProbeTokens) plateauRun += 1;
+        else plateauRun = 1;
+        if (plateauRun >= PLATEAU_CONFIRMATIONS && sample.inputTokens > baselineTokens) {
+            foundPlateau = true;
+            const unsaturatedGrowthSteps = growthValues.filter((tokens) => tokens < sample.inputTokens).length;
+            if (unsaturatedGrowthSteps >= 2) {
+                return {
+                    calibration: {
+                        baselineTokens,
+                        ceiling: sample.inputTokens,
+                        plateauPaddingLength: paddingLength,
+                    },
+                    usage,
+                } satisfies CalibrationRun;
+            }
+        }
+        previousTokens = sample.inputTokens;
+        previousProbeTokens = sample.inputTokens;
+
+        const next = nextCalibrationPadding(paddingLength);
+        if (next === undefined) break;
+        paddingLength = next.length;
+    }
+    if (foundPlateau) {
+        throw new Error("Cloudflare CLEF plateau had fewer than two distinct unsaturated usage growth steps.");
+    }
+    throw new Error("Cloudflare CLEF usage plateau was not established within the request and 13 MiB body limits.");
+};
+
+const recheckCachedCeiling = async (
+    calibration: Calibration,
+    send: (stage: string, state: string) => Promise<ReviewResult>,
+) => {
+    let paddingLength = calibration.plateauPaddingLength;
+    const usage: UsageObservation[] = [];
+    for (let index = 0; index < 2; index += 1) {
+        const next = nextCalibrationPadding(paddingLength);
+        if (next === undefined) {
+            throw new Error("Cached Cloudflare CLEF ceiling cannot be rechecked within the body limit.");
+        }
+        const stage = `ceiling-recheck-${index + 1}`;
+        const response = await send(stage, next.state);
+        const sample = observe(stage, response);
+        usage.push(sample);
+        if (sample.inputTokens !== calibration.ceiling) {
+            throw new Error("Cached Cloudflare CLEF usage ceiling changed; integrity could not be verified.");
+        }
+        paddingLength = next.length;
+    }
+    return usage;
+};
+
+/**
+ * Creates a run-local evaluator that admits results only after empirical usage checks.
+ * Successful answers come exclusively from the unpadded actual-state response.
+ * @param model Selected Cloudflare CLEF model.
+ * @param request Sends one validated-shape request and returns its strictly validated response.
+ */
+export const createClefIntegrityEvaluator = (model: ClefModel, request: ClefRequest) => {
+    const calibrations = new Map<string, Promise<Calibration>>();
+    let disabled = false;
+
+    const evaluate = async (input: DecisionInput) => {
+        const prepared = prepareClefInput(input, model);
+        if (disabled) throw new Error("Cloudflare CLEF integrity verification is disabled after an inconclusive response.");
+        let requestCount = 0;
+        const send = async (stage: string, state: string) => {
+            requestCount += 1;
+            if (requestCount > MAX_EVALUATION_REQUESTS) {
+                throw new Error("Cloudflare CLEF integrity request budget was exhausted.");
+            }
+            try {
+                return await request(prepared, state);
+            } catch (error) {
+                if (stage !== "actual-1" && error instanceof RequestBodyLimitError) {
+                    throw new Error("Cloudflare CLEF integrity verification exceeded the 13 MiB request body limit.");
+                }
+                throw error;
+            }
+        };
+
+        try {
+            const actual = await send("actual-1", prepared.state);
+            const actualFirstSample = observe("actual-1", actual);
+            const usage: UsageObservation[] = [actualFirstSample];
+            const baselineFirst = await send("baseline-1", "");
+            const baselineSecond = await send("baseline-2", "");
+            const baselineSamples = [baselineFirst, baselineSecond].map((response, index) =>
+                observe(`baseline-${index + 1}`, response),
+            );
+            const baseline = stableUsage("baseline", baselineSamples);
+            usage.push(...baselineSamples);
+
+            const cachedCalibration = calibrations.get(prepared.questionSetHash);
+            let calibration: Calibration;
+            let actualCalibrationRun: CalibrationRun | undefined;
+            if (cachedCalibration === undefined) {
+                const pendingCalibration = calibrateCeiling(baseline.inputTokens, send).then((run) => {
+                    actualCalibrationRun = run;
+                    return run.calibration;
+                });
+                calibrations.set(prepared.questionSetHash, pendingCalibration);
+                calibration = await pendingCalibration;
+                if (actualCalibrationRun === undefined) {
+                    throw new Error("Cloudflare CLEF calibration did not retain its current-run observations.");
+                }
+                usage.push(...actualCalibrationRun.usage);
+            } else {
+                calibration = await cachedCalibration;
+                if (baseline.inputTokens !== calibration.baselineTokens) {
+                    throw new Error("Cloudflare CLEF baseline changed since calibration; integrity could not be verified.");
+                }
+                usage.push(...await recheckCachedCeiling(calibration, send));
+            }
+
+            const actualRepeat = await send("actual-2", prepared.state);
+            const actualRepeatSample = observe("actual-2", actualRepeat);
+            const actualSamples = [actualFirstSample, actualRepeatSample];
+            usage.push(actualRepeatSample);
+            const actualUsage = stableUsage("actual", actualSamples);
+            if (baseline.inputTokens >= actualUsage.inputTokens) {
+                throw new Error("Cloudflare CLEF usage did not grow from the empty-state baseline; integrity could not be verified.");
+            }
+            if (actualUsage.inputTokens > calibration.ceiling) {
+                throw new Error("Cloudflare CLEF actual usage exceeded the observed ceiling; integrity could not be verified.");
+            }
+            if (actualUsage.inputTokens === calibration.ceiling) throw new InputLimitError();
+
+            const probeOnlyFirst = await send("probe-only-1", PROBE_SUFFIX);
+            const probeOnlySecond = await send("probe-only-2", PROBE_SUFFIX);
+            const probeOnlySamples = [probeOnlyFirst, probeOnlySecond].map((response, index) =>
+                observe(`probe-only-${index + 1}`, response),
+            );
+            usage.push(...probeOnlySamples);
+            const probeOnlyUsage = stableUsage("probe-only", probeOnlySamples);
+
+            const extendedState = prepared.state + PROBE_SUFFIX;
+            const extendedFirst = await send("actual-plus-probe-1", extendedState);
+            const extendedSecond = await send("actual-plus-probe-2", extendedState);
+            const extendedSamples = [extendedFirst, extendedSecond].map((response, index) =>
+                observe(`actual-plus-probe-${index + 1}`, response),
+            );
+            usage.push(...extendedSamples);
+            const extendedUsage = stableUsage("actual-plus-probe", extendedSamples);
+            if (extendedUsage.inputTokens > calibration.ceiling) {
+                throw new Error("Cloudflare CLEF padded usage exceeded the observed ceiling; integrity could not be verified.");
+            }
+            if (extendedUsage.inputTokens === calibration.ceiling) throw new InputLimitError();
+            if (probeOnlyUsage.inputTokens >= calibration.ceiling) {
+                throw new Error("Cloudflare CLEF probe-only usage saturated before comparison; integrity could not be verified.");
+            }
+
+            const actualIncrement = extendedUsage.inputTokens - actualUsage.inputTokens;
+            const probeIncrement = probeOnlyUsage.inputTokens - baseline.inputTokens;
+            if (
+                actualIncrement < MIN_PROBE_INCREMENT_TOKENS ||
+                probeIncrement < MIN_PROBE_INCREMENT_TOKENS ||
+                Math.abs(actualIncrement - probeIncrement) > PROBE_INCREMENT_TOLERANCE
+            ) {
+                throw new Error("Cloudflare CLEF padding increments must each be at least 32 tokens and agree within the boundary tolerance.");
+            }
+
+            const baselineFinalResponse = await send("baseline-final", "");
+            const baselineFinalSample = observe("baseline-final", baselineFinalResponse);
+            usage.push(baselineFinalSample);
+            const actualFinalResponse = await send("actual-final", prepared.state);
+            const actualFinalSample = observe("actual-final", actualFinalResponse);
+            usage.push(actualFinalSample);
+            stableUsage("baseline across evaluation", [...baselineSamples, baselineFinalSample]);
+            stableUsage("actual across evaluation", [...actualSamples, actualFinalSample]);
+
+            return {
+                ...actual,
+                answers: restoreAnswers(actual, prepared),
+                evidence: {
+                    requestHash: prepared.requestHash,
+                    sourceHash: prepared.sourceHash,
+                    questionSetHash: prepared.questionSetHash,
+                    integrityStatus: "verified" as const,
+                    method: INTEGRITY_METHOD,
+                    usage,
+                },
+            };
+        } catch (error) {
+            if (!(error instanceof InputLimitError) && !(error instanceof RequestBodyLimitError)) {
+                disabled = true;
+            }
+            throw error;
+        }
+    };
+    return evaluate;
+};
+
+/**
+ * Restores caller question IDs after validating a raw CLEF response.
+ * @param result Strictly validated response using qN wire IDs.
+ * @param prepared Prepared input containing the original IDs.
+ */
+export const restoreClefAnswers = (result: ReviewResult, prepared: ClefPreparedInput) => ({
+    ...result,
+    answers: restoreAnswers(result, prepared),
+});

@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+
+import type { DecisionInput } from "@/src/type/review/request.ts";
 import type { ReviewResult } from "@/src/type/review/response.ts";
 
 /** A provider rejected the input as too large; workflows may split without truncating. */
@@ -15,6 +18,15 @@ export class RequestBodyLimitError extends Error {
         this.name = "RequestBodyLimitError";
     }
 }
+
+/** Hashes the exact JSON serialization of a review input for local request/evidence binding.
+ * @param input The immutable decision input being sent for evaluation.
+ */
+export const decisionInputHash = (input: DecisionInput) => {
+    const serialized = JSON.stringify(input);
+    if (serialized === undefined) throw new Error("Review input could not be serialized.");
+    return createHash("sha256").update(serialized, "utf8").digest("hex");
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);

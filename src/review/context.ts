@@ -12,8 +12,12 @@ export type {
 export const buildSourceContext = (
     files: readonly ReviewableFile[],
     limits: SourceContextLimits | null,
-): ReviewFileContext[] => {
+    options: { strictUtf8?: boolean } = {},
+) => {
     const context: ReviewFileContext[] = [];
+    const decoder = options.strictUtf8
+        ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        : null;
     let totalBytes = 0;
 
     for (const file of files) {
@@ -39,7 +43,7 @@ export const buildSourceContext = (
 
         context.push({
             path: file.path,
-            content: file.content.toString("utf8"),
+            content: decoder?.decode(file.content) ?? file.content.toString("utf8"),
             truncated: false,
         });
         totalBytes += file.content.length;

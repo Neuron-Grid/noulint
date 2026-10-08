@@ -2,18 +2,23 @@ import {
     requireProviderCredentials,
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
-import { RequestBodyLimitError, validateDecisionResponse } from "@/src/review/decision.ts";
+import { RequestBodyLimitError } from "@/src/review/decision.ts";
 import type { CloudflareCredentials } from "@/src/type/api/config.ts";
-import type { EvaluateDecision, Fetch } from "@/src/type/review/request.ts";
+import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
+
+import {
+    createClefIntegrityEvaluator,
+    MAX_CLEF_REQUEST_BODY_BYTES,
+    parseClefResponse,
+    prepareClefInput,
+    restoreClefAnswers,
+} from "./clef-integrity.ts";
+import type { ClefPreparedInput } from "./clef-integrity.ts";
 
 const REQUEST_TIMEOUT_MS = 10_000;
-const MAX_REVIEW_BODY_BYTES = 13 * 1024 * 1024;
 const MAX_PROBE_BODY_BYTES = 16 * 1024;
 
 type ClefClientOptions = CloudflareCredentials & { fetch?: Fetch };
-
-export const CLEF_COMPLETENESS_WARNING =
-    "Cloudflare Clef may silently truncate input. Input completeness is not verified; PASS does not guarantee that all supplied source was evaluated.";
 
 const httpError = (status: number, envelope: unknown) => {
     const errors = typeof envelope === "object" && envelope !== null && "errors" in envelope
@@ -55,16 +60,10 @@ const createClefRequest = (
     const url = `https://api.cloudflare.com/client/v4/accounts/${provider.accountId}/ai/run/@cf/cloudflare/${provider.model}`;
     const requestFetch: Fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
-    const evaluate: EvaluateDecision = async (input) => {
-        const questions = Object.entries(input.questions);
-        if (questions.length < 1 || questions.length > 64) {
-            throw new Error("Clef requires between 1 and 64 questions. No request was sent.");
-        }
-        const ids = questions.map(([id], index) => ({ internal: id, wire: `q${index}` }));
-        const wireQuestions = Object.fromEntries(questions.map(([, question], index) => [`q${index}`, question]));
+    const request = async (prepared: ClefPreparedInput, state: string) => {
         let body: string;
         try {
-            body = JSON.stringify({ model: provider.model, state: input.state, questions: wireQuestions });
+            body = JSON.stringify({ model: provider.model, state, questions: prepared.wireQuestions });
         } catch {
             throw new Error("Invalid Clef input. No request was sent.");
         }
@@ -93,7 +92,7 @@ const createClefRequest = (
                     redirect: "error",
                     signal: controller.signal,
                 });
-                return { ok: response.ok, status: response.status, text: await response.text() };
+                return { ok: response.ok, status: response.status, bytes: await response.arrayBuffer() };
             } catch {
                 throw new Error("Cloudflare transport failed. Raw error details are omitted; no retry was made.");
             }
@@ -101,57 +100,61 @@ const createClefRequest = (
 
         try {
             const response = await Promise.race([receive(), deadline]);
-            let envelope: unknown;
+            let text: string;
             try {
-                envelope = JSON.parse(response.text);
+                text = new TextDecoder("utf-8", { fatal: true }).decode(response.bytes);
             } catch {
-                if (!response.ok) throw httpError(response.status, undefined);
-                throw new Error("Cloudflare returned invalid JSON. Raw response details are omitted.");
+                throw new Error("Cloudflare response was not valid UTF-8. Raw response details are omitted; no retry was made.");
             }
-            if (!response.ok) throw httpError(response.status, envelope);
-            if (
-                typeof envelope !== "object" || envelope === null ||
-                !("success" in envelope) || envelope.success !== true ||
-                !("errors" in envelope) || !Array.isArray(envelope.errors) || envelope.errors.length !== 0 ||
-                !("messages" in envelope) || !Array.isArray(envelope.messages) ||
-                !("result" in envelope)
-            ) {
-                throw new Error("Cloudflare returned an invalid success envelope. Raw response details are omitted.");
+            if (!response.ok) {
+                let envelope: unknown;
+                try {
+                    envelope = JSON.parse(text);
+                } catch {
+                    throw httpError(response.status, undefined);
+                }
+                throw httpError(response.status, envelope);
             }
-            const result = validateDecisionResponse(envelope.result, ids.map(({ wire }) => wire));
-            const answers = Object.fromEntries(ids.map(({ internal, wire }) => {
-                const answer = result.answers[wire];
-                if (!answer) throw new Error("Validated Clef answer was not associated.");
-                return [internal, answer];
-            }));
-            return { ...result, answers };
+            return parseClefResponse(text, provider.model, prepared.ids.map(({ wire }) => wire));
         } finally {
             clearTimeout(timer);
         }
     };
-    return evaluate;
+    return { model: provider.model, request };
 };
 
 /**
- * Creates a REST evaluator returning validated answers without an input-completeness guarantee.
- * Sends the supplied state unchanged; Hosted REST may truncate it without notification.
- * The 13 MiB local body cap is not an acceptance, token-budget or completeness guarantee.
- * Throws RequestBodyLimitError for local body overflow or HTTP 413; the service may reject smaller bodies.
+ * Creates a REST evaluator that empirically verifies CLEF input usage before returning answers.
+ * Uses repeated usage measurements and a per-question-set padding plateau; this is an operational
+ * counter hypothesis, not a Cloudflare guarantee. Probe answers are never returned.
+ * String states are preserved; object states become key-sorted JSON text so
+ * suffix probes share a stable prefix.
+ * Throws InputLimitError when the actual input or required suffix probe reaches
+ * the observed ceiling, and RequestBodyLimitError for local body overflow or HTTP 413.
  * @param options Explicit account, token, model and optional HTTP transport.
  */
-export const createClefEvaluator = (options: ClefClientOptions) =>
-    createClefRequest(options, {
-        bytes: MAX_REVIEW_BODY_BYTES,
+export const createClefEvaluator = (options: ClefClientOptions) => {
+    const { model, request } = createClefRequest(options, {
+        bytes: MAX_CLEF_REQUEST_BODY_BYTES,
         message: "Clef request exceeds the 13 MiB body limit. No request was sent.",
     });
+    return createClefIntegrityEvaluator(model, request);
+};
 
 /**
- * Creates an internal probe for approved, harmless data, with a smaller traffic cap.
- * The 16 KiB cap does not guarantee token count, input completeness or no charges.
+ * Creates a one-request diagnostic evaluator for approved, harmless data and raw response testing.
+ * It does not perform or claim input-integrity verification. The 16 KiB cap does not guarantee
+ * token count, completeness or no charges.
  * @param options Explicit account, token, model and optional HTTP transport.
  */
-export const createClefProbe = (options: ClefClientOptions) =>
-    createClefRequest(options, {
+export const createClefProbe = (options: ClefClientOptions) => {
+    const { model, request } = createClefRequest(options, {
         bytes: MAX_PROBE_BODY_BYTES,
         message: "Clef diagnostic request exceeds the 16 KiB probe limit. No request was sent.",
     });
+    return async (input: DecisionInput) => {
+        const prepared = prepareClefInput(input, model);
+        const result = await request(prepared, prepared.state);
+        return restoreClefAnswers(result, prepared);
+    };
+};

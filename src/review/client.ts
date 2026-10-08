@@ -5,12 +5,14 @@ import {
 import { createClefEvaluator } from "@/src/review/providers/cloudflare-clef.ts";
 import { createTypeSafeEvaluator } from "@/src/review/providers/typesafe.ts";
 import { questionsForSource } from "@/src/review/rules.ts";
+import { decisionInputHash } from "@/src/review/decision.ts";
 import type {
     ReviewClientOptions,
     ReviewRequestModifiers,
     ReviewRequestScope,
 } from "@/src/type/review/request.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
+import type { ReviewResult } from "@/src/type/review/response.ts";
 
 export type { ReviewClientOptions } from "@/src/type/review/request.ts";
 
@@ -105,14 +107,63 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
                       ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
                   });
 
-    return (
+    return async (
         input: ReviewInput,
         scope: ReviewRequestScope,
         modifiers?: ReviewRequestModifiers,
-    ) =>
-        evaluate({
-            state: buildReviewState(input, scope, modifiers?.detailFocusPolicy),
-            questions:
-                modifiers?.questionOverride ?? questionsForSource(input.source),
-        });
+    ) => {
+        const state = buildReviewState(input, scope, modifiers?.detailFocusPolicy);
+        const questions = structuredClone(
+            modifiers?.questionOverride ?? questionsForSource(input.source),
+        );
+        if (provider.name !== "cloudflare") {
+            return evaluate({ state, questions });
+        }
+
+        // The logical question set is fixed before transport batching. A failed
+        // batch never yields a partial ReviewResult to the aggregation layer.
+        const entries = Object.entries(questions);
+        if (entries.length === 0) throw new Error("Audit rule-manifest is empty.");
+        const results: ReviewResult[] = [];
+        const requestEvidence: NonNullable<ReviewResult["requestEvidence"]>[number][] = [];
+        for (let offset = 0; offset < entries.length; offset += 64) {
+            const batch = Object.fromEntries(entries.slice(offset, offset + 64));
+            const decisionInput = { state, questions: batch };
+            const expectedHash = decisionInputHash(decisionInput);
+            const result = await evaluate(decisionInput);
+            const ids = Object.keys(batch);
+            if (
+                !result.evidence ||
+                result.evidence.requestHash !== expectedHash ||
+                Object.keys(result.answers).length !== ids.length ||
+                ids.some((id) => !Object.hasOwn(result.answers, id))
+            ) {
+                throw new Error("Audit evaluation batch is incomplete or unverified.");
+            }
+            results.push(result);
+            requestEvidence.push({ questionIds: ids, evidence: result.evidence });
+        }
+        const answerEntries = results.flatMap((result) => Object.entries(result.answers));
+        const returnedIds = answerEntries.map(([id]) => id);
+        if (
+            returnedIds.length !== entries.length ||
+            new Set(returnedIds).size !== entries.length ||
+            entries.some(([id]) => !returnedIds.includes(id))
+        ) {
+            throw new Error("Audit question batch coverage is incomplete or duplicated.");
+        }
+        const first = results[0];
+        if (!first || results.some((result) => result.model !== first.model)) {
+            throw new Error("Audit evaluation models do not match.");
+        }
+        return {
+            answers: Object.fromEntries(answerEntries),
+            model: first.model,
+            usage: results.reduce((usage, result) => ({
+                input_tokens: usage.input_tokens + result.usage.input_tokens,
+                output_tokens: usage.output_tokens + result.usage.output_tokens,
+            }), { input_tokens: 0, output_tokens: 0 }),
+            requestEvidence,
+        } satisfies ReviewResult;
+    };
 };

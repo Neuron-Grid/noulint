@@ -1,6 +1,15 @@
 import { createReviewRequest } from "@/src/review/client.ts";
 import { InputLimitError, RequestBodyLimitError } from "@/src/review/decision.ts";
-import { CLEF_COMPLETENESS_WARNING } from "@/src/review/providers/cloudflare-clef.ts";
+import {
+    createAuditPlan,
+    createAuditCertificate,
+    obligationsForInput,
+    type AuditRequestEvidence,
+    type AuditAggregatedResult,
+} from "@/src/review/audit.ts";
+import { questionsForSource } from "@/src/review/rules.ts";
+import { classify } from "@/src/review/analysis.ts";
+import type { ReviewReportLine } from "@/src/type/review/report.ts";
 import { splitProjectInput } from "@/src/review/partition.ts";
 import {
     evaluateReviewDetails,
@@ -43,7 +52,7 @@ export const runReviewRequest = async ({
     input,
     details,
     ...clientOptions
-}: ReviewRequestOptions) => {
+}: ReviewRequestOptions, onCertificate?: (certificate: ReturnType<typeof createAuditCertificate>) => void) => {
     const selected = clientOptions.provider;
     const secret = selected?.name === "cloudflare"
         ? selected.apiToken
@@ -61,10 +70,35 @@ export const runReviewRequest = async ({
 
     try {
         const request = createReviewRequest(clientOptions);
-        if (selected?.name === "cloudflare") {
-            console.warn(CLEF_COMPLETENESS_WARNING);
-        }
-        const pending = [input];
+        const questions = questionsForSource(input.source);
+        const plan = selected?.name === "cloudflare"
+            ? createAuditPlan(input, questions)
+            : undefined;
+        const evaluated: string[] = [];
+        const aggregated: string[] = [];
+        const evidence: AuditRequestEvidence[] = [];
+        const aggregatedResults: AuditAggregatedResult[] = [];
+        const detailCertificates: ReturnType<typeof createAuditCertificate>[] = [];
+        const buffered: ReviewReportLine[] = [];
+        const write = (line: ReviewReportLine) => {
+            if (plan) buffered.push(line);
+            else console[line.channel](line.message);
+        };
+        const complete = (outcome: ReviewOutcome) => {
+            if (plan) {
+                const certificate = createAuditCertificate(plan, evaluated, aggregated, evidence, aggregatedResults);
+                // Internal consumers may retain hash/usage evidence without source
+                // bodies. No certificate or normal verdict is emitted on failure.
+                const certificates = [certificate, ...detailCertificates];
+                for (const item of certificates) {
+                    onCertificate?.(item);
+                    console.log(`Audit integrity: verified; plan=${item.auditPlanHash}; aggregation=${item.aggregationHash}; obligations=${item.obligations.length}`);
+                }
+                for (const line of buffered) console[line.channel](line.message);
+            }
+            return outcome;
+        };
+        const pending = [plan?.input ?? input];
         let partitioned = false;
         let completed = 0;
         let incomplete = 0;
@@ -80,15 +114,46 @@ export const runReviewRequest = async ({
             }
             if (partitioned) {
                 const paths = current.sourceContext.map((file) => file.path);
-                printPartitionScope(paths);
+                printPartitionScope(paths, write);
             }
 
             try {
+                const obligationIds = plan ? obligationsForInput(plan, current, questions) : [];
                 const result = await request(current, { partitioned });
-                const outcome = printReviewResult(result);
+                if (plan) {
+                    if (!result.requestEvidence?.length) {
+                        throw new Error("Audit evaluation has no verified request evidence.");
+                    }
+                    const ids = new Set(obligationIds);
+                    for (const entry of result.requestEvidence) {
+                        const questionIds = new Set(entry.questionIds);
+                        evidence.push({
+                            ...entry.evidence,
+                            obligationIds: plan.obligations.filter((obligation) =>
+                                ids.has(obligation.id) && questionIds.has(obligation.ruleId),
+                            ).map(({ id }) => id),
+                        });
+                    }
+                    evaluated.push(...obligationIds);
+                }
+                const outcome = printReviewResult(result, write);
+                if (plan) {
+                    const currentIds = new Set(obligationIds);
+                    for (const obligation of plan.obligations) {
+                        if (!currentIds.has(obligation.id)) continue;
+                        const answer = result.answers[obligation.ruleId];
+                        if (!answer) throw new Error("Audit aggregation has a missing rule result.");
+                        aggregatedResults.push({
+                            obligationId: obligation.id,
+                            probability: answer.noul,
+                            status: classify(answer.noul),
+                        });
+                        aggregated.push(obligation.id);
+                    }
+                }
                 if (!partitioned) {
                     if (!detailsEnabled) {
-                        return outcome;
+                        return complete(outcome);
                     }
                     unpartitionedOutcome = outcome;
                 }
@@ -108,7 +173,7 @@ export const runReviewRequest = async ({
                 if (outcome.status === "BLOCK") {
                     blocked += 1;
                 }
-                console.log(`Partition result: ${outcome.status}`);
+                write({ channel: "log", message: `Partition result: ${outcome.status}` });
             } catch (error) {
                 const bodyLimitExceeded = error instanceof RequestBodyLimitError;
                 const limitExceeded = current.source === "project" &&
@@ -142,11 +207,14 @@ export const runReviewRequest = async ({
         }
 
         if (!detailsEnabled) {
-            return printPartitionSummary({ completed, incomplete, blocked });
+            if (incomplete > 0 && plan) {
+                return requestError(new Error(`Audit evaluation incomplete: ${incomplete} partition(s) failed.`), resolvedApiKey);
+            }
+            return complete(printPartitionSummary({ completed, incomplete, blocked }, write));
         }
 
         const baselineOutcome = partitioned
-            ? printPartitionSummary({ completed, incomplete, blocked })
+            ? printPartitionSummary({ completed, incomplete, blocked }, write)
             : unpartitionedOutcome;
         if (!baselineOutcome) {
             return requestError(
@@ -155,9 +223,16 @@ export const runReviewRequest = async ({
             );
         }
 
+        if (incomplete > 0 && plan) {
+            return requestError(new Error(`Audit evaluation incomplete: ${incomplete} partition(s) failed.`), resolvedApiKey);
+        }
         const selection = selectDetailTargets(detailScopes, details);
-        const detailResults = await evaluateReviewDetails(selection.targets, request);
-        printReviewDetails(detailResults, selection);
+        const detailResults = await evaluateReviewDetails(
+            selection.targets,
+            request,
+            plan ? (certificate) => { detailCertificates.push(certificate); } : undefined,
+        );
+        printReviewDetails(detailResults, selection, write);
 
         return detailResults.some((result) => result.status === "error")
             ? baselineOutcome.status === "ERROR"
@@ -166,7 +241,7 @@ export const runReviewRequest = async ({
                       new Error("Detail review request failed."),
                       resolvedApiKey,
                   )
-            : baselineOutcome;
+            : complete(baselineOutcome);
     } catch (error) {
         return requestError(error, resolvedApiKey);
     }
