@@ -92,13 +92,18 @@ const only = <T>(values: readonly T[]) => {
 const completeIds = (plan: ReturnType<typeof createAuditPlan>) =>
     plan.obligations.map(({ id }) => id);
 
-const evidenceFor = (obligationIds: readonly string[]): AuditRequestEvidence => ({
+const evidenceFor = (
+    obligationIds: readonly string[],
+    usage: AuditRequestEvidence["usage"] = [
+        { stage: "actual", inputTokens: 12, outputTokens: 4 },
+    ],
+): AuditRequestEvidence => ({
     requestHash: "d".repeat(64),
     sourceHash: "a".repeat(64),
     questionSetHash: "b".repeat(64),
     integrityStatus: "verified",
     method: "typesafe-evaluate",
-    usage: [{ stage: "review", inputTokens: 12, outputTokens: 4 }],
+    usage,
     obligationIds,
 });
 
@@ -433,8 +438,19 @@ test("a complete certificate records both exact sets and verified request eviden
     const plan = createAuditPlan(input, questions);
     const ids = completeIds(plan);
     const requests = [
-        evidenceFor(ids.slice(0, 1)),
-        { ...evidenceFor(ids.slice(1)), questionSetHash: "c".repeat(64) },
+        evidenceFor(ids.slice(0, 1), [
+            { stage: "actual-1", inputTokens: 12, outputTokens: 4 },
+            { stage: "probe-only-1", inputTokens: 3, outputTokens: 0 },
+        ]),
+        {
+            ...evidenceFor(ids.slice(1), [
+                { stage: "actual", kind: "evaluation", inputTokens: 12, outputTokens: 4 },
+                { stage: "actual-final", kind: "integrity", inputTokens: 12, outputTokens: 4 },
+                { stage: "actual-1", kind: "integrity", status: 413 },
+            ]),
+            method: "cloudflare-clef-usage-plateau-v1",
+            questionSetHash: "c".repeat(64),
+        },
     ];
     const resultRecords = aggregatedResultsFor(ids);
     const certificate = createAuditCertificate(
@@ -454,6 +470,15 @@ test("a complete certificate records both exact sets and verified request eviden
         aggregatedResults: resultRecords,
         evaluationStatus: "complete",
         aggregationStatus: "complete",
+        usageBreakdown: {
+            evaluation: { requests: 2, input_tokens: 24, output_tokens: 8 },
+            integrity: {
+                requests: 2,
+                input_tokens: 15,
+                output_tokens: 4,
+                unknownUsageRequests: 1,
+            },
+        },
         statuses: ids.map((id) => ({
             id,
             evaluation: "complete",
@@ -473,6 +498,19 @@ test("a complete certificate records both exact sets and verified request eviden
     expect(certificate.aggregated).toEqual([...ids].sort());
     expect(certificate.aggregatedResults).toEqual(resultRecords);
     expect(certificate.aggregationHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(() => createAuditCertificate(
+        plan,
+        ids,
+        ids,
+        [{
+            ...evidenceFor(ids, [
+                { stage: "actual", kind: "evaluation", inputTokens: 12, outputTokens: 4 },
+                { stage: "actual-1", status: 413 },
+            ]),
+            method: "cloudflare-clef-usage-plateau-v1",
+        }],
+        resultRecords,
+    )).toThrow(/Audit request-evidence failed/);
     const reorderedCertificate = createAuditCertificate(
         plan,
         ids,
@@ -617,6 +655,16 @@ test("request evidence must have hash-shaped hashes and verified request records
         [evidenceFor(ids)],
         aggregatedResultsFor(ids),
     ).requests[0]?.questionSetHash).toBe("b".repeat(64));
+    expect(() => createAuditCertificate(
+        plan,
+        ids,
+        ids,
+        [{
+            ...evidenceFor(ids, [{ stage: "calibration-overflow", status: 600 }]),
+            method: "cloudflare-clef-usage-plateau-v1",
+        }],
+        aggregatedResultsFor(ids),
+    )).toThrow(/Audit request-evidence failed/);
 });
 
 test("request evidence rejects missing, duplicate, and unknown obligation IDs", () => {
@@ -639,4 +687,21 @@ test("request evidence rejects missing, duplicate, and unknown obligation IDs", 
             /Audit request-evidence failed/,
         );
     }
+});
+
+test("request evidence rejects usage totals outside the safe integer range", () => {
+    const plan = createAuditPlan(projectInput(), createQuestions());
+    const ids = completeIds(plan);
+    const request = evidenceFor(ids, [
+        { stage: "actual-1", inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 0 },
+        { stage: "probe-only-1", inputTokens: 1, outputTokens: 0 },
+    ]);
+
+    expect(() => createAuditCertificate(
+        plan,
+        ids,
+        ids,
+        [request],
+        aggregatedResultsFor(ids),
+    )).toThrow(/Audit request-evidence failed/);
 });

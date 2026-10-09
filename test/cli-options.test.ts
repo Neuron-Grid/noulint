@@ -136,12 +136,14 @@ test("omits unspecified details and preserves help and version results", () => {
     });
 });
 
-test("help describes the detail limit as a judgment count", () => {
+test("help describes detail limits and provider usage reporting", () => {
     expect(HELP).toContain("--details <N|all>");
     expect(HELP).toContain("non-PASS judgments");
     expect(HELP).toContain("all excludes PASS");
     expect(HELP).toContain("0 disables extra");
     expect(HELP).toContain("N is a judgment count, not an API request cap.");
+    expect(HELP).toContain("evaluation and integrity/conformance requests and tokens");
+    expect(HELP).toContain("total provider-reported usage");
 });
 
 test("rejects missing detail values without consuming following options", () => {

@@ -10,4 +10,8 @@ export type {
     ReviewOutcome,
     ReviewResult,
     ReviewStatus,
+    ReviewUsageBreakdown,
+    ReviewUsageKind,
+    ReviewUsageObservation,
+    ReviewUsageTotals,
 } from "@/src/type/review/result.ts";

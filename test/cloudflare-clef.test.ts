@@ -1,6 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 
-import { InputLimitError, RequestBodyLimitError } from "@/src/review/decision.ts";
+import {
+    InputLimitError,
+    ProviderUsageError,
+    RequestBodyLimitError,
+} from "@/src/review/decision.ts";
 import { createClefEvaluator, createClefProbe } from "@/src/review/providers/cloudflare-clef.ts";
 import type { ClefModel } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
@@ -171,7 +175,9 @@ for (const scenario of [
     { status: 401, code: 10000, message: "HTTP 401" },
     { status: 400, code: 5007, message: "HTTP 400" },
     { status: 413, code: 3006, message: "HTTP 413" },
+    { status: 413, code: 5021, message: "context estimate exceeded" },
     { status: 429, code: 3036, message: "daily free allocation exhausted" },
+    { status: 429, code: 4006, message: "daily free allocation exhausted" },
     { status: 429, code: 3040, message: "capacity temporarily unavailable" },
     { status: 503, code: 1000, message: "HTTP 503" },
     { status: 302, code: 1000, message: "HTTP 302" },
@@ -189,8 +195,16 @@ for (const scenario of [
         let failure: unknown;
         try { await probe(input); } catch (error) { failure = error; }
         expect(failure).toBeInstanceOf(Error);
-        expect(failure).not.toBeInstanceOf(InputLimitError);
-        expect(failure instanceof RequestBodyLimitError).toBe(scenario.status === 413);
+        expect(failure).toBeInstanceOf(ProviderUsageError);
+        expect(failure instanceof InputLimitError).toBe(
+            scenario.status === 413 && scenario.code === 5021,
+        );
+        expect(failure instanceof RequestBodyLimitError).toBe(
+            scenario.status === 413 && scenario.code !== 5021,
+        );
+        if (failure instanceof ProviderUsageError) {
+            expect(failure.usage).toEqual([{ stage: "actual-1", status: scenario.status }]);
+        }
         const message = failure instanceof Error ? failure.message : "";
         expect(message).toContain(scenario.message);
         expect(message).not.toContain(apiToken);
@@ -198,6 +212,33 @@ for (const scenario of [
         expect(requests).toBe(1);
     });
 }
+
+test("Clef keeps an actual HTTP 413/code 5021 failure retryable as an input limit", async () => {
+    const transport = createClefTestTransport({ ceiling: 4096 });
+    let requests = 0;
+    const fetch: Fetch = async (url, init) => {
+        requests += 1;
+        if (requests === 1) {
+            return Response.json({
+                success: false,
+                errors: [{ code: 5021, message: "context estimate exceeded" }],
+                messages: [],
+            }, { status: 413 });
+        }
+        return transport.fetch(url, init);
+    };
+    const evaluate = createClefEvaluator({ accountId, apiToken, fetch });
+    let failure: unknown;
+    try { await evaluate(input); } catch (error) { failure = error; }
+
+    expect(failure).toBeInstanceOf(InputLimitError);
+    expect(failure).toBeInstanceOf(ProviderUsageError);
+    if (failure instanceof ProviderUsageError) {
+        expect(failure.usage).toEqual([{ stage: "actual-1", status: 413 }]);
+    }
+    expect((await evaluate(input)).evidence.integrityStatus).toBe("verified");
+    expect(requests).toBeGreaterThan(1);
+});
 
 for (const [body, message] of [
     ['{"private":"clef-fixture-token"', "invalid JSON"],
@@ -222,7 +263,15 @@ test("Clef sanitizes transport and interrupted-body failures without retrying", 
             requests += 1;
             return transport(url, init);
         });
-        await expect(probe(input)).rejects.toThrow("Cloudflare transport failed. Raw error details are omitted; no retry was made.");
+        let failure: unknown;
+        try { await probe(input); } catch (error) { failure = error; }
+        expect(failure).toBeInstanceOf(ProviderUsageError);
+        if (failure instanceof ProviderUsageError) {
+            expect(failure.message).toBe(
+                "Cloudflare transport failed. Raw error details are omitted; no retry was made.",
+            );
+            expect(failure.usage).toEqual([{ stage: "actual-1", status: 0 }]);
+        }
         expect(requests).toBe(1);
     }
 });
@@ -301,11 +350,22 @@ test("Clef deadline covers a stalled response body and aborts the request", asyn
             start(controller) { closeStream = () => controller.close(); },
         }));
     });
+    const originalSetTimeout = globalThis.setTimeout;
+    const acceleratedSetTimeout = Object.assign(
+        (...args: Parameters<typeof globalThis.setTimeout>) => {
+            const [callback, delay, ...timerArgs] = args;
+            return originalSetTimeout(callback, delay === 120_000 ? 1 : delay, ...timerArgs);
+        },
+        { __promisify__: originalSetTimeout.__promisify__ },
+    );
+    const timeout = spyOn(globalThis, "setTimeout").mockImplementation(acceleratedSetTimeout);
     try {
         await expect(probe(input)).rejects.toThrow("Cloudflare request timed out.");
+        expect(timeout).toHaveBeenCalledWith(expect.any(Function), 120_000);
         expect(signal?.aborted).toBe(true);
         expect(requests).toBe(1);
     } finally {
+        timeout.mockRestore();
         closeStream?.();
     }
 }, 15_000);

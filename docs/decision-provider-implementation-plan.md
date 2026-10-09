@@ -1,6 +1,6 @@
 # 共通境界を先に作り、Clefを段階的に接続する
 
-[概要](decision-providers.md)と[調査記録](decision-provider-research.md)を読んでから、下の進捗を確認してください。この文書は実装担当者向けの計画と進捗記録です。更新日: 2026-10-08。初回基準HEADは`599928e`の未コミット作業ツリー、最新確認は`405fe62`（開始時クリーン）です。現行実装はNoulint側のSource / Rule / Evaluation / Aggregation検証を必須にします。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は撤回済みです。現行仕様は[Runtime audit integrity](decision-providers.md#runtime-audit-integrity)、今回の変更と未完了事項は本書末尾を参照してください。過去の停止判断と試験結果は履歴として残します。
+[概要](decision-providers.md)と[調査記録](decision-provider-research.md)を読んでから、下の進捗を確認してください。この文書は実装担当者向けの計画と進捗記録です。更新日: 2026-10-10。`599928e`と`405fe62`は過去の調査基準です。現行実装はNoulint側のSource / Rule / Evaluation / Aggregation検証を必須にします。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は撤回済みです。現行仕様は[Runtime audit integrity](decision-providers.md#runtime-audit-integrity)、最新のHosted検証と未完了事項は本書末尾を参照してください。過去の停止判断と試験結果は履歴として残します。
 
 下の工程本文と日付別記録は当時の計画です。そこでいう契約保証や再開条件を、現行の必須要件として適用しないでください。現行の停止条件はNoulintの実行時完全性検証の失敗です。
 
@@ -8,11 +8,11 @@
 
 | ID | 工程 | 依存 | 状態 |
 | --- | --- | --- | --- |
-| P0 | Clef仕様・対応範囲の確認 | なし | 正式保証必須を撤回。公開schema・実装を再確認しusage動作仮説を採用。Hostedの新conformance実測は未実施 |
+| P0 | Clef仕様・対応範囲の確認 | なし | Hosted仕様と公開実装を確認。実測校正はquotaで停止し、必要なplateauは未確認 |
 | P1 | 共通契約・回答検証・TypeSafe移行 | なし。P0と調査を並行可能 | 実装済み。通常・分割・詳細を回帰試験 |
-| P2 | Clef RESTアダプター | P0、P1 | 実行時差分probe、成長・飽和校正、反復安定性、厳密schema/ID/model検証を実装 |
+| P2 | Clef RESTアダプター | P0、P1 | 実行時差分probe、成長・飽和校正、反復安定性、厳密schema/ID/model検証を実装。Hosted conformance未完了 |
 | P3 | CLI・公開API・分割と詳細の接続 | P1、P2 | snapshot/rule plan、評価・集約集合、詳細certificateを接続。未完了ならERROR、通常出力は保留 |
-| P4 | 回帰・文書・配布・品質の確認 | P3 | 現行方式の検証は末尾。Biome未導入・認証付き自己監査と新方式Hosted実測は未完了。モデル品質は別問題 |
+| P4 | 回帰・文書・配布・品質の確認 | P3 | typecheck/build/Biomeは成功。回帰の最終件数、再度のTypeSafe自己監査、ClefのHosted conformanceは未完了。モデル品質は別問題 |
 
 ```mermaid
 flowchart TD
@@ -384,7 +384,7 @@ Noulint自身の`--project`は、実モデル監査に進む前のローカル�
 | `bun --no-env-file run build` | 成功。`dist/noulint-linux-arm64`を生成。 |
 | ホストバイナリの`--help`・`--version` | TypeSafe・Cloudflare認証を除き、provider/model/URLに不正値を設定しても表示成功。versionは`noulint 0.1.0`。 |
 | Noulintのローカル`--project`確認 | 上記の送信前ERROR、終了コード2。lint成功とは扱わない。 |
-| Biome | `biome.json`はありますが、PATHにも`node_modules/.bin`にも実行ファイルがなく未実行。依存は追加していません。 |
+| Biome | 当時はPATHにも`node_modules/.bin`にも実行ファイルがなく未実行。これは2026-10-08時点の記録で、現在のBiome検証は末尾の2026-10-09節を参照。 |
 | `git --no-pager diff --check` | 成功。変更はREADME両言語と保守文書4件だけです。 |
 | 文書6ファイルのローカルリンク・見出し参照検査 | 成功。実測と完全性保証を混同していないか独立レビューでも確認しました。 |
 
@@ -396,7 +396,7 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 
 5スキップはPowerShellまたはWindows x64が必要なインストーラー試験です。他ホスト向けバイナリは実行していません。`package.json`にlint scriptやBiome依存はなく、CIのverifyは型検査とテストです。文書専用の必須lintは設定されていません。文書補助の`simple-english`・`i-have-adhd`は利用不可、日本語lintスクリプトも実行ホストにありません。追加文は手動チェックで確認し、自動文書lintを成功扱いしていません。
 
-### 再開に必要な確認
+### 2026-10-08時点の再開条件
 
 当時は、P0解除に[Cloudflareへの確認事項](decision-provider-research.md#cloudflareへの確認事項と再開条件)のいずれかを満たす契約が必要と判断しました。この必須条件は現在撤回済みです。それが得られれば、既存のHTTP境界テストへ予算・範囲外・欠落検出を追加し、P2/P3のレビュー接続、P4の実API・全分割完了を検証します。当時の無条件ERRORへの受入や、切り詰めリスクの黙認を求めた記録ではありません。
 
@@ -414,7 +414,7 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 
 旧前提はCloudflare自身の正式保証を必須とすることでした。現在の判断は、Noulintが実測・照合可能な運用上の完全性モデルを持ち、確認できない監査をERRORにすることです。正式保証待ちへ戻すことも、警告だけで正常扱いすることも認めません。一次資料、根拠、検出限界、再調査条件は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)にまとめました。
 
-### 今回の検証状況
+### 2026-10-08時点の検証状況
 
 監査plan、range不変条件、rule/batch欠落、回答欠落・重複・未知ID、usage成功・plateau・異常、provider失敗、部分成功、集約欠落・重複、全義務成功をoffline fixtureで検証しました。失敗fixtureを正常fixtureとして使っていません。詳細候補のscope過大計上、UTF-8置換、外部diff無効化と位置情報の不整合も修正・回帰確認しました。
 
@@ -425,11 +425,56 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 | `bun --no-env-file test` | 312成功、5スキップ、0失敗。24ファイル、6,930 assertions。 |
 | `bun --no-env-file run build` | 成功。ホスト用`dist/noulint-linux-arm64`を生成。 |
 | ホストbinary `--version` / `--help` | 成功。`noulint 0.1.0`と新しい完全性検証の説明を確認。 |
-| `bun --no-env-file run audit` | 終了コード2。`TYPESAFE_API_KEY`がなく自己監査は実行できなかった。HTTP送信・lint成功として扱わない。 |
+| `bun --no-env-file run audit` | 当時は終了コード2。`TYPESAFE_API_KEY`がなく自己監査を実行できなかった。これは2026-10-08時点の結果で、後日のTypeSafe CLI自己監査は末尾の2026-10-09節を参照。 |
 | `bunx --no-install biome check`（変更コードを指定） | 終了コード1。既存Biome binaryが見つからずformatter/linter未実行。依存追加なし。 |
 | `git --no-pager diff --check` | 成功。 |
 | 6文書のローカルリンク・見出し参照 | 独立した読取レビューで解決を確認。 |
 
 5スキップはWindows x64 / PowerShell固有のインストーラー試験です。他ホスト用binaryの動作確認はしていません。全テスト成功は合成fixtureに対する実装検証であり、Hostedが動作仮説を満たすことの実測証明ではありません。commit・pushはしていません。
 
-新conformance方式の実API試験は未実施です。過去の小入力実測から成功を推定しません。Biome実行環境と認証付きNoulint自己監査が利用できない場合も、成功と記録しません。実行時の検証が不成立なら利用者のrunはERRORになります。未知の任意前処理、モデル精度、原子的filesystem snapshot、partition間の関係は未保証です。
+この節の結果は2026-10-08時点の記録です。新しいHosted校正、現行のBiome検証、TypeSafe production self-auditは次の節を参照してください。
+
+## 2026-10-09 Hosted calibration and validation status
+
+### Hosted calibration
+
+2026-10-09 JSTにsynthetic sourceとpaddingで校正しました。初回測定のUTC記録は2026-10-08 22:29から2026-10-09 00:05です。修正後のproduction evaluatorとCLIも2026-10-09 06時台UTCに追試しました。同日19時台UTC（2026-10-10 JST）にproduction evaluatorを`--cache`付きで再確認しましたが、両モデルとも最初の429で停止しました。成功したraw requestsには10.8から16.3秒を要したものがあり、Flashの長い要求は49秒かかりました。adapter timeoutは120秒です。repository sourceはClef calibrationへ送っていません。公式モデルページで確認したREST pathは`/client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef`と`/client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef-flash`です。完全な測定値は[research record](decision-provider-research.md#2026-10-09-hosted-calibration-and-current-verification-status)にあります。
+
+短い入力でusageの成長、actualとprobe-onlyの差分一致、同じinputの反復安定性を確認しました。alphabet paddingは両モデルで327,680文字までusageが増加しました。Flashではdense `0 ` padding 262,144文字で256,000 usageとなり、飽和候補を観測しました。Clefは196,608文字のdense入力でHTTP 529 / code 5012でした。3点plateauを確認する前にquotaへ達したため、normal acceptance、cache recheck、saturation rejectionのHosted conformanceは未完了です。cache recheckは4096-byte刻みを2回追加し、padding doublingは使いません。256,000を設定値や確認済みceilingとして使いません。
+
+両モデルでHTTP 429 / code 4006を観測しました。code 3036は公式文書に基づく対応コードであり、今回は実測していません。`Retry-After`はなく、自動再試行していません。UTC 00:05、06時台、19時台にも両方でquota errorが続きました。Workers plan、残量、実費は未確認です。HTTP 413 / code 5021はbodyが13 MiBより十分小さい要求で発生し、context overflowとして扱います。413は一律にbody limitではありません。
+
+合成入力試験とrepository自己監査を合わせて81 Clef HTTP attempts:
+
+| Model | Requests | Known usage | Input tokens | Output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Clef-flash | 42 | 32 | 937,405 | 0 |
+| Clef | 39 | 29 | 455,827 | 0 |
+
+20 attemptsはusage不明です。単発quota診断、06時台と19時台のevaluatorの各モデル2件の429、repository自己監査の各1件の413も含めています。request数・usage値は請求額ではありません。raw requestとcredentialsは保存していません。
+
+### TypeSafe production self-audit
+
+初回はTypeSafe CLIの`--project --details 3`を実行しました。36 HTTP requests、27 known usage responses（568,211 input、12,247 output tokens）、9 unknown `limit 400` responsesでした。18 partitionsが完了し、blocked 0、incomplete 0です。非PASS判定24件から詳細対象3件を選択しました。request/report orchestrationに関するUNCERTAIN指摘を確認しましたが、独立した設計欠陥は実証されませんでした。9件のunknown usageをCLIが誤って扱うbugは修正済みです。この実行はClef検証ではありません。最終コードでもUTC 06:22に再実行し、PASS（終了コード0）でした。18 partitions完了、未完了0、BLOCK 0、非PASS判定23件から詳細3件を評価しました。36 HTTP requests、27 known usage responses（587,891 input、12,331 output tokens）、9 unknown HTTP 400 responsesで、CLIの集計と独立したHTTP計測が一致しました。request/reportのUNCERTAIN指摘を精査しましたが、追加修正を要する設計欠陥は確認できませんでした。
+
+### Offline checks and remaining work
+
+| Check | Current result |
+| --- | --- |
+| `bun --no-env-file test` | 336 passed, 5 skipped, 0 failed; 341 tests, 24 files, 5,730 assertions. Skips are Windows/PowerShell installer tests. |
+| `bun --no-env-file run typecheck` | Passed. |
+| `bun --no-env-file run build` | Passed. Linux ARM64 binary `--help` and `--version` also passed. |
+| `bunx --no-env-file @biomejs/biome@2.5.14 lint "src" "test" "scripts" --max-diagnostics=5` | Passed: no errors, 9 warnings, 79 informational findings. Control-regex errors were fixed. This is not a claim that the repository-wide format/import check is clean. |
+| Format check | Passed for the new `scripts/verify-clef-hosted.ts` and `src/review/usage.ts`; unrelated files were not reformatted. |
+| `git --no-pager diff --check` | Passed. |
+| Noulint / TypeSafe production self-audit | Final code passed with `--project --details 3`: exit code 0, 18 completed partitions, 0 incomplete, 0 BLOCK. This does not certify cross-partition relationships or Clef integrity. |
+| Clef production self-audit | Both models returned HTTP 413 on the first whole-repository request. Exit code 2; no partition request, ordinary verdict or certificate was published. Short synthetic calibration separately remains blocked by HTTP 429. |
+
+手動再現用の`scripts/verify-clef-hosted.ts`は実装済みです。`bun --env-file=".env" "scripts/verify-clef-hosted.ts" clef`（Flashでは`clef-flash`）はproduction evaluatorで合成入力を校正します。`--cache`は同じevaluatorで中サイズ入力を追加し、`--overflow`はnormal成功後にsynthetic overflowの拒否を確認します。最終追試は両モデルとも最初の429で停止しました。通常accept、cache再確認、実測飽和拒否をHosted検証済みとは扱いません。quota回復と適切な利用予算が必要ですが、repository全体の413は別の未達要因です。
+
+| 前回の残存リスク | 現在の判断 |
+| --- | --- |
+| usage counter仮説 | 両モデルの複数長・反復・成長・413を実測。Flashの飽和候補は1点だけで、3点plateauとv2の正常acceptは未確認。未知・不安定・校正不能はERROR。 |
+| filesystem snapshot | 最初のHTTP前と全certificate公開前に完全な入力を再収集して照合。contentとmembershipの変化はERROR。atomic transactionやABA変更まで保証しない。 |
+| partition間の関係 | 内蔵ruleをfile-localとは扱わない。Clefの全体要求が上限を超えたら追加partitionを送らずERROR。TypeSafeの既存partitionレビューは継続するが、全体関係の完全性certificateとは呼ばない。 |
+| CLI usage表示 | evaluation・integrity/conformance・totalを分離し、既知tokensとusage不明の要求数を表示。失敗・retry・途中まで成功したbatchのusageも保持。請求額は未確認。 |

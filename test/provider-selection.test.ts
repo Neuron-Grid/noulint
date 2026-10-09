@@ -22,12 +22,7 @@ const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 const TYPESAFE_KEY = "provider-selection-typesafe-fixture-key";
 const CLOUDFLARE_TOKEN = "provider-selection-cloudflare-fixture-token";
 
-const PROJECT_BODY_LIMIT_WARNING =
-    "Project request body size limit exceeded; switching to partitioned review. This is not equivalent to a whole-project review: cross-partition relationships are not evaluated together.";
-const PARTITION_BODY_LIMIT_WARNING =
-    "Partition exceeded the request body size limit; splitting it further.";
-const PROJECT_TOKEN_LIMIT_WARNING =
-    "Project token limit exceeded; switching to partitioned review. This is not equivalent to a whole-project review: cross-partition relationships are not evaluated together.";
+
 const runCli = createCliRunner({
     environment: { PATH: process.env["PATH"] ?? "" },
     executable: process.execPath,
@@ -114,6 +109,14 @@ const captureConsoleMessages = (
 };
 
 const captureWarnings = (events?: string[]) => captureConsoleMessages("warn", events);
+
+const expectFailureUsageSummary = (messages: readonly string[], events: readonly string[]) => {
+    expect(messages.length).toBeGreaterThan(0);
+    expect(messages.every((message) => message.startsWith("Overall "))).toBe(true);
+    expect(messages.some((message) => message.includes("Audit integrity: verified;"))).toBe(false);
+    expect(messages.some((message) => /\b(?:PASS|BLOCK)\b/.test(message))).toBe(false);
+    expect(events.indexOf("log")).toBeGreaterThan(events.lastIndexOf("http"));
+};
 
 const clefAnswerByWireId = (
     probabilities: Parameters<typeof completeReviewAnswers>[0] = {},
@@ -264,35 +267,10 @@ const expectVerifiedQuestionCoverage = (
     expect(requestEvidence?.flatMap(({ questionIds: batch }) => batch)).toEqual([...questionIds]);
     expect(requestEvidence?.every(({ evidence }) =>
         evidence.integrityStatus === "verified" &&
-        evidence.method === "cloudflare-clef-usage-plateau-v1"
+        evidence.method === "cloudflare-clef-usage-dense-plateau-v2"
     )).toBe(true);
 };
 
-const expectProjectPartitionCoverage = (requests: readonly RecordedRequest[]) => {
-    const projectStates = requests.map((request) => {
-        const state = clefReviewState(request);
-        if (state === undefined) throw new Error("Expected a JSON-string Clef review state.");
-        return state;
-    });
-    const projectPaths = projectStates.map((state) => state.review_paths);
-    const wholeProject = projectPaths[0];
-    if (!wholeProject) {
-        throw new Error("Expected the whole-project request.");
-    }
-
-    const initialPartition = projectStates[1];
-    if (initialPartition === undefined) {
-        throw new Error("Expected the initial partitioned HTTP request.");
-    }
-    expect(initialPartition.review_scope).toBe("partition");
-    expect(projectStates.slice(1).every((state) => state.review_scope === "partition")).toBe(true);
-
-    const finalPartitions = projectPaths.slice(2);
-    expect([...wholeProject].sort()).toEqual([...PROJECT_FIXTURE_PATHS]);
-    expect(finalPartitions.map((paths) => paths.length).sort()).toEqual([1, 1, 1, 1]);
-    expect(finalPartitions.flat().sort()).toEqual([...PROJECT_FIXTURE_PATHS]);
-    expect(new Set(finalPartitions.flat()).size).toBe(PROJECT_FIXTURE_PATHS.length);
-};
 
 const prepareReviewSource = (
     cwd: string,
@@ -852,9 +830,8 @@ test("Cloudflare detail review succeeds with restored IDs and reports partial de
                     message: "Review request failed: Detail review request failed.",
                 });
                 expect(warnings.messages).toEqual([]);
-                expect(output.messages).toEqual([]);
+                expectFailureUsageSummary(output.messages, events);
                 expect(errors.messages).toEqual([]);
-                expect(events.every((event) => event === "http")).toBe(true);
             } else {
                 expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
                 expect(warnings.messages).toEqual([
@@ -907,57 +884,82 @@ test("nonempty Cloudflare sources send verified requests with or without details
     }
 });
 
+test("CLEF reports known usage alongside a synthetic calibration HTTP failure", async () => {
+    const events: string[] = [];
+    const paddingPrefix = "0 ".repeat(32);
+    const http = captureClefHttp((_, request, respondWithUsageCounter) => {
+        const state = requestBody(request).state;
+        if (typeof state === "string" && state.startsWith(paddingPrefix)) {
+            return Response.json({
+                success: false,
+                errors: [{ code: 5021, message: "synthetic context estimate" }],
+                messages: [],
+            }, { status: 413 });
+        }
+        return respondWithUsageCounter(request);
+    }, { onRequest: () => events.push("http") });
+    const warnings = captureWarnings(events);
+    const output = captureConsoleMessages("log", events);
+
+    try {
+        const outcome = await runReviewInTemporaryRepository("diff", {
+            provider: cloudflareProvider,
+        });
+
+        if (outcome.status !== "ERROR") {
+            throw new Error("Expected the Cloudflare calibration request to fail.");
+        }
+        expect(outcome.message).toContain("conformance hit the Hosted context estimate limit");
+        expect(http.requests).toHaveLength(4);
+        expect(http.fixtureBackedRequests).toHaveLength(3);
+        const knownUsage = http.fixtureRequests.reduce(
+            (total, request) => ({
+                requests: total.requests + 1,
+                input_tokens: total.input_tokens + request.usage.input_tokens,
+                output_tokens: total.output_tokens + request.usage.output_tokens,
+            }),
+            { requests: 0, input_tokens: 0, output_tokens: 0 },
+        );
+        expect(output.messages).toContain(
+            `Overall integrity/conformance usage: known usage requests=${knownUsage.requests}, known input=${knownUsage.input_tokens}, known output=${knownUsage.output_tokens} tokens; unknown usage requests=1`,
+        );
+        expect(output.messages).toContain(
+            `Overall total provider usage: known usage requests=${knownUsage.requests}, known input=${knownUsage.input_tokens}, known output=${knownUsage.output_tokens} tokens; unknown usage requests=1`,
+        );
+        expect(warnings.messages).toEqual([]);
+        expect(events.indexOf("log")).toBeGreaterThan(events.lastIndexOf("http"));
+    } finally {
+        output.restore();
+        warnings.restore();
+        http.restore();
+    }
+});
+
 for (const model of ["clef", "clef-flash"] as const) {
-    test(`${model} recursively partitions HTTP 413 projects without losing paths`, async () => {
-        for (const failedLeaf of [false, true]) {
-            const trackActualRequest = createLogicalActualRequestTracker();
-            const events: string[] = [];
-            const http = captureClefHttp((_, request, respondWithUsageCounter) => {
-                const logicalIndex = trackActualRequest(request);
-                if (logicalIndex !== undefined && logicalIndex < 2) {
-                    return cloudflareBodyLimitResponse();
-                }
-                if (failedLeaf && logicalIndex === 5) {
-                    return missingClefAnswerResponse(model, request);
-                }
-                return respondWithUsageCounter(request);
-            }, { onRequest: () => events.push("http") });
-            const warnings = captureWarnings();
-            const log = captureConsoleMessages("log", events);
-
-            try {
-                const outcome = await runReviewInTemporaryRepository("project", {
-                    provider: cloudflareProviderFor(model),
-                });
-
-                const actualRequests = logicalActualRequests(http.requests);
-                expect(actualRequests).toHaveLength(6);
-                expectProjectPartitionCoverage(actualRequests);
-                expect(http.requests.length - http.fixtureBackedRequests.length).toBe(
-                    failedLeaf ? 3 : 2,
-                );
-                expectClefWireRequests(http, model, false);
-                expect(warnings.messages).toEqual([
-                    PROJECT_BODY_LIMIT_WARNING,
-                    PARTITION_BODY_LIMIT_WARNING,
-                ]);
-                if (failedLeaf) {
-                    expect(outcome).toEqual({
-                        status: "ERROR",
-                        exitCode: 2,
-                        message:
-                            "Review request failed: Audit evaluation incomplete: 1 partition(s) failed.",
-                    });
-                    expect(events.every((event) => event === "http")).toBe(true);
-                } else {
-                    expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-                    expect(events.indexOf("log")).toBeGreaterThan(events.lastIndexOf("http"));
-                }
-            } finally {
-                log.restore();
-                warnings.restore();
-                http.restore();
-            }
+    test(`${model} stops an HTTP 413 project before sending semantically incomplete partitions`, async () => {
+        const events: string[] = [];
+        const http = captureClefHttp(() => cloudflareBodyLimitResponse(), {
+            onRequest: () => events.push("http"),
+        });
+        const warnings = captureWarnings();
+        const log = captureConsoleMessages("log", events);
+        try {
+            const outcome = await runReviewInTemporaryRepository("project", {
+                provider: cloudflareProviderFor(model),
+            });
+            expect(logicalActualRequests(http.requests)).toHaveLength(1);
+            expect(http.requests).toHaveLength(1);
+            expectClefWireRequests(http, model, false);
+            expect(warnings.messages).toEqual([]);
+            expect(outcome).toEqual({
+                status: "ERROR", exitCode: 2,
+                message: "Review request failed: Project audit incomplete: cross-partition semantic coverage is unverifiable. No partition requests were sent.",
+            });
+            expectFailureUsageSummary(log.messages, events);
+        } finally {
+            log.restore();
+            warnings.restore();
+            http.restore();
         }
     });
 }
@@ -1018,7 +1020,7 @@ test("a single-file project and a diff stop after HTTP 413 without partitioning"
     }
 });
 
-test("Clef retries an InputLimit project as partitions and buffers ordinary logs until verified", async () => {
+test("Clef stops InputLimit projects and reports all rejected calibration usage", async () => {
     const usageCeiling = 50_000;
     const inputTokenOverridesByState: Record<string, readonly number[]> = {};
     const trackActualRequest = createLogicalActualRequestTracker();
@@ -1045,9 +1047,9 @@ test("Clef retries an InputLimit project as partitions and buffers ordinary logs
             provider: cloudflareProvider,
         });
 
-        expect(warnings.messages).toEqual([PROJECT_TOKEN_LIMIT_WARNING]);
+        expect(warnings.messages).toEqual([]);
         const actualRequests = logicalActualRequests(http.requests);
-        expect(actualRequests).toHaveLength(4);
+        expect(actualRequests).toHaveLength(1);
         const actualStates = actualRequests.map(clefReviewState);
         const wholeProjectState = actualStates[0];
         if (wholeProjectState === undefined) {
@@ -1055,16 +1057,29 @@ test("Clef retries an InputLimit project as partitions and buffers ordinary logs
         }
         expect(wholeProjectState.review_paths).toEqual([...PROJECT_FIXTURE_PATHS]);
         expect(wholeProjectState.review_scope).toBeUndefined();
-        const partitionStates = actualStates.slice(1);
-        expect(partitionStates.every((state) => state?.review_scope === "partition")).toBe(true);
-        const partitionPaths = partitionStates.map((state) => state?.review_paths ?? []);
-        expect(partitionPaths.map((paths) => paths.length).sort()).toEqual([1, 1, 2]);
-        expect(partitionPaths.flat().sort()).toEqual([...PROJECT_FIXTURE_PATHS]);
-        expect(new Set(partitionPaths.flat()).size).toBe(PROJECT_FIXTURE_PATHS.length);
+
         expectClefWireRequests(http, "clef-flash");
-        expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-        expect(output.messages.length).toBeGreaterThan(0);
-        expect(events.indexOf("log")).toBeGreaterThan(events.lastIndexOf("http"));
+        expect(outcome).toEqual({
+            status: "ERROR",
+            exitCode: 2,
+            message:
+                "Review request failed: Project audit incomplete: cross-partition semantic coverage is unverifiable. No partition requests were sent.",
+        });
+        expectFailureUsageSummary(output.messages, events);
+        const providerUsage = http.fixtureRequests.reduce(
+            (total, request) => ({
+                requests: total.requests + 1,
+                input_tokens: total.input_tokens + request.usage.input_tokens,
+                output_tokens: total.output_tokens + request.usage.output_tokens,
+            }),
+            { requests: 0, input_tokens: 0, output_tokens: 0 },
+        );
+        expect(output.messages).toContain(
+            `Overall total provider usage: known usage requests=${providerUsage.requests}, known input=${providerUsage.input_tokens}, known output=${providerUsage.output_tokens} tokens; unknown usage requests=0`,
+        );
+        expect(output.messages.some((line) =>
+            /^Overall evaluation usage: known usage requests=0, .*; unknown usage requests=0$/.test(line),
+        )).toBe(true);
     } finally {
         output.restore();
         warnings.restore();
@@ -1121,9 +1136,8 @@ test("detail batches split on HTTP 413 and report a single-question failure", as
                     message: "Review request failed: Detail review request failed.",
                 });
                 expect(warnings.messages).toEqual([]);
-                expect(output.messages).toEqual([]);
+                expectFailureUsageSummary(output.messages, events);
                 expect(errors.messages).toEqual([]);
-                expect(events.every((event) => event === "http")).toBe(true);
             } else {
                 expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
                 expect(warnings.messages).toEqual([
@@ -1245,7 +1259,11 @@ test("Clef detail question coverage is complete across the 64-question wire batc
             expectVerifiedQuestionCoverage(result.requestEvidence, questionIds);
             const actualUsage = result.requestEvidence?.map(({ evidence }) => {
                 const sample = evidence.usage.find(({ stage }) => stage === "actual-1");
-                if (sample === undefined) {
+                if (
+                    sample === undefined ||
+                    typeof sample.inputTokens !== "number" ||
+                    typeof sample.outputTokens !== "number"
+                ) {
                     throw new Error("Expected measured usage for every actual detail batch.");
                 }
                 return sample;

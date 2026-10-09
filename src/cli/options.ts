@@ -34,7 +34,9 @@ NOULINT_PROVIDER selects typesafe (default) or cloudflare; credentials never sel
 Cloudflare uses CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and optional
 NOULINT_CLOUDFLARE_MODEL=clef|clef-flash (default clef). Do not combine it with
 NOULINT_API_URL or NOULINT_API_KEY. Clef uses multiple billable integrity probes.
-Unverified, saturated, or incomplete audits return ERROR, not a partial verdict.
+Usage reports separate evaluation and integrity/conformance requests and tokens,
+then show the total provider-reported usage. Unverified, saturated, or incomplete
+audits return ERROR, not a partial verdict.
 Integrity checks do not guarantee model accuracy or arbitrary server preprocessing.
 Environment files are not loaded automatically. No automatic provider fallback.
 Review targets resolve to a Git root containing a .git directory or file.

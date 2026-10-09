@@ -2,7 +2,7 @@ import {
     requireProviderCredentials,
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
-import { RequestBodyLimitError } from "@/src/review/decision.ts";
+import { InputLimitError, ProviderUsageError, RequestBodyLimitError } from "@/src/review/decision.ts";
 import type { CloudflareCredentials } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 
@@ -15,7 +15,9 @@ import {
 } from "./clef-integrity.ts";
 import type { ClefPreparedInput } from "./clef-integrity.ts";
 
-const REQUEST_TIMEOUT_MS = 10_000;
+// Hosted dense calibration took 49 seconds in 2026-10-09 measurements.
+// Keep a bounded deadline with headroom; no automatic POST retries.
+const REQUEST_TIMEOUT_MS = 120_000;
 const MAX_PROBE_BODY_BYTES = 16 * 1024;
 
 type ClefClientOptions = CloudflareCredentials & { fetch?: Fetch };
@@ -30,11 +32,14 @@ const httpError = (status: number, envelope: unknown) => {
                 ? [error.code]
                 : [])
         : [];
+    if (status === 413 && codes.includes(5021)) {
+        return new InputLimitError([], "Cloudflare context estimate exceeded the model limit (HTTP 413, code 5021). No retry was made.");
+    }
     if (status === 413) {
         return new RequestBodyLimitError("Cloudflare request body was rejected as too large (HTTP 413). Raw error details are omitted; no retry was made.");
     }
-    if (status === 429 && codes.includes(3036)) {
-        return new Error("Cloudflare daily free allocation exhausted (HTTP 429, code 3036). No retry was made.");
+    if (status === 429 && (codes.includes(3036) || codes.includes(4006))) {
+        return new Error("Cloudflare daily free allocation exhausted (HTTP 429). No retry was made.");
     }
     if (status === 429 && codes.includes(3040)) {
         return new Error("Cloudflare capacity temporarily unavailable (HTTP 429, code 3040). No retry was made.");
@@ -98,8 +103,10 @@ const createClefRequest = (
             }
         };
 
+        let responseStatus = 0;
         try {
             const response = await Promise.race([receive(), deadline]);
+            responseStatus = response.status;
             let text: string;
             try {
                 text = new TextDecoder("utf-8", { fatal: true }).decode(response.bytes);
@@ -116,6 +123,14 @@ const createClefRequest = (
                 throw httpError(response.status, envelope);
             }
             return parseClefResponse(text, provider.model, prepared.ids.map(({ wire }) => wire));
+        } catch (error) {
+            const usage = [{ stage: "request", status: responseStatus }];
+            if (error instanceof InputLimitError) throw new InputLimitError(usage, error.message);
+            if (error instanceof RequestBodyLimitError) throw new RequestBodyLimitError(error.message, usage);
+            throw new ProviderUsageError(
+                error instanceof Error ? error.message : "Cloudflare request failed. Raw details are omitted.",
+                usage,
+            );
         } finally {
             clearTimeout(timer);
         }

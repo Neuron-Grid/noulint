@@ -8,7 +8,7 @@ export const parseStrictJson = (text: string) => {
 
     const invalidJson = () => new Error("Invalid JSON.");
     const skipWhitespace = () => {
-        while (index < text.length && /[\u0009\u000a\u000d\u0020]/.test(text[index] ?? "")) {
+        while (index < text.length && /[\t\n\r ]/.test(text[index] ?? "")) {
             index += 1;
         }
     };

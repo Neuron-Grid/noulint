@@ -11,6 +11,7 @@ export type ClefCapturedRequest = {
     url: string;
     init: RequestInit | undefined;
     body: ClefWireRequest;
+    usage: { input_tokens: number; output_tokens: number };
 };
 
 type ClefTestTransportOptions = {
@@ -76,7 +77,6 @@ export const createClefTestTransport = (options: ClefTestTransportOptions = {}) 
     const usageOffsets = new Map<string, number>();
     const fetch: Fetch = async (url, init) => {
         const body = parseRequestBody(String(init?.body));
-        requests.push({ url, init, body });
         const fixedTokens = 100 + JSON.stringify(body.questions).length;
         const overrides = options.inputTokenOverridesByState?.[body.state];
         const adjustment = options.inputTokenAdjustmentsByState?.[body.state]?.[usageOffsets.get(body.state) ?? 0] ?? 0;
@@ -86,6 +86,8 @@ export const createClefTestTransport = (options: ClefTestTransportOptions = {}) 
             fixedTokens + Math.floor(body.state.length / stateCharactersPerToken) + adjustment,
         );
         usageOffsets.set(body.state, usageOffset + 1);
+        const usage = { input_tokens: inputTokens, output_tokens: 1 };
+        requests.push({ url, init, body, usage });
         const answers = Object.fromEntries(Object.keys(body.questions).map((id) => [
             id,
             {
@@ -100,7 +102,7 @@ export const createClefTestTransport = (options: ClefTestTransportOptions = {}) 
             result: {
                 model: body.model,
                 answers,
-                usage: { input_tokens: inputTokens, output_tokens: 1 },
+                usage,
             },
         });
     };

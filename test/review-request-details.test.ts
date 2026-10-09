@@ -209,9 +209,14 @@ test("selects globally by raw probability across partitions and counts repeated 
         "Question: Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
     ]);
     expect(captured.output.log).toContain("  Local result: BLOCK; p=0.950");
-    expect(captured.output.log.at(-1)).toBe(
+    expect(captured.output.log).toContain(
         "Details: 2 selected / 4 eligible; 2 omitted by count.",
     );
+    expect(captured.output.log.slice(-3)).toEqual([
+        "Overall evaluation usage: known usage requests=4, known input=28, known output=12 tokens; unknown usage requests=0",
+        "Overall integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=1",
+        "Overall total provider usage: known usage requests=4, known input=28, known output=12 tokens; unknown usage requests=1",
+    ]);
     expect(captured.output.all.join("\n")).not.toContain("firstMarker");
     expect(captured.output.all.join("\n")).not.toContain("secondMarker");
 });
@@ -249,8 +254,11 @@ test("a selected detail failure does not refill the limit and hides the raw API 
         "Original: BLOCK F01_SHARED_MUTABLE_STATE; p=0.950",
         "Original: WARN F02_MUTATION_SCOPE; p=0.800",
     ]);
-    expect(captured.output.log.at(-1)).toBe(
+    expect(captured.output.log).toContain(
         "Details: 2 selected / 3 eligible; 1 omitted by count.",
+    );
+    expect(captured.output.log.at(-1)).toBe(
+        "Overall total provider usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=1",
     );
     expect(captured.output.error).toContain(
         "Local detail API failed; raw error details are omitted.",

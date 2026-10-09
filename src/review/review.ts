@@ -1,10 +1,13 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { runReviewRequest } from "@/src/review/request.ts";
 import { requireProviderCredentials, resolveReviewProvider } from "@/src/config/api-config.ts";
 import type { ResolvedReviewProvider } from "@/src/type/api/config.ts";
 import { validateDetailLimit } from "@/src/review/details.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 import { collectReviewInput } from "@/src/review/source.ts";
-import type { ReviewInput, ReviewOptions } from "@/src/type/review.ts";
+import type { ReviewInputCollectionOptions } from "@/src/type/review/source.ts";
+import type { ReviewInput, ReviewOptions, ReviewSourceName } from "@/src/type/review.ts";
 
 export type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 export type { ReviewSourceName } from "@/src/type/review/source.ts";
@@ -23,6 +26,28 @@ const reviewError = (message: string): ReviewOutcome => ({
     exitCode: 2,
     message,
 });
+
+const assertAuditSnapshotUnchanged = (
+    cwd: string,
+    source: ReviewSourceName,
+    input: ReviewInput,
+    collectionOptions: ReviewInputCollectionOptions,
+) => {
+    let currentInput: ReviewInput;
+    try {
+        currentInput = collectReviewInput(cwd, source, collectionOptions);
+    } catch (error) {
+        throw new Error(
+            `Audit source snapshot could not be revalidated: ${errorMessage(error)}`,
+        );
+    }
+
+    if (!isDeepStrictEqual(input, currentInput)) {
+        throw new Error(
+            "Audit source snapshot changed during review; no result was accepted.",
+        );
+    }
+};
 
 /**
  * Reviews a Git source snapshot using explicit connection options.
@@ -53,12 +78,13 @@ export const runReview = async ({
 
     let input: ReviewInput;
     const detailsEnabled = details !== undefined && details !== 0;
+    const collectionOptions = {
+        ...(detailsEnabled ? { details } : {}),
+        ...(provider.name === "cloudflare" ? { completeContext: true } : {}),
+    } satisfies ReviewInputCollectionOptions;
 
     try {
-        input = collectReviewInput(cwd, source, {
-            ...(detailsEnabled ? { details } : {}),
-            ...(provider.name === "cloudflare" ? { completeContext: true } : {}),
-        });
+        input = collectReviewInput(cwd, source, collectionOptions);
     } catch (error) {
         return reviewError(
             `Unable to collect review input: ${errorMessage(error)}`,
@@ -106,9 +132,15 @@ export const runReview = async ({
 
     try {
         const requestOptions = { input, provider: requireProviderCredentials(provider) };
+        const beforePublish = provider.name === "cloudflare"
+            ? () => assertAuditSnapshotUnchanged(cwd, source, input, collectionOptions)
+            : undefined;
+        if (provider.name === "cloudflare") {
+            assertAuditSnapshotUnchanged(cwd, source, input, collectionOptions);
+        }
         return detailsEnabled
-            ? runReviewRequest({ ...requestOptions, details })
-            : runReviewRequest(requestOptions);
+            ? runReviewRequest({ ...requestOptions, details }, undefined, beforePublish)
+            : runReviewRequest(requestOptions, undefined, beforePublish);
     } catch (error) {
         return reviewError(errorMessage(error));
     }

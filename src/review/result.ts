@@ -2,6 +2,7 @@ import {
     buildDetailReport,
     buildPartitionReport,
     buildReviewReport,
+    buildReviewUsageLines,
 } from "@/src/review/report.ts";
 import type {
     ReviewDetailResult,
@@ -12,11 +13,20 @@ import type {
     ReviewOutput,
     ReviewReport,
 } from "@/src/type/review/report.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
+import type {
+    ReviewResult,
+    ReviewUsageBreakdown,
+} from "@/src/type/review/result.ts";
 
 export { classify } from "@/src/review/analysis.ts";
 export type { ReviewOutcome, ReviewStatus } from "@/src/type/review/outcome.ts";
-export type { ReviewResult } from "@/src/type/review/result.ts";
+export type {
+    ReviewResult,
+    ReviewUsageBreakdown,
+    ReviewUsageKind,
+    ReviewUsageObservation,
+    ReviewUsageTotals,
+} from "@/src/type/review/result.ts";
 export type { ReviewOutput } from "@/src/type/review/report.ts";
 
 const writeToConsole: ReviewOutput = ({ channel, message }) => {
@@ -34,6 +44,16 @@ export const printReviewResult = (
     result: ReviewResult,
     write: ReviewOutput = writeToConsole,
 ) => printReport(buildReviewReport(result), write);
+
+/** Writes aggregate provider request and token usage through the selected output. */
+export const printReviewUsageSummary = (
+    usage: ReviewUsageBreakdown,
+    write: ReviewOutput = writeToConsole,
+) => {
+    for (const line of buildReviewUsageLines(usage, "overall")) {
+        write(line);
+    }
+};
 
 export const printPartitionSummary = (
     counts: PartitionCounts,

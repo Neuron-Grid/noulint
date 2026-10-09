@@ -16,8 +16,7 @@ export const resolveApiUrl = (apiUrl?: string) => {
         return DEFAULT_API_URL;
     }
 
-    const hasInvalidCharacters =
-        /[\s\u0000-\u001f\u007f-\u009f\\]/u.test(apiUrl);
+    const hasInvalidCharacters = /[\s\p{Cc}\\]/u.test(apiUrl);
     const hasQueryOrFragment = /[?#]/u.test(apiUrl);
     const hasHttpsAuthority = /^https:\/\//iu.test(apiUrl);
     const hasInvalidApiUrl =

@@ -27,12 +27,28 @@ const createTemporaryRepository = (): string => {
     return cwd;
 };
 
-export const withTemporaryRepository = <T>(run: (cwd: string) => T): T => {
+export function withTemporaryRepository<T>(
+    run: (cwd: string) => Promise<T>,
+): Promise<T>;
+export function withTemporaryRepository<T>(run: (cwd: string) => T): T;
+export function withTemporaryRepository<T>(
+    run: (cwd: string) => T | Promise<T>,
+) {
     const cwd = createTemporaryRepository();
+    const cleanup = () => rmSync(cwd, { recursive: true, force: true });
 
+    let result: T | Promise<T>;
     try {
-        return run(cwd);
-    } finally {
-        rmSync(cwd, { recursive: true, force: true });
+        result = run(cwd);
+    } catch (error) {
+        cleanup();
+        throw error;
     }
-};
+
+    if (result instanceof Promise) {
+        return result.finally(cleanup);
+    }
+
+    cleanup();
+    return result;
+}

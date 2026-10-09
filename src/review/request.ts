@@ -1,5 +1,5 @@
 import { createReviewRequest } from "@/src/review/client.ts";
-import { InputLimitError, RequestBodyLimitError } from "@/src/review/decision.ts";
+import { InputLimitError, ProviderUsageError, RequestBodyLimitError } from "@/src/review/decision.ts";
 import {
     createAuditPlan,
     createAuditCertificate,
@@ -9,6 +9,14 @@ import {
 } from "@/src/review/audit.ts";
 import { questionsForSource } from "@/src/review/rules.ts";
 import { classify } from "@/src/review/analysis.ts";
+import {
+    addReviewUsageBreakdowns,
+    emptyReviewUsageBreakdown,
+    reviewUsageForObservations,
+    reviewUsageForResult,
+    sameReviewUsageBreakdown,
+    totalReviewUsage,
+} from "@/src/review/usage.ts";
 import type { ReviewReportLine } from "@/src/type/review/report.ts";
 import { splitProjectInput } from "@/src/review/partition.ts";
 import {
@@ -21,6 +29,7 @@ import {
     printPartitionSummary,
     printReviewDetails,
     printReviewResult,
+    printReviewUsageSummary,
 } from "@/src/review/result.ts";
 import type { ReviewDetailScope } from "@/src/type/review/details.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
@@ -52,7 +61,10 @@ export const runReviewRequest = async ({
     input,
     details,
     ...clientOptions
-}: ReviewRequestOptions, onCertificate?: (certificate: ReturnType<typeof createAuditCertificate>) => void) => {
+}: ReviewRequestOptions,
+    onCertificate?: (certificate: ReturnType<typeof createAuditCertificate>) => void,
+    beforePublish?: () => void,
+) => {
     const selected = clientOptions.provider;
     const secret = selected?.name === "cloudflare"
         ? selected.apiToken
@@ -68,8 +80,45 @@ export const runReviewRequest = async ({
         }
     }
 
+    let usageBreakdown = emptyReviewUsageBreakdown();
+    let rejectedUsageBreakdown = emptyReviewUsageBreakdown();
+    let successfulResultCount = 0;
+    let completedNormally = false;
+    let usageReported = false;
+    const reportOverallUsage = (force = false) => {
+        if (usageReported) return;
+        const rejectedUsage = totalReviewUsage(rejectedUsageBreakdown);
+        const hasRejectedRequests = rejectedUsage.requests > 0 ||
+            (rejectedUsage.unknownUsageRequests ?? 0) > 0;
+        if (successfulResultCount > 1 || hasRejectedRequests || (force && successfulResultCount > 0)) {
+            printReviewUsageSummary(
+                addReviewUsageBreakdowns(usageBreakdown, rejectedUsageBreakdown),
+            );
+            usageReported = true;
+        }
+    };
+
     try {
-        const request = createReviewRequest(clientOptions);
+        const evaluateRequest = createReviewRequest(clientOptions);
+        const request: typeof evaluateRequest = async (...args) => {
+            try {
+                const result = await evaluateRequest(...args);
+                usageBreakdown = addReviewUsageBreakdowns(
+                    usageBreakdown,
+                    reviewUsageForResult(result),
+                );
+                successfulResultCount += 1;
+                return result;
+            } catch (error) {
+                if (error instanceof ProviderUsageError) {
+                    rejectedUsageBreakdown = addReviewUsageBreakdowns(
+                        rejectedUsageBreakdown,
+                        reviewUsageForObservations(error.usage, { rejected: true }),
+                    );
+                }
+                throw error;
+            }
+        };
         const questions = questionsForSource(input.source);
         const plan = selected?.name === "cloudflare"
             ? createAuditPlan(input, questions)
@@ -84,18 +133,47 @@ export const runReviewRequest = async ({
             if (plan) buffered.push(line);
             else console[line.channel](line.message);
         };
+
         const complete = (outcome: ReviewOutcome) => {
+            if (plan && partitioned) {
+                reportOverallUsage();
+                return requestError(
+                    new Error(
+                        "Project audit incomplete: cross-partition semantic coverage is unverifiable.",
+                    ),
+                    resolvedApiKey,
+                );
+            }
             if (plan) {
                 const certificate = createAuditCertificate(plan, evaluated, aggregated, evidence, aggregatedResults);
                 // Internal consumers may retain hash/usage evidence without source
                 // bodies. No certificate or normal verdict is emitted on failure.
                 const certificates = [certificate, ...detailCertificates];
+                const certifiedUsage = certificates.reduce(
+                    (usage, item) =>
+                        addReviewUsageBreakdowns(usage, item.usageBreakdown),
+                    emptyReviewUsageBreakdown(),
+                );
+                if (!sameReviewUsageBreakdown(certifiedUsage, usageBreakdown)) {
+                    return requestError(
+                        new Error("Audit certificate usage does not match completed review requests."),
+                        resolvedApiKey,
+                    );
+                }
+                try {
+                    beforePublish?.();
+                    for (const item of certificates) onCertificate?.(item);
+                } catch (error) {
+                    reportOverallUsage(true);
+                    return requestError(error, resolvedApiKey);
+                }
                 for (const item of certificates) {
-                    onCertificate?.(item);
                     console.log(`Audit integrity: verified; plan=${item.auditPlanHash}; aggregation=${item.aggregationHash}; obligations=${item.obligations.length}`);
                 }
                 for (const line of buffered) console[line.channel](line.message);
             }
+            reportOverallUsage();
+            completedNormally = true;
             return outcome;
         };
         const pending = [plan?.input ?? input];
@@ -180,6 +258,11 @@ export const runReviewRequest = async ({
                     (error instanceof InputLimitError || bodyLimitExceeded);
                 const limit = bodyLimitExceeded ? "request body size" : "token";
                 const partitions = limitExceeded ? splitProjectInput(current) : [];
+                if (plan && partitions.length > 0) {
+                    return requestError(new Error(
+                        "Project audit incomplete: cross-partition semantic coverage is unverifiable. No partition requests were sent.",
+                    ), resolvedApiKey);
+                }
                 if (partitions.length > 0) {
                     console.warn(
                         partitioned
@@ -196,6 +279,7 @@ export const runReviewRequest = async ({
                     : "";
                 const outcome = requestError(error, resolvedApiKey, context);
                 if (!partitioned) {
+                    reportOverallUsage();
                     return outcome;
                 }
                 if (detailsEnabled) {
@@ -208,6 +292,7 @@ export const runReviewRequest = async ({
 
         if (!detailsEnabled) {
             if (incomplete > 0 && plan) {
+                reportOverallUsage();
                 return requestError(new Error(`Audit evaluation incomplete: ${incomplete} partition(s) failed.`), resolvedApiKey);
             }
             return complete(printPartitionSummary({ completed, incomplete, blocked }, write));
@@ -224,6 +309,7 @@ export const runReviewRequest = async ({
         }
 
         if (incomplete > 0 && plan) {
+            reportOverallUsage();
             return requestError(new Error(`Audit evaluation incomplete: ${incomplete} partition(s) failed.`), resolvedApiKey);
         }
         const selection = selectDetailTargets(detailScopes, details);
@@ -234,15 +320,19 @@ export const runReviewRequest = async ({
         );
         printReviewDetails(detailResults, selection, write);
 
-        return detailResults.some((result) => result.status === "error")
-            ? baselineOutcome.status === "ERROR"
+        if (detailResults.some((result) => result.status === "error")) {
+            reportOverallUsage();
+            return baselineOutcome.status === "ERROR"
                 ? baselineOutcome
                 : requestError(
                       new Error("Detail review request failed."),
                       resolvedApiKey,
-                  )
-            : complete(baselineOutcome);
+                  );
+        }
+        return complete(baselineOutcome);
     } catch (error) {
         return requestError(error, resolvedApiKey);
+    } finally {
+        if (!completedNormally) reportOverallUsage(true);
     }
 };

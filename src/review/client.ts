@@ -5,7 +5,17 @@ import {
 import { createClefEvaluator } from "@/src/review/providers/cloudflare-clef.ts";
 import { createTypeSafeEvaluator } from "@/src/review/providers/typesafe.ts";
 import { questionsForSource } from "@/src/review/rules.ts";
-import { decisionInputHash } from "@/src/review/decision.ts";
+import {
+    decisionInputHash,
+    InputLimitError,
+    ProviderUsageError,
+    RequestBodyLimitError,
+} from "@/src/review/decision.ts";
+import {
+    addReviewUsageBreakdowns,
+    emptyReviewUsageBreakdown,
+    reviewUsageForResult,
+} from "@/src/review/usage.ts";
 import type {
     ReviewClientOptions,
     ReviewRequestModifiers,
@@ -117,20 +127,40 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
             modifiers?.questionOverride ?? questionsForSource(input.source),
         );
         if (provider.name !== "cloudflare") {
-            return evaluate({ state, questions });
+            const result = await evaluate({ state, questions });
+            const accountedResult: ReviewResult = {
+                ...result,
+                usageBreakdown: reviewUsageForResult(result),
+            };
+            return accountedResult;
         }
 
         // The logical question set is fixed before transport batching. A failed
         // batch never yields a partial ReviewResult to the aggregation layer.
         const entries = Object.entries(questions);
         if (entries.length === 0) throw new Error("Audit rule-manifest is empty.");
-        const results: ReviewResult[] = [];
+        const results: Array<
+            ReviewResult & {
+                usageBreakdown: NonNullable<ReviewResult["usageBreakdown"]>;
+            }
+        > = [];
         const requestEvidence: NonNullable<ReviewResult["requestEvidence"]>[number][] = [];
         for (let offset = 0; offset < entries.length; offset += 64) {
             const batch = Object.fromEntries(entries.slice(offset, offset + 64));
             const decisionInput = { state, questions: batch };
             const expectedHash = decisionInputHash(decisionInput);
-            const result = await evaluate(decisionInput);
+            const result = await evaluate(decisionInput).catch((error: unknown) => {
+                const usage = [
+                    ...results.flatMap((result) => result.evidence?.usage ?? []),
+                    ...(error instanceof ProviderUsageError ? error.usage : []),
+                ].map((observation) => ({ ...observation, kind: "integrity" as const }));
+                if (error instanceof InputLimitError) throw new InputLimitError(usage, error.message);
+                if (error instanceof RequestBodyLimitError) throw new RequestBodyLimitError(error.message, usage);
+                throw new ProviderUsageError(
+                    error instanceof Error ? error.message : "Review evaluation batch failed.",
+                    usage,
+                );
+            });
             const ids = Object.keys(batch);
             if (
                 !result.evidence ||
@@ -140,7 +170,13 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
             ) {
                 throw new Error("Audit evaluation batch is incomplete or unverified.");
             }
-            results.push(result);
+            const verifiedResult = {
+                ...result,
+                usageBreakdown: reviewUsageForResult(result),
+            } satisfies ReviewResult & {
+                usageBreakdown: NonNullable<ReviewResult["usageBreakdown"]>;
+            };
+            results.push(verifiedResult);
             requestEvidence.push({ questionIds: ids, evidence: result.evidence });
         }
         const answerEntries = results.flatMap((result) => Object.entries(result.answers));
@@ -156,14 +192,21 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
         if (!first || results.some((result) => result.model !== first.model)) {
             throw new Error("Audit evaluation models do not match.");
         }
-        return {
+        const usageBreakdown = results.reduce(
+            (usage, result) =>
+                addReviewUsageBreakdowns(usage, result.usageBreakdown),
+            emptyReviewUsageBreakdown(),
+        );
+        const combinedResult: ReviewResult = {
             answers: Object.fromEntries(answerEntries),
             model: first.model,
-            usage: results.reduce((usage, result) => ({
-                input_tokens: usage.input_tokens + result.usage.input_tokens,
-                output_tokens: usage.output_tokens + result.usage.output_tokens,
-            }), { input_tokens: 0, output_tokens: 0 }),
+            usage: {
+                input_tokens: usageBreakdown.evaluation.input_tokens,
+                output_tokens: usageBreakdown.evaluation.output_tokens,
+            },
+            usageBreakdown,
             requestEvidence,
-        } satisfies ReviewResult;
+        };
+        return combinedResult;
     };
 };

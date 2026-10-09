@@ -1,7 +1,12 @@
 import { analyzeReviewResult } from "@/src/review/analysis.ts";
+import { reviewUsageForResult, totalReviewUsage } from "@/src/review/usage.ts";
 import type { ReviewRow } from "@/src/type/review/analysis.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
+import type {
+    ReviewResult,
+    ReviewUsageBreakdown,
+    ReviewUsageTotals,
+} from "@/src/type/review/result.ts";
 import type {
     PartitionCounts,
     ReviewReport,
@@ -26,12 +31,45 @@ const formatReviewRow = (row: ReviewRow) => ({
     message: `${row.status.padEnd(10)}${row.rule}: ${row.probability.toFixed(3)}`,
 });
 
+const formatUsageTotals = (usage: ReviewUsageTotals) =>
+    `known usage requests=${usage.requests}, known input=${usage.input_tokens}, known output=${usage.output_tokens} tokens; unknown usage requests=${usage.unknownUsageRequests ?? 0}`;
+
+/** Builds request and token usage lines for a review or its aggregate. */
+export const buildReviewUsageLines = (
+    usage: ReviewUsageBreakdown,
+    scope: "review" | "overall" = "review",
+) => {
+    const total = totalReviewUsage(usage);
+    const labels = scope === "overall"
+        ? {
+              evaluation: "Overall evaluation usage",
+              integrity: "Overall integrity/conformance usage",
+              total: "Overall total provider usage",
+          }
+        : {
+              evaluation: "Evaluation usage",
+              integrity: "Integrity/conformance usage",
+              total: "Total provider usage",
+          };
+    return [
+        {
+            channel: "log",
+            message: `${labels.evaluation}: ${formatUsageTotals(usage.evaluation)}`,
+        },
+        {
+            channel: "log",
+            message: `${labels.integrity}: ${formatUsageTotals(usage.integrity)}`,
+        },
+        {
+            channel: "log",
+            message: `${labels.total}: ${formatUsageTotals(total)}`,
+        },
+    ] satisfies ReviewReportLine[];
+};
+
 const formatReviewSummary = (result: ReviewResult) => [
     { channel: "log", message: `Model: ${result.model}` },
-    {
-        channel: "log",
-        message: `Tokens: input=${result.usage.input_tokens}, output=${result.usage.output_tokens}`,
-    },
+    ...buildReviewUsageLines(reviewUsageForResult(result)),
 ] satisfies ReviewReportLine[];
 
 export const buildReviewReport = (result: ReviewResult) => {

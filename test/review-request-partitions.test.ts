@@ -359,9 +359,18 @@ test("flat nested groups bisect in order and retain a blocking leaf", async () =
     expect(captured.output.log.filter((line) => line === `Model: ${MODEL}`)).toHaveLength(2);
     expect(
         captured.output.log.filter(
-            (line) => line === "Tokens: input=7, output=3",
+            (line) => line === "Evaluation usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=0",
         ),
     ).toHaveLength(2);
+    expect(captured.output.log).toContain(
+        "Overall evaluation usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=0",
+    );
+    expect(captured.output.log).toContain(
+        "Overall integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=1",
+    );
+    expect(captured.output.log).toContain(
+        "Overall total provider usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=1",
+    );
     expect(
         captured.output.all.filter((line) => line.startsWith("Partition result:")),
     ).toEqual(["Partition result: BLOCK", "Partition result: PASS"]);
@@ -520,8 +529,11 @@ test.each(["HTTP error", "incomplete response"])("a failed leaf (%s) does not st
         expectPartitionRequest(child, initial, group);
     }
 
-    expect(captured.output.log.at(-1)).toBe(
+    expect(captured.output.log).toContain(
         "Partitioned project review: ERROR; 2 completed, 1 incomplete, 1 BLOCK partition(s).",
+    );
+    expect(captured.output.log.at(-1)).toBe(
+        "Overall total provider usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=2",
     );
     expect(captured.output.all.join("\n")).toContain(fileAt(files, 0).path);
     expect(captured.output.all.join("\n")).not.toContain(API_KEY);
@@ -532,9 +544,32 @@ test.each(["HTTP error", "incomplete response"])("a failed leaf (%s) does not st
     expect(captured.output.log.filter((line) => line === `Model: ${MODEL}`)).toHaveLength(2);
     expect(
         captured.output.log.filter(
-            (line) => line === "Tokens: input=7, output=3",
+            (line) => line === "Evaluation usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=0",
         ),
     ).toHaveLength(2);
+});
+
+test("TypeSafe counts rejected token-limit attempts when project partitions succeed", async () => {
+    const files = [
+        sourceFile("src/one.ts", "export const one = 1;\n"),
+        sourceFile("lib/two.ts", "export const two = 2;\n"),
+    ];
+    const input = createInput(files);
+    const requests: RequestPayload[] = [];
+    const captured = await runWithCapturedConsole(
+        input,
+        recordingFetch(requests, (_request, requestIndex) =>
+            requestIndex === 0 ? maxTokensResponse() : successResponse(0.1),
+        ),
+    );
+
+    expect(captured.outcome).toEqual({ status: "PASS", exitCode: 0 });
+    expect(requests).toHaveLength(3);
+    expect(captured.output.log.slice(-3)).toEqual([
+        "Overall evaluation usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=0",
+        "Overall integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=1",
+        "Overall total provider usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=1",
+    ]);
 });
 
 test("only an exact project max-token API error starts partitioning", async () => {

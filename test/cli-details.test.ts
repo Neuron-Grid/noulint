@@ -258,9 +258,14 @@ const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
     ]);
     expect(run.output.all).toContain("PASS      F04_EFFECT_LOCALITY: 0.200");
     expect(run.output.all.some((line) => line.includes("Original: PASS"))).toBe(false);
-    expect(run.output.log.at(-1)).toBe(
+    expect(run.output.log).toContain(
         "Details: 3 selected / 3 eligible; 0 omitted by count.",
     );
+    expect(run.output.log.slice(-3)).toEqual([
+        "Overall evaluation usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=0",
+        "Overall integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=0",
+        "Overall total provider usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=0",
+    ]);
 };
 
 for (const [label, detailOptions] of [
@@ -294,7 +299,7 @@ test("a numeric limit selects only the highest judgment and counts omitted ones"
     expect(run.output.all.filter((line) => line.startsWith("Original:"))).toEqual([
         "Original: BLOCK F03_EFFECT_SEPARATION; p=0.950",
     ]);
-    expect(run.output.log.at(-1)).toBe(
+    expect(run.output.log).toContain(
         "Details: 1 selected / 3 eligible; 2 omitted by count.",
     );
 });
@@ -333,7 +338,7 @@ test("zero details preserves baseline output and request while local findings do
     let report: string[] = [];
     for (const line of run.output.log) {
         report.push(line);
-        if (line.startsWith("Tokens:")) {
+        if (line.startsWith("Total provider usage:")) {
             reports.push(report);
             report = [];
         }
@@ -342,7 +347,15 @@ test("zero details preserves baseline output and request while local findings do
     expect(reports).toHaveLength(2);
     expect(reports[0]).toEqual(reports[1]);
     expect(reports[0]).toContain("Model: cli-details-test-model");
-    expect(reports[0]).toContain("Tokens: input=7, output=3");
+    expect(reports[0]).toContain(
+        "Evaluation usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=0",
+    );
+    expect(reports[0]).toContain(
+        "Integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=0",
+    );
+    expect(reports[0]).toContain(
+        "Total provider usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=0",
+    );
     expect(run.output.all.some((line) => line.startsWith("DETAIL "))).toBe(false);
     expect(run.output.all.some((line) => line.startsWith("Details:"))).toBe(false);
 });
@@ -370,6 +383,12 @@ test("a local BLOCK does not turn a usual WARN into a failing gate", async () =>
         "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.800",
     );
     expect(run.output.log).toContain("  Local result: BLOCK; p=0.950");
+    expect(run.output.log).toContain(
+        "Overall evaluation usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=0",
+    );
+    expect(run.output.log).toContain(
+        "Overall total provider usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=0",
+    );
 });
 
 test("a local PASS does not clear a usual BLOCK", async () => {
@@ -476,8 +495,11 @@ test("a detail API failure retains the normal report and question without leakin
     expect(run.output.error).toContain(
         "Local detail API failed; raw error details are omitted.",
     );
-    expect(run.output.log.at(-1)).toBe(
+    expect(run.output.log).toContain(
         "Details: 1 selected / 1 eligible; 0 omitted by count.",
+    );
+    expect(run.output.log.at(-1)).toBe(
+        "Overall total provider usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=1",
     );
     const displayed = `${JSON.stringify(run.outcomes)}\n${run.output.all.join("\n")}`;
     expect(displayed).not.toContain(API_KEY);

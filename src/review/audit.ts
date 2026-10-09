@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 
 import { classify } from "@/src/review/analysis.ts";
+import {
+    addReviewUsageBreakdowns,
+    emptyReviewUsageBreakdown,
+    reviewUsageForEvidence,
+} from "@/src/review/usage.ts";
 import type { DecisionEvidence as ReviewDecisionEvidence } from "@/src/type/review/response.ts";
 import type { ReviewStatus } from "@/src/type/review/outcome.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
@@ -581,7 +586,29 @@ const copyAndValidateEvidence = (
         }
         const usage = request.usage.map((entry) => {
             if (
+                typeof entry.stage !== "string" ||
                 entry.stage.trim().length === 0 ||
+                (entry.kind !== undefined && entry.kind !== "evaluation" && entry.kind !== "integrity")
+            ) {
+                fail("request-evidence", "request usage evidence is invalid.");
+            }
+            const common = {
+                stage: entry.stage,
+                ...(entry.kind === undefined ? {} : { kind: entry.kind }),
+            };
+            if ("status" in entry) {
+                if (
+                    !Number.isSafeInteger(entry.status) ||
+                    (entry.status !== 0 && entry.status < 100) ||
+                    entry.status > 599 ||
+                    "inputTokens" in entry ||
+                    "outputTokens" in entry
+                ) {
+                    fail("request-evidence", "request usage evidence is invalid.");
+                }
+                return { ...common, status: entry.status };
+            }
+            if (
                 !Number.isSafeInteger(entry.inputTokens) ||
                 entry.inputTokens < 0 ||
                 !Number.isSafeInteger(entry.outputTokens) ||
@@ -590,11 +617,16 @@ const copyAndValidateEvidence = (
                 fail("request-evidence", "request usage evidence is invalid.");
             }
             return {
-                stage: entry.stage,
+                ...common,
                 inputTokens: entry.inputTokens,
                 outputTokens: entry.outputTokens,
             };
         });
+        try {
+            reviewUsageForEvidence({ usage });
+        } catch {
+            fail("request-evidence", "request usage evidence cannot identify a safe adopted evaluation total.");
+        }
         return {
             requestHash: request.requestHash,
             sourceHash: request.sourceHash,
@@ -627,6 +659,17 @@ export const createAuditCertificate = (
         verifiedRequests.flatMap(({ obligationIds }) => obligationIds),
         "request-evidence",
     );
+    let usageBreakdown = emptyReviewUsageBreakdown();
+    try {
+        for (const request of verifiedRequests) {
+            usageBreakdown = addReviewUsageBreakdowns(
+                usageBreakdown,
+                reviewUsageForEvidence(request),
+            );
+        }
+    } catch {
+        fail("request-evidence", "request usage totals exceed the safe integer range.");
+    }
     const evaluatedIds = [...evaluated].sort(compareStrings);
     const aggregatedIds = [...aggregated].sort(compareStrings);
     const statuses = plan.obligations
@@ -656,6 +699,7 @@ export const createAuditCertificate = (
         aggregationStatus: "complete" as const,
         statuses,
         requests: verifiedRequests,
+        usageBreakdown,
         aggregationHash: hashJson(resultRecords),
     });
 };

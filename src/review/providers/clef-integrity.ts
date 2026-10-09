@@ -3,12 +3,13 @@ import { createHash } from "node:crypto";
 import {
     decisionInputHash,
     InputLimitError,
+    ProviderUsageError,
     RequestBodyLimitError,
     validateDecisionResponse,
 } from "@/src/review/decision.ts";
 import type { ClefModel } from "@/src/type/api/config.ts";
 import type { DecisionInput, NoulQuestion } from "@/src/type/review/request.ts";
-import type { ReviewResult } from "@/src/type/review/response.ts";
+import type { ReviewResult, ReviewUsageObservation } from "@/src/type/review/response.ts";
 
 import { parseStrictJson } from "./strict-json.ts";
 
@@ -22,9 +23,12 @@ const PLATEAU_CONFIRMATIONS = 3;
 const USAGE_REPETITIONS = 2;
 const MIN_PROBE_INCREMENT_TOKENS = 32;
 const PROBE_INCREMENT_TOLERANCE = 3;
-const CALIBRATION_UNIT = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!\n";
+// Digit/space padding reaches the inference ceiling before Hosted's character-based
+// admission estimate. The old alphabet unit hit HTTP 413 before any plateau.
+const CALIBRATION_UNIT = "0 ".repeat(32);
+const PLATEAU_PADDING_STEP = 4096;
 const PROBE_SUFFIX = `\n${"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!?\n".repeat(16)}`;
-const INTEGRITY_METHOD = "cloudflare-clef-usage-plateau-v1";
+const INTEGRITY_METHOD = "cloudflare-clef-usage-dense-plateau-v2";
 
 export type ClefPreparedInput = {
     state: string;
@@ -257,7 +261,7 @@ const stableUsage = (stage: string, samples: readonly UsageObservation[]) => {
         throw new Error("Cloudflare CLEF usage verification produced an incomplete sample.");
     }
     if (samples.some((sample) =>
-        sample.inputTokens !== first.inputTokens || sample.outputTokens !== first.outputTokens
+        sample.inputTokens !== first.inputTokens
     )) {
         throw new Error(`Cloudflare CLEF ${stage} usage was unstable; integrity could not be verified.`);
     }
@@ -272,8 +276,8 @@ const stableUsage = (stage: string, samples: readonly UsageObservation[]) => {
 const calibrationPadding = (paddingLength: number) =>
     CALIBRATION_UNIT.repeat(paddingLength / CALIBRATION_UNIT.length);
 
-const nextCalibrationPadding = (paddingLength: number) => {
-    const nextLength = Math.min(paddingLength * 2, MAX_CALIBRATION_PADDING_BYTES);
+const nextCalibrationPadding = (paddingLength: number, step = paddingLength) => {
+    const nextLength = Math.min(paddingLength + step, MAX_CALIBRATION_PADDING_BYTES);
     if (nextLength <= paddingLength) return undefined;
     return { length: nextLength, state: calibrationPadding(nextLength) };
 };
@@ -284,6 +288,10 @@ const calibrateCeiling = async (
 ) => {
     let paddingLength = CALIBRATION_UNIT.length;
     let previousTokens = baselineTokens;
+    let previousPaddingLength = 0;
+    let previousStep = 0;
+    let previousGrowth = 0;
+    let refineBoundary = false;
     let previousProbeTokens: number | undefined;
     let plateauRun = 0;
     let foundPlateau = false;
@@ -298,7 +306,15 @@ const calibrateCeiling = async (
         if (sample.inputTokens < previousTokens) {
             throw new Error("Cloudflare CLEF usage decreased as deterministic padding grew; integrity could not be verified.");
         }
-        if (sample.inputTokens > previousTokens) growthValues.push(sample.inputTokens);
+        const step = paddingLength - previousPaddingLength;
+        const growth = sample.inputTokens - previousTokens;
+        // A clipped growth step is a candidate, never a ceiling on its own.
+        // Confirm with three distinct, increasing states before accepting it.
+        if (growth === 0 || (previousStep > 0 &&
+            growth < previousGrowth * step / previousStep - PROBE_INCREMENT_TOLERANCE)) {
+            refineBoundary = true;
+        }
+        if (growth > 0) growthValues.push(sample.inputTokens);
         if (sample.inputTokens === previousProbeTokens) plateauRun += 1;
         else plateauRun = 1;
         if (plateauRun >= PLATEAU_CONFIRMATIONS && sample.inputTokens > baselineTokens) {
@@ -317,8 +333,14 @@ const calibrateCeiling = async (
         }
         previousTokens = sample.inputTokens;
         previousProbeTokens = sample.inputTokens;
+        previousPaddingLength = paddingLength;
+        previousStep = step;
+        previousGrowth = growth;
 
-        const next = nextCalibrationPadding(paddingLength);
+        const next = nextCalibrationPadding(
+            paddingLength,
+            refineBoundary ? Math.min(paddingLength, PLATEAU_PADDING_STEP) : paddingLength,
+        );
         if (next === undefined) break;
         paddingLength = next.length;
     }
@@ -335,7 +357,7 @@ const recheckCachedCeiling = async (
     let paddingLength = calibration.plateauPaddingLength;
     const usage: UsageObservation[] = [];
     for (let index = 0; index < 2; index += 1) {
-        const next = nextCalibrationPadding(paddingLength);
+        const next = nextCalibrationPadding(paddingLength, Math.min(paddingLength, PLATEAU_PADDING_STEP));
         if (next === undefined) {
             throw new Error("Cached Cloudflare CLEF ceiling cannot be rechecked within the body limit.");
         }
@@ -365,16 +387,25 @@ export const createClefIntegrityEvaluator = (model: ClefModel, request: ClefRequ
         const prepared = prepareClefInput(input, model);
         if (disabled) throw new Error("Cloudflare CLEF integrity verification is disabled after an inconclusive response.");
         let requestCount = 0;
+        const observations: ReviewUsageObservation[] = [];
         const send = async (stage: string, state: string) => {
             requestCount += 1;
             if (requestCount > MAX_EVALUATION_REQUESTS) {
                 throw new Error("Cloudflare CLEF integrity request budget was exhausted.");
             }
             try {
-                return await request(prepared, state);
+                const response = await request(prepared, state);
+                observations.push(observe(stage, response));
+                return response;
             } catch (error) {
+                if (error instanceof ProviderUsageError) {
+                    observations.push(...error.usage.map((sample) => ({ ...sample, stage })));
+                }
+                if (stage !== "actual-1" && error instanceof InputLimitError) {
+                    throw new Error("Cloudflare CLEF conformance hit the Hosted context estimate limit before verification completed.");
+                }
                 if (stage !== "actual-1" && error instanceof RequestBodyLimitError) {
-                    throw new Error("Cloudflare CLEF integrity verification exceeded the 13 MiB request body limit.");
+                    throw new Error("Cloudflare CLEF conformance request body was too large before verification completed.");
                 }
                 throw error;
             }
@@ -486,7 +517,12 @@ export const createClefIntegrityEvaluator = (model: ClefModel, request: ClefRequ
             if (!(error instanceof InputLimitError) && !(error instanceof RequestBodyLimitError)) {
                 disabled = true;
             }
-            throw error;
+            if (error instanceof InputLimitError) throw new InputLimitError(observations, error.message);
+            if (error instanceof RequestBodyLimitError) throw new RequestBodyLimitError(error.message, observations);
+            throw new ProviderUsageError(
+                error instanceof Error ? error.message : "Cloudflare CLEF integrity verification failed.",
+                observations,
+            );
         }
     };
     return evaluate;

@@ -106,7 +106,7 @@ Windowsで手動インストールする場合は、`$env:LOCALAPPDATA\Noulint\b
 
 ## API の送信先とキーを設定する
 
-`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。**TypeSafe/JevとCloudflare Clef/Clef-flashを利用できます。ClefではNoulintの実行時完全性検証を必須とし、不完全・検証不能な監査はERRORにします。入力完全性とモデルの判断精度は別です。**
+`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。**TypeSafe/JevとCloudflare Clef/Clef-flashを選択できます。ClefではNoulintの実行時完全性検証を必須とし、不完全・検証不能な監査はERRORにします。両モデルで入力の成長・反復安定性・overflowを実測しましたが、必要なplateau校正は日次枠超過で未完了です。Clefを本番検証済みとは扱わないでください。入力完全性とモデルの判断精度は別です。**
 
 既定では、`TYPESAFE_API_KEY`を使い、`https://api.typesafe.ai`にレビュー内容を送信します。モデルは`jev-latest`です。APIキーはプロセス環境変数からのみ読み取り、コマンドライン引数では受け付けません。単体実行ファイルは`.env`や`bunfig.toml`を自動で読み込みません。ソースからの実行にも`bun --no-env-file`を使います。`.env`に保存するだけでは、CLIに認証情報は渡りません。
 
@@ -176,7 +176,7 @@ NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --projec
 
 対象のあるClefレビューでは、不変の入力snapshotとrule manifestを作り、scopeとruleの組である監査義務を評価から集約まで追跡します。厳密な回答照合とusage差分probeを実行し、欠落・重複・未知ID・飽和・検証不能があればERRORにします。全検証が終わるまで通常判定は表示しません。対象なしなら認証・HTTPなしで成功します。
 
-完全性検証にも課金対象になり得る追加リクエストを使います。元のactual要求を含む合計は、同じ質問集合の初回校正で1評価あたり最大29回、校正済みでも12回です。校正cacheはevaluator内だけで、次のCLI実行へ持ち越しません。分割・詳細評価でさらに増えます。bodyごとの13 MiB制限はtoken予算や総費用の上限ではありません。結果のtoken表示は採用したactual応答分だけで、probe分は内部証跡に記録します。利用前に[完全性モデルと限界](docs/decision-providers.md#runtime-audit-integrity)を確認してください。
+完全性検証にも課金対象になり得る追加リクエストを使います。元のactual要求を含む合計は、同じ質問集合の初回校正で1評価あたり最大29回、校正済みでも12回です。校正cacheはevaluator内だけで、次のCLI実行へ持ち越しません。詳細質問のbatch分割でさらに増えます。1要求のtimeoutは最大120秒です。bodyごとの13 MiB制限はtoken予算や総費用の上限ではありません。既存のactual応答usageは維持し、追加の表示ではevaluationとintegrity/conformanceのrequestを分け、拒否・再試行を含むrequest数と既知・未知usageを示します。これらのcounterは請求額ではありません。現行のlive conformance状況とquotaによる停止は[完全性モデルと限界](docs/decision-providers.md#runtime-audit-integrity)を確認してください。
 
 ### 公開APIから使う
 
@@ -222,9 +222,9 @@ noulint --project
 
 TypeSafeの`--project`は、まず全対象ファイルを一括送信します。HTTPステータスが`400`で、`detail.error_type`が`max_tokens_exceeded`の場合だけ、自動で分割して再送信します。上限に収まる親ディレクトリはまとめたままにし、超過した区分だけをサブディレクトリ単位に分割します。直下のファイルはひとまとめにし、サブディレクトリで分けられない場合はファイル群を二分します。単独でも上限を超えるファイルは切り詰めず、未完了とします。差分レビューでは、この分割処理は行いません。
 
-Clefもまず全プロジェクトを評価しますが、完全性probeを伴います。actualまたはactual＋suffixのusageが観測済み上限に到達した場合は、ファイル群の分割対象です。probe-onlyの飽和や増分不整合は、分割で回避せずERRORにします。actual要求のbody超過・HTTP 413でも分割できますが、token超過とは区別します。全区分が個別の検証に成功し、計画済み監査義務へ一度だけ反映される必要があります。不明・不安定なusageは、そのrunのevaluatorを無効にします。単独でも過大なファイルと過大な差分は、byteを捨てずERRORにします。
+Clefは完全性probeを伴う全プロジェクト評価を行います。actualまたはactual＋suffixのusageが観測済み上限に達した場合は入力上限です。actual要求のHTTP 413/code 5021も入力context上限で、その他の413はbody上限です。内蔵ルールにはファイル間の関係が必要なため、一括評価できなければ追加のファイル分割要求を送らずERRORにします。詳細質問のbatchは、全文contextを維持したまま分割できます。probe-onlyの飽和や増分不整合、不安定なusageはERRORとし、そのrunのevaluatorを無効にします。単独でも過大なファイルと過大な差分も、byteを捨てずERRORにします。
 
-分割レビューには追加のAPIリクエストが必要です。区分をまたぐ関係はまとめて評価できないため、一括レビューと同等ではありません。各区分の対象パス・質問別の評価値・判定を表示し、最後に完了・未完了・BLOCKの区分数を表示します。
+TypeSafeは従来どおり区分ごとの結果と警告を表示します。分割には追加のAPIリクエストが必要で、区分間の関係をまとめて評価できないため、一括レビューと同等ではありません。Clefではファイル分割による監査を成功certificateや通常判定へ変換しません。
 
 ステージ済みの変更は、`--staged`でレビューします。無視対象のパスを除いた`git diff --cached`を使います。
 
@@ -369,17 +369,17 @@ TypeSafe SDKのログ出力は無効にしています。NoulintはAPIキーを�
 | --- | --- |
 | TypeSafe・TypeSafe互換HTTPS接続 | 既存SDKと厳密な応答検証を使います。分割・詳細も維持します。 |
 | Cloudflare Clef・Clef-flash | REST経由のプロジェクト・差分・詳細に対応。snapshot、rule、実行時usage、集約を検証し、検証不能ならfail-closedにします。 |
-| Clef実API確認 | 2026-10-08、短い文字列と構造化stateの診断が両モデルで成功しました。認証付きで取得したモデルschemaにも切り詰めの記載があり、完全性を制御する項目はありません。ソースレビューの完全性やモデル品質は未検証です。 |
+| Clef実API確認 | Differential校正では必要な3点plateauを確認できていません。通常accept、cache再確認、飽和拒否はHosted RESTで未検証です。日次quota応答で校正を停止しました。repository全体の自己監査は別途、両モデルともHTTP 413となりcertificateなしで停止しました。quota回復だけではこの入力上限は解消しません。[2026-10-09の記録](docs/decision-provider-research.md#2026-10-09-hosted-calibration-and-current-verification-status)を参照してください。 |
 
 Clefの公開スキーマは長いstateの自動切り詰めを認めています。単一応答やusageの単一値では入力完全性を確認できません。Noulintは同じ質問集合でusageの成長から飽和までを観測し、校正済み上限も再確認します。baseline、actual、actual＋十分大きいprobeの値が安定し、飽和未満で増分が整合する場合だけ、probeなしのactual回答を採用します。公称window、文字数からのtoken推測、公開tokenizerとの同一性では採否を決めません。
 
-この検証は、usageが有効入力token数を安定した切り詰め上限まで数えるという、実測で確認する動作仮説に依存します。任意の内容依存前処理や不正確な使用量報告は検出できない可能性があります。Cloudflareの正式保証は不要ですが、Noulintの検証は必須です。PASSはモデル判断であり、意味的な正しさの証明ではありません。今回の変更では、新しい差分probe方式の実API試験は実施していません。
+この検証は、usageが有効入力token数を安定した切り詰め上限まで数えるという、実測で確認する動作仮説に依存します。任意の内容依存前処理や不正確な使用量報告は検出できない可能性があります。Cloudflareの正式保証は不要ですが、Noulintの検証は必須です。PASSはモデル判断であり、意味的な正しさの証明ではありません。今回の校正ではFlashの256,000 tokensを飽和候補として観測しましたが、必要なplateauは未確認です。通常accept、cache再確認、飽和拒否もHostedで未検証のため、Clefを本番検証済みとは扱いません。
 
-Flashへの変更やファイルの小型化だけでは、Hosted RESTの安全な入力予算は確定しません。13 MiBのbody制限も送信サイズだけを制限します。現行の完全性契約、証跡、残存リスクは[保守担当者向け記録](docs/decision-providers.md#runtime-audit-integrity)を参照してください。
+Flashへの変更やファイルの小型化だけでは、Hosted RESTの安全な入力予算は確定しません。13 MiBのbody制限も送信サイズだけを制限します。校正入力がbody上限を大きく下回る状態でCloudflare code 5021のHTTP 413を観測しました。body上限ではなく入力contextの超過です。現行の完全性契約、証跡、残存リスクは[保守担当者向け記録](docs/decision-providers.md#runtime-audit-integrity)を参照してください。
 
 通常のClefレビューと内部診断は、固定の`api.cloudflare.com`を使い、リダイレクトとPOST再試行をしません。内部probeは別途16 KiBの診断上限を持ち、CLIや`runReview`からは呼べません。通常レビューはソースコードをCloudflareへ送信し、TypeSafeへ自動転送しません。実装済み部分と未解決事項は[保守担当者向け記録](docs/decision-providers.md)で区別しています。
 
-請求なしで実APIを試すには、Cloudflareダッシュボードで**Workers Free**を確認してください。ドメインのFreeプランとは別です。[公式料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)では1日10,000 Neuronsが無料で、Freeは超過後エラー、Paidは超過分課金です。トークンがあることや少数リクエストであることは、無課金の保証になりません。以前のアカウント契約照会はHTTP 403で、課金条件は未確認です。最新のユーザー承認済み再調査ではschema取得2 GETと小規模推論2 POSTを実行し、各POSTのusageは入力244・出力0 tokensでした。リポジトリ内容は送っていません。範囲と結果は[検証記録](docs/decision-provider-implementation-plan.md#2026-10-08-head-405fe62での再開結果)を参照してください。実際の請求額、モデル品質、判定閾値の同等性は未確認です。
+Workers AIの公式Free枠は1日10,000 Neuronsです。Freeは超過時にエラーとなり、Paidは超過分が課金されます。API tokenの所持、少数のrequest、UTC日付の切り替わりだけでは無課金を保証できません。今回の校正では両モデルがquota errorを返し、UTC 00:05、06時台、19時台にも再び拒否されました（最終確認は2026-10-10 JST）。アカウントのplan、残量、実際の請求額、モデル品質、閾値の同等性は未確認です。校正には合成入力を使いました。範囲と結果は[2026-10-09の検証記録](docs/decision-provider-implementation-plan.md#2026-10-09-hosted-calibration-and-validation-status)を参照してください。
 
 ## 単体実行ファイルをビルドする
 

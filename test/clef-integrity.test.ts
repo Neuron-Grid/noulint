@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
-import { InputLimitError } from "@/src/review/decision.ts";
+import { InputLimitError, ProviderUsageError } from "@/src/review/decision.ts";
 import { createClefEvaluator, createClefProbe } from "@/src/review/providers/cloudflare-clef.ts";
-import type { DecisionInput } from "@/src/type/review/request.ts";
+import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 
 import { createClefTestTransport } from "./clef-test-helpers.ts";
 
@@ -11,6 +11,10 @@ const apiToken = "clef-integrity-fixture-token";
 const input: DecisionInput = {
     state: "source",
     questions: { rule: { type: "noul", instructions: "Does the source satisfy the rule?" } },
+};
+const fixedUsageInput: DecisionInput = {
+    state: "source",
+    questions: { rule: { type: "noul", instructions: "123456789" } },
 };
 
 const createProbeWithBody = (body: string) => createClefProbe({
@@ -45,7 +49,7 @@ test("CLEF returns only the actual answer with evidence after stable usage check
     expect(result.model).toBe("clef");
     expect(result.evidence).toMatchObject({
         integrityStatus: "verified",
-        method: "cloudflare-clef-usage-plateau-v1",
+        method: "cloudflare-clef-usage-dense-plateau-v2",
     });
     expect(result.evidence.sourceHash).toBe("41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d");
     expect(result.evidence.questionSetHash).toBe("b75517c84cddc2fc268a0d9741085b97b4b2c29b6f259facb668baf07868a7a3");
@@ -81,10 +85,10 @@ test("CLEF returns only the actual answer with evidence after stable usage check
 });
 
 test("CLEF rechecks a cached ceiling with fresh evidence and two growing probes", async () => {
-    const transport = createClefTestTransport({ ceiling: 4096 });
+    const transport = createClefTestTransport({ ceiling: 256_000 });
     const evaluate = createClefEvaluator({ accountId, apiToken, fetch: transport.fetch });
     await evaluate(input);
-    const paddingPrefix = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!\n";
+    const paddingPrefix = "0 ".repeat(32);
     const plateauPaddingLength = Math.max(...transport.requests
         .map(({ body }) => body.state)
         .filter((state) => state.startsWith(paddingPrefix))
@@ -95,15 +99,178 @@ test("CLEF rechecks a cached ceiling with fresh evidence and two growing probes"
 
     const cachedProbeRequests = transport.requests.slice(requestCountBeforeCacheHit)
         .filter(({ body }) => body.state.startsWith(paddingPrefix));
+    expect(plateauPaddingLength).toBe(270_336);
+    expect(cachedProbeRequests.map(({ body }) => body.state.length)).toEqual([274_432, 278_528]);
     expect(cachedProbeRequests).toHaveLength(2);
-    expect(cachedProbeRequests[0]?.body.state.length).toBeGreaterThan(plateauPaddingLength);
-    expect(cachedProbeRequests[1]?.body.state.length).toBeGreaterThan(cachedProbeRequests[0]?.body.state.length ?? 0);
     expect(result.evidence.usage.map(({ stage }) => stage).filter((stage) => stage.startsWith("ceiling-recheck-")))
         .toEqual(["ceiling-recheck-1", "ceiling-recheck-2"]);
     expect(result.evidence.usage.some(({ stage }) => stage.startsWith("calibration-padding-"))).toBe(false);
     const actual = result.evidence.usage.find(({ stage }) => stage === "actual-1");
     if (actual === undefined) throw new Error("Missing actual usage evidence.");
     expect(result.usage).toEqual({ input_tokens: actual.inputTokens, output_tokens: actual.outputTokens });
+});
+
+// Independent synthetic response ceilings, not live model-limit measurements.
+for (const { model, ceiling } of [
+    { model: "clef", ceiling: 250_000 },
+    { model: "clef-flash", ceiling: 256_000 },
+] as const) {
+    test(`${model} refines a synthetic clipped ceiling before the 330 kB body guard`, async () => {
+        const transport = createClefTestTransport({ ceiling });
+        let bodyGuardHits = 0;
+        const fetch: Fetch = async (url, init) => {
+            const response = await transport.fetch(url, init);
+            const bodyBytes = new TextEncoder().encode(String(init?.body)).byteLength;
+            if (bodyBytes <= 330_000) return response;
+            bodyGuardHits += 1;
+            return Response.json({
+                success: false,
+                errors: [{ code: 3006, message: "synthetic body guard" }],
+                messages: [],
+            }, { status: 413 });
+        };
+        const evaluate = createClefEvaluator({ accountId, apiToken, model, fetch });
+
+        const result = await evaluate(fixedUsageInput);
+        const calibration = result.evidence.usage.filter(({ stage }) =>
+            stage.startsWith("calibration-padding-"),
+        );
+        const paddingRequests = transport.requests
+            .filter(({ body }) => body.state.startsWith("0 ".repeat(32)));
+        const paddingLengths = paddingRequests.map(({ body }) => body.state.length);
+        const usageAtPaddingLength = (length: number) => {
+            const request = paddingRequests.find(({ body }) => body.state.length === length);
+            if (request === undefined) throw new Error(`Missing padding request at ${length} characters.`);
+            return request.usage.input_tokens;
+        };
+
+        expect(paddingRequests[0]?.body.state).toBe("0 ".repeat(32));
+        expect(calibration[0]?.inputTokens).toBe(213);
+        expect([65536, 131072, 262144].map(usageAtPaddingLength))
+            .toEqual([65685, 131221, ceiling]);
+        expect(calibration.slice(-3).map(({ inputTokens }) => inputTokens))
+            .toEqual([ceiling, ceiling, ceiling]);
+        expect(paddingLengths.slice(-3)).toEqual([262_144, 266_240, 270_336]);
+        expect(Math.max(...transport.requests.map(({ init }) =>
+            new TextEncoder().encode(String(init?.body)).byteLength,
+        ))).toBeLessThan(330_000);
+        expect(bodyGuardHits).toBe(0);
+        expect(result.evidence.method).toBe("cloudflare-clef-usage-dense-plateau-v2");
+    });
+}
+
+for (const model of ["clef", "clef-flash"] as const) {
+    test(`${model} replays captured input usage offline with synthetic output variance`, async () => {
+        const transport = createClefTestTransport({ ceiling: 4096 });
+        const shortState = "s".repeat(52);
+        const mediumState = "m".repeat(4160);
+        // Only the input-token counters are captured; calibration and output variance are synthetic.
+        const observedTokens = new Map([
+            [0, 149],
+            [52, 168],
+            [1041, 374],
+            [1093, 392],
+            [4160, 1669],
+            [5201, 1893],
+        ]);
+        const observedProbabilities = new Map([
+            [shortState, [0.21, 0.83, 0.47]],
+            [mediumState, [0.31, 0.72, 0.54]],
+        ]);
+        const occurrences = new Map<string, number>();
+        const fetch: Fetch = async (url, init) => {
+            await transport.fetch(url, init);
+            const captured = transport.requests.at(-1);
+            if (captured === undefined) throw new Error("Missing synthetic CLEF request.");
+            const { body } = captured;
+            const occurrence = occurrences.get(body.state) ?? 0;
+            occurrences.set(body.state, occurrence + 1);
+            let inputTokens = observedTokens.get(body.state.length);
+            if (inputTokens === undefined && body.state.startsWith("0 ")) {
+                inputTokens = Math.min(4096, 149 + body.state.length);
+            }
+            if (inputTokens === undefined) {
+                throw new Error(`No offline usage fixture for state length ${body.state.length}.`);
+            }
+            const probability = observedProbabilities.get(body.state)?.[occurrence] ?? 0.5;
+            return Response.json({
+                success: true,
+                errors: [],
+                messages: [],
+                result: {
+                    model: body.model,
+                    answers: Object.fromEntries(Object.keys(body.questions).map((id) => [
+                        id,
+                        { type: "noul", noul: probability },
+                    ])),
+                    usage: { input_tokens: inputTokens, output_tokens: occurrence + 1 },
+                },
+            });
+        };
+        const evaluate = createClefEvaluator({ accountId, apiToken, model, fetch });
+        const makeObservedInput = (state: string): DecisionInput => ({
+            ...fixedUsageInput,
+            state,
+        });
+        const shortResult = await evaluate(makeObservedInput(shortState));
+        const mediumResult = await evaluate(makeObservedInput(mediumState));
+        const sampleAt = (result: typeof shortResult, stage: string) => {
+            const sample = result.evidence.usage.find((observation) => observation.stage === stage);
+            if (sample === undefined) throw new Error(`Missing usage evidence stage: ${stage}`);
+            return sample;
+        };
+
+        expect(sampleAt(shortResult, "baseline-1").inputTokens).toBe(149);
+        expect(sampleAt(shortResult, "actual-1").inputTokens).toBe(168);
+        expect(sampleAt(shortResult, "probe-only-1").inputTokens).toBe(374);
+        expect(sampleAt(shortResult, "actual-plus-probe-1").inputTokens).toBe(392);
+        expect(sampleAt(mediumResult, "actual-1").inputTokens).toBe(1669);
+        expect(sampleAt(mediumResult, "probe-only-1").inputTokens).toBe(374);
+        expect(sampleAt(mediumResult, "actual-plus-probe-1").inputTokens).toBe(1893);
+        expect(["actual-1", "actual-2", "actual-final"].map((stage) =>
+            sampleAt(shortResult, stage).inputTokens,
+        )).toEqual([168, 168, 168]);
+        expect(["actual-1", "actual-2", "actual-final"].map((stage) =>
+            sampleAt(shortResult, stage).outputTokens,
+        )).toEqual([1, 2, 3]);
+        expect(shortResult.answers).toEqual({ rule: { noul: 0.21 } });
+        expect(shortResult.usage).toEqual({ input_tokens: 168, output_tokens: 1 });
+    });
+}
+
+test("CLEF fails closed on synthetic calibration HTTP 413/code 5021 and retains prior usage", async () => {
+    const transport = createClefTestTransport({ ceiling: 4096 });
+    const paddingPrefix = "0 ".repeat(32);
+    const fetch: Fetch = async (url, init) => {
+        const response = await transport.fetch(url, init);
+        const captured = transport.requests.at(-1);
+        if (captured?.body.state.startsWith(paddingPrefix)) {
+            return Response.json({
+                success: false,
+                errors: [{ code: 5021, message: "synthetic context estimate" }],
+                messages: [],
+            }, { status: 413 });
+        }
+        return response;
+    };
+    const evaluate = createClefEvaluator({ accountId, apiToken, model: "clef", fetch });
+    let failure: unknown;
+    try { await evaluate(input); } catch (error) { failure = error; }
+
+    expect(failure).toBeInstanceOf(ProviderUsageError);
+    expect(failure).not.toBeInstanceOf(InputLimitError);
+    if (failure instanceof ProviderUsageError) {
+        expect(failure.message).toContain("conformance hit the Hosted context estimate limit");
+        expect(failure.usage).toEqual([
+            { stage: "actual-1", inputTokens: 179, outputTokens: 1 },
+            { stage: "baseline-1", inputTokens: 173, outputTokens: 1 },
+            { stage: "baseline-2", inputTokens: 173, outputTokens: 1 },
+            { stage: "calibration-padding-1", status: 413 },
+        ]);
+    }
+    const requestCount = transport.requests.length;
+    await expect(evaluate(input)).rejects.toThrow("disabled after an inconclusive response");
+    expect(transport.requests).toHaveLength(requestCount);
 });
 
 test("CLEF rejects a changed baseline when reusing a cached calibration", async () => {

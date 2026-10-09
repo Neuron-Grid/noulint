@@ -5,6 +5,10 @@ import {
     type ReviewRow,
 } from "@/src/review/analysis.ts";
 import {
+    reviewUsageForObservations,
+    totalReviewUsage,
+} from "@/src/review/usage.ts";
+import {
     buildDetailReport,
     buildPartitionReport,
     buildReviewReport,
@@ -70,7 +74,18 @@ const EXPECTED_LINES = [
     { channel: "warn", message: "UNCERTAIN UNCERTAIN_RULE: 0.500" },
     { channel: "log", message: "PASS      PASS_RULE: 0.200" },
     { channel: "log", message: "Model: test-model" },
-    { channel: "log", message: "Tokens: input=10, output=20" },
+    {
+        channel: "log",
+        message: "Evaluation usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
+    },
+    {
+        channel: "log",
+        message: "Integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=0",
+    },
+    {
+        channel: "log",
+        message: "Total provider usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
+    },
 ] satisfies ReviewReportLine[];
 
 const DETAIL_QUESTION =
@@ -443,6 +458,74 @@ test("review report preserves formatted output ordering and channels", () => {
             exitCode: 1,
         },
     });
+});
+
+test("review report separates adopted evaluation usage from integrity evidence", () => {
+    const result: ReviewResult = {
+        ...BLOCKING_RESULT,
+        evidence: {
+            requestHash: "a".repeat(64),
+            sourceHash: "b".repeat(64),
+            questionSetHash: "c".repeat(64),
+            integrityStatus: "verified",
+            method: "test-integrity",
+            usage: [
+                { stage: "actual-1", inputTokens: 10, outputTokens: 20 },
+                { stage: "actual-2", inputTokens: 10, outputTokens: 20 },
+                { stage: "baseline-1", inputTokens: 2, outputTokens: 0 },
+                { stage: "actual-final", inputTokens: 10, outputTokens: 20 },
+                { stage: "calibration-overflow", status: 413 },
+            ],
+        },
+    };
+
+    expect(buildReviewReport(result).lines.slice(-4)).toEqual([
+        { channel: "log", message: "Model: test-model" },
+        {
+            channel: "log",
+            message: "Evaluation usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
+        },
+        {
+            channel: "log",
+            message: "Integrity/conformance usage: known usage requests=3, known input=22, known output=40 tokens; unknown usage requests=1",
+        },
+        {
+            channel: "log",
+            message: "Total provider usage: known usage requests=4, known input=32, known output=60 tokens; unknown usage requests=1",
+        },
+    ]);
+});
+
+test("rejected actual-1 usage is integrity and unknown usage stays out of token sums", () => {
+    expect(reviewUsageForObservations([
+        { stage: "actual-1", kind: "evaluation", inputTokens: 10, outputTokens: 2 },
+        { stage: "actual-1", kind: "evaluation", status: 413 },
+    ], { rejected: true })).toEqual({
+        evaluation: { requests: 0, input_tokens: 0, output_tokens: 0 },
+        integrity: {
+            requests: 1,
+            input_tokens: 10,
+            output_tokens: 2,
+            unknownUsageRequests: 1,
+        },
+    });
+});
+
+test("unknown usage request totals reject unsafe sums", () => {
+    expect(() => totalReviewUsage({
+        evaluation: {
+            requests: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            unknownUsageRequests: Number.MAX_SAFE_INTEGER,
+        },
+        integrity: {
+            requests: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            unknownUsageRequests: 1,
+        },
+    })).toThrow(/safe integer range/);
 });
 
 test("printReviewResult writes through its single-operation output", () => {

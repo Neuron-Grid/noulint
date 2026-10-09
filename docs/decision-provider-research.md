@@ -1,8 +1,8 @@
 # 両サービスの回答は共有できるが、HTTPと入力上限は別に扱う
 
-現行の採用方針は[Current decision: runtime integrity](#current-decision-runtime-integrity)です。Cloudflareによる正式な完全性保証は不要ですが、Noulint自身のSource / Rule / Evaluation / Aggregation検証は必須です。検証不能ならERRORにします。正式保証待ちの旧停止条件と、警告のみで続行する中間方針はどちらも撤回されました。以下の日付付き記録は当時の調査・判断であり、現行要件ではありません。
+現行方針は[Current decision: runtime integrity](#current-decision-runtime-integrity)です。Cloudflareによる正式な完全性保証は不要ですが、Noulint自身のSource / Rule / Evaluation / Aggregation検証は必須です。検証不能ならERRORにします。正式保証待ちの旧停止条件と、警告のみで続行する中間方針はどちらも撤回されました。2026-10-09のHosted校正では必要なplateauを確認できず、日次quotaで終了しました。通常accept、cache再確認、飽和拒否はHostedで未検証です。過去の日付付き記録は当時の調査結果として読み、現行状態は本書末尾を参照してください。
 
-状態: 調査・実装判断の履歴。初回調査日: 2026-10-07、更新日: 2026-10-08。初回のコード参照基準は`599928e`の未コミット作業ツリーです。最新の再調査は`405fe62`で、開始時はクリーンでした。現行仕様は概要の冒頭、最新結果は本書末尾を参照してください。設計の概要は[decision-providers.md](decision-providers.md)、実装順序は[実装計画](decision-provider-implementation-plan.md)を参照してください。
+状態: 調査・実装判断の履歴。初回調査日: 2026-10-07、最新追記日: 2026-10-10。初回のコード参照基準は`599928e`の未コミット作業ツリーで、`405fe62`の再調査も日付付き履歴です。現行仕様は概要の冒頭、最新結果は本書末尾を参照してください。設計の概要は[decision-providers.md](decision-providers.md)、実装と検証の状態は[実装計画](decision-provider-implementation-plan.md)を参照してください。
 
 ## 2026-10-07の調査方法と限界
 
@@ -41,7 +41,7 @@ SDKの既定値は1試行10秒、初回の後に最大2回の再試行です。`
 | --- | --- |
 | Clef識別子 | `@cf/cloudflare/clef`。モデル説明は27B。 |
 | Clef-flash識別子 | `@cf/cloudflare/clef-flash`。モデル説明は9B。 |
-| REST | `POST https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/run/@cf/cloudflare/clef`。Flashは末尾のモデル名を変更する。 |
+| REST | `POST https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef`。Flashは`@cf/cloudflare/clef-flash`を使う。両方のmodel pageでこの形式を確認した。 |
 | 認証 | `Authorization: Bearer`でCloudflare API Tokenを渡す。 |
 | body | `model`、`state`、`questions`が必須。Clefの例は`input`wrapperを使わない。 |
 
@@ -333,8 +333,68 @@ Cloudflareを信頼境界の外側に置き、Noulintが監査義務を定義・
 
 実測で検証する仮説は「usageが有効入力を数え、同一質問集合の安定した上限で飽和する」です。このモデル下の長さ制限による欠落は検出対象ですが、任意の隠れた内容依存前処理、質問書換え、偽のusageや検査間だけ変わるroutingまでは証明できません。モデル誤判定、file partitionをまたぐ関係、同時刻のfilesystem snapshotも別の問題です。
 
-今回、新しいconformance方式の認証付き実API試験は行っていません。実装が安全に拒否できることのoffline確認と、現在のHostedで正常入力が実際に合格することは区別します。過去の237/244 tokensの診断成功は、新方式がHostedで成立する証拠ではありません。追加probeは課金・待ち時間・rate limitへ影響し、actualの表示usageだけでは総使用量を表せません。
+2026-10-09に新しいdifferential校正を無害な合成入力で試しました。小入力の成長と中サイズの増分は整合しましたが、必要なplateauを確認する前に日次quotaで停止しました。通常accept、cache再確認、saturation rejectionをHostedで通せた結果はありません。2026-10-08の237/244-token診断はREST契約確認であり、新方式のconformance成功ではありません。追加probeは課金・待ち時間・rate limitへ影響します。現在のCLIはevaluation・integrity/conformance・totalを分離し、usageを取得できない要求もunknownとして表示します。詳細は[2026-10-09の校正記録](#2026-10-09-hosted-calibration-and-current-verification-status)を参照してください。
 
 ### Revisit conditions
 
 schema、model alias、tokenizer、usageまたはrouting挙動の変更、誤受理や校正不能の報告が再調査条件です。旧「Cloudflareの正式保証が得られなければ実装不可」へ戻さず、一次資料・failure fixture・限定した無害な実API試験で仮説を再検証してください。reject-on-overflow等が提供されれば簡素化を検討しますが、現行検証を黙って弱めません。
+
+## 2026-10-09 Hosted calibration and current verification status
+
+### Test scope and endpoints
+
+初回測定は2026-10-09 JST、最終確認は2026-10-10 JSTです。UTCでは初回が2026-10-08 22:29から2026-10-09 00:05、修正後のproduction evaluatorとCLIの追試が2026-10-09 06時台です。約13時間後の同日19時台にも、両モデルのproduction evaluatorを`--cache`付きで再確認しました。成功したraw requestsには10.8から16.3秒を要したものがあり、長いFlash要求は49秒かかりました。このためadapter timeoutは120秒です。実際のアカウントplan、残りNeurons、請求額は確認できていません。校正には短い合成sourceとsynthetic paddingを使い、repository sourceは使っていません。
+
+両モデルページで次の公式REST pathを確認しました。
+
+- Clef: `POST /client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef`
+- Clef-flash: `POST /client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef-flash`
+
+### Differential usage results
+
+`U0`は空baseline、`U1`はactual、`U2`はactualに1,041-byteのsuffix probeを加えたusageです。質問は両モデルとも1問で、`Does the state contain a TypeScript function that adds two numbers?`を使いました。52文字のsourceは`export const add = (a: number, b: number) => a + b;`と末尾の改行です。4,160文字の入力はこのsourceを80回繰り返しました。
+
+| 入力 | Clef | Clef-flash | 結果 |
+| --- | ---: | ---: | --- |
+| 同一質問、52文字のsynthetic source | U0 149, U1 168, U2 392 | U0 149, U1 168, U2 392 | probe-only 374。actual＋probeの増分224、probe-only増分225、差1。 |
+| 同一入力の反復 | input usage一致 | input usage一致 | 反復値は安定。output usageは別の値として扱う。 |
+| 4,160文字の入力 | U1 1,669, U2 1,893 | U1 1,669, U2 1,893 | 両モデルで同じ増分。 |
+
+ASCII alphabet paddingでも両モデルは同じusageを返しました。
+
+| Padding文字数 | input usage |
+| --- | --- |
+| 64から131,072まで2倍ごと | 163, 177, 205, 261, 373, 597, 1,045, 1,941, 3,733, 7,317, 14,485, 28,821 |
+| 262,144 | 57,493 |
+| 294,912 | 64,661 |
+| 327,680 | 71,829 |
+| 524,288と1,048,576 | 両モデルともHTTP 413 / code 5021 |
+
+`a`を524,288回繰り返した要求もHTTP 413 / code 5021でした。これらのbodyは13 MiBを大きく下回るため、body byte limitではなく入力context超過として扱います。
+
+`0 `を繰り返すdense inputでは、両モデルとも65,536文字で65,685 tokens、131,072文字で131,221 tokensでした。196,608文字ではFlashが196,757 tokens、ClefがHTTP 529 / code 5012でした。262,144文字ではFlashのusageが256,000になりましたが、これは飽和候補であり、3点plateauの確認ではありません。
+
+### Quota and acceptance status
+
+境界確認では両モデルともHTTP 429 / code 4006を返し、`Retry-After`はありませんでした。code 3036は公式文書に基づく対応コードであり、今回の実測値ではありません。UTC 00:05、06時台、19時台の再確認でも両モデルは429を返しました。19時台の試験も最初の要求で停止したため、cache検証には到達していません。失敗POSTは自動再試行していません。
+
+必要な3点plateauは確認できていません。したがって、Hostedに対する通常inputのaccept、cache recheck、実測ceilingに達した場合のsaturation rejectionはすべて未検証です。cache recheckは4096-byte刻みを2回追加する実装であり、padding doublingではありません。Flashの256,000を設定値や確定ceilingに使ってはいけません。productionの通常Clef監査が成功し、certificateを発行した実測はありません。成功応答のusage異常や反復不安定も今回のHosted試験では観測していません。その拒否経路はoffline fixtureで確認したもので、Hostedで異常を再現した結果ではありません。
+
+### Request and usage accounting
+
+今回のClef REST通信は、合成入力試験とrepository自己監査を合わせて81 requestsです。
+
+| Model | Requests | Known usage responses | Known input tokens | Known output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Clef-flash | 42 | 32 | 937,405 | 0 |
+| Clef | 39 | 29 | 455,827 | 0 |
+
+合計20 requestsはusage不明です。これには単発quota診断1件、06時台と19時台のproduction evaluatorの429が各モデル2件、repository自己監査の413が各モデル1件を含みます。unknownにはHTTP失敗やresponseを受け取れないtransport status `0`を含みます。request totalsには拒否・再試行を含めますが、この計測でHTTP失敗の自動再試行はありません。raw requestとcredentialは保存していません。usage集計は請求額を示しません。
+
+### Separate TypeSafe production self-audit
+
+初回はTypeSafeのproduction CLIを`--project --details 3`で実行しました。36 HTTP requestsのうち27件はusage既知で、入力568,211、出力12,247 tokensでした。9件は`limit 400`でusage不明でした。18 partitionが完了し、blockedとincompleteは各0件です。非PASS判定24件から詳細対象3件を選択しました。report/request orchestrationに関するUNCERTAIN指摘を実装と照合しましたが、独立した設計欠陥は実証されませんでした。これはモデルによる判定であり、監査完全性の不備とは区別します。9件のunknown usageをCLIが誤って扱うbugは修正済みです。
+
+最終コードでUTC 06:22に同じproduction CLI経路を再実行し、PASS（終了コード0）でした。18 partitions完了、未完了0、BLOCK 0、非PASS判定23件から詳細3件を評価しました。36 HTTP requestsのうち27件はusage既知で、入力587,891、出力12,331 tokens、9件のHTTP 400はusage不明です。CLIの集計は独立したHTTP計測と一致し、unknown 9件も表示されました。`request.ts`の監査進行と`report.ts`の表示構築に対するUNCERTAINを再確認しましたが、独立した設計欠陥は確認できず、判定を変えるためだけの修正はしていません。TypeSafeの2回分の合計は72 requests、既知入力1,156,102・出力24,578 tokens、usage不明18 requestsです。
+
+このTypeSafe実行はClefの完全性確認ではなく、Clef形式のcertificateも発行しません。ClefとClef-flashのproduction CLIによるrepository自己監査はUTC 06:16に各1回実行し、どちらも最初の全体要求がHTTP 413で拒否されました。追加partition要求は送らず、`cross-partition semantic coverage is unverifiable`のERROR（終了コード2）で停止しました。通常判定もcertificateも生成していません。quota回復だけでは全体入力の上限とファイル間関係の問題は解消しません。最終検証は[実装計画](decision-provider-implementation-plan.md#2026-10-09-hosted-calibration-and-validation-status)を参照してください。
