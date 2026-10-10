@@ -9,14 +9,14 @@ import type {
     ReviewResult,
     ReviewUsageObservation,
 } from "@/src/type/review/response.ts";
-import type { ClefPreparedInput } from "./clef-input.ts";
-import { prepareClefInput } from "./clef-input.ts";
-import { restoreAnswers } from "./clef-response.ts";
+import type { ClefPreparedInput } from "./input.ts";
+import { prepareClefInput } from "./input.ts";
+import { restoreAnswers } from "./response.ts";
 import type {
     Calibration,
     CalibrationRun,
     UsageObservation,
-} from "./clef-usage-calibration.ts";
+} from "./usage-calibration.ts";
 import {
     calibrateUsagePlateau,
     MIN_PROBE_INCREMENT_TOKENS,
@@ -25,11 +25,11 @@ import {
     PROBE_SUFFIX,
     recheckCachedPlateau,
     stableUsage,
-} from "./clef-usage-calibration.ts";
+} from "./usage-calibration.ts";
 
-export type { ClefPreparedInput } from "./clef-input.ts";
-export { parseClefResponse, restoreClefAnswers } from "./clef-response.ts";
-export { MAX_CLEF_REQUEST_BODY_BYTES } from "./clef-usage-calibration.ts";
+export type { ClefPreparedInput } from "./input.ts";
+export { parseClefResponse, restoreClefAnswers } from "./response.ts";
+export { MAX_CLEF_REQUEST_BODY_BYTES } from "./usage-calibration.ts";
 export { prepareClefInput };
 
 // 1 actual + 2 baseline + 19 calibration + 1 repeat + 2 probe-only + 2 suffix + 2 closing checks.

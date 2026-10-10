@@ -2,7 +2,7 @@ import {
     compareStrings,
     deepFreeze,
     hashJson,
-} from "@/src/review/audit-value.ts";
+} from "@/src/review/audit/value.ts";
 import { summarizeSystemOneUsage } from "@/src/review/capabilities.ts";
 import type { ReviewStatus } from "@/src/type/review/outcome.ts";
 import type {

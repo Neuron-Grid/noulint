@@ -9,8 +9,8 @@ import { capturePathIdentity } from "@/src/review/snapshot.ts";
 import type {
     GitIndexSnapshot,
     ReadDiffOptions,
-} from "@/src/review/source-git.ts";
-import { gitIdentityForPath, readDiff } from "@/src/review/source-git.ts";
+} from "@/src/review/source/git.ts";
+import { gitIdentityForPath, readDiff } from "@/src/review/source/git.ts";
 import type { SourcePaths } from "@/src/type/git.ts";
 import type {
     ReviewDirectoryIdentity,

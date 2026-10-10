@@ -12,7 +12,7 @@ import { resolveSystemOneSelection } from "@/src/review/provider-registry.ts";
 import {
     cloneAndFreezeSystemOneValue,
     SystemOneProviderError,
-} from "@/src/review/providers/system-one-core.ts";
+} from "@/src/review/providers/system-one/core.ts";
 import { reviewUsageForObservations } from "@/src/review/usage.ts";
 import type {
     ReviewClientOptions,

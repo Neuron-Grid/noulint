@@ -1,4 +1,4 @@
-import { compareStrings, hash, hashJson } from "@/src/review/audit-value.ts";
+import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
 import { assertReviewSnapshotUnchanged } from "@/src/review/snapshot.ts";
 import type {
     ReviewInput,

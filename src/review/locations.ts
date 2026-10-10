@@ -1,7 +1,7 @@
 import {
     parseDiffSection,
     splitDiffSections,
-} from "@/src/review/locations-diff.ts";
+} from "@/src/review/locations/diff.ts";
 import type { ReviewLocationCandidate } from "@/src/type/review/details.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 

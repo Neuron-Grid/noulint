@@ -2,11 +2,11 @@ export {
     normalizeSystemOneResponse,
     reportedUsageFrom,
     validateSystemOneRequest,
-} from "./system-one-contract.ts";
+} from "./contract.ts";
 export {
     cloneAndFreezeSystemOneValue,
     hashSystemOneRequest,
     SystemOneInputLimitError,
     SystemOneProviderError,
     SystemOneReadinessError,
-} from "./system-one-foundation.ts";
+} from "./foundation.ts";

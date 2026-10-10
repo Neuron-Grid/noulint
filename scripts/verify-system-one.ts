@@ -7,7 +7,7 @@ import {
 import {
     SystemOneInputLimitError,
     SystemOneProviderError,
-} from "../src/review/providers/system-one-core.ts";
+} from "../src/review/providers/system-one/core.ts";
 import type { Fetch } from "../src/type/review/request.ts";
 import type {
     SystemOneEvaluationContext,

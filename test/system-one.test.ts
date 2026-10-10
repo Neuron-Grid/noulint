@@ -19,7 +19,7 @@ import {
     SystemOneProviderError,
     SystemOneReadinessError,
     validateSystemOneRequest,
-} from "@/src/review/providers/system-one-core.ts";
+} from "@/src/review/providers/system-one/core.ts";
 import { createTypeSafeSystemOneProvider } from "@/src/review/providers/typesafe.ts";
 import type { Fetch } from "@/src/type/review/request.ts";
 import type {

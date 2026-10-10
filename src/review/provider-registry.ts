@@ -16,7 +16,7 @@ import {
     SYSTEM_ONE_MODEL_DEFINITIONS,
     SYSTEM_ONE_PROVIDER_DEFINITIONS,
     SYSTEM_ONE_PROVIDER_MODEL_BINDINGS,
-} from "./providers/system-one-catalog.ts";
+} from "./providers/system-one/catalog.ts";
 import { createTypeSafeSystemOneProvider } from "./providers/typesafe.ts";
 
 export {

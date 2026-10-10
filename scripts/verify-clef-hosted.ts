@@ -1,5 +1,5 @@
 import { InputLimitError } from "../src/review/decision.ts";
-import { parseClefResponse } from "../src/review/providers/clef-integrity.ts";
+import { parseClefResponse } from "../src/review/providers/clef/integrity.ts";
 import { createClefUsageDiagnostics } from "../src/review/providers/cloudflare-clef.ts";
 import type { Fetch } from "../src/type/review/request.ts";
 

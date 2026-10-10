@@ -15,7 +15,7 @@ import {
     captureGitIndex,
     collectUnanchoredDiffPaths,
     indexFileReader,
-} from "@/src/review/source-git.ts";
+} from "@/src/review/source/git.ts";
 import {
     assertCollectionStable,
     collectionState,
@@ -25,7 +25,7 @@ import {
     pathStatesFor,
     snapshotExclusions,
     sourceStrategies,
-} from "@/src/review/source-inventory.ts";
+} from "@/src/review/source/inventory.ts";
 import type {
     ReviewInput,
     ReviewInputCollectionOptions,

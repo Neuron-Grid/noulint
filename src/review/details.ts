@@ -3,7 +3,7 @@ import type { createReviewRequest } from "@/src/review/client.ts";
 import {
     hasCompleteReviewSnapshot,
     validateDetailCertificate,
-} from "@/src/review/details-integrity.ts";
+} from "@/src/review/details/integrity.ts";
 import { buildLocationCandidates } from "@/src/review/locations.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
 import { questionForSource, questionsForSource } from "@/src/review/rules.ts";

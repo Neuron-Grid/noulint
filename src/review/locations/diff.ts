@@ -2,7 +2,7 @@ import {
     parseDiffFilePaths,
     parsePatchMarker,
     withoutCarriageReturn,
-} from "@/src/review/locations-diff-paths.ts";
+} from "@/src/review/locations/diff-paths.ts";
 import type {
     ReviewLocation,
     ReviewLocationCandidate,

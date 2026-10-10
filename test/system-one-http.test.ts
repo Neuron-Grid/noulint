@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import {
     fetchSystemOneResponse,
     systemOneRetryDelayMs,
-} from "@/src/review/providers/system-one-http.ts";
+} from "@/src/review/providers/system-one/http.ts";
 import type { Fetch } from "@/src/type/review/request.ts";
 
 test("System One transport aborts a stalled request at its deadline", async () => {

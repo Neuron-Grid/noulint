@@ -42,8 +42,8 @@ filesystem
 新しいbindingを追加するときは、次の境界に変更を閉じ込めます。
 
 1. `src/type/review/system-one.ts`でprovider/model IDとcanonical型を確認します。provider、model、provider/model bindingは別identityです。
-2. `src/review/providers/system-one-catalog.ts`にprovider/model definition、binding、capability、limits、usage semantics、conformance mode、readinessを登録します。`src/review/provider-registry.ts`にadapter factoryとselectionを接続します。
-3. `src/review/providers/<adapter>.ts`で`SystemOneProvider`を実装します。共通のstrict request/response validationは`src/review/providers/system-one-contract.ts`、hashing・immutable value・共通errorは`src/review/providers/system-one-foundation.ts`、bounded HTTP transportが必要なら`src/review/providers/system-one-http.ts`を使います。`system-one-core.ts`は既存のnamed exportを維持する互換窓口です。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`、CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
+2. `src/review/providers/system-one/catalog.ts`にprovider/model definition、binding、capability、limits、usage semantics、conformance mode、readinessを登録します。`src/review/provider-registry.ts`にadapter factoryとselectionを接続します。
+3. `src/review/providers/<adapter>.ts`で`SystemOneProvider`を実装します。共通のstrict request/response validationは`src/review/providers/system-one/contract.ts`、hashing・immutable value・共通errorは`src/review/providers/system-one/foundation.ts`、bounded HTTP transportが必要なら`src/review/providers/system-one/http.ts`を使います。`system-one/core.ts`は既存のnamed exportを維持する互換窓口です。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`、CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
 4. `test/system-one.test.ts`の`providerCases`へ追加し、共有adapter contract testsを通します。transportのtimeout、response limit、retry policyは`test/system-one-http.test.ts`、provider選択・設定は`test/provider-selection.test.ts`でも確認します。
 5. `scripts/verify-system-one.ts`で承認された実API conformanceを確認し、実結果を研究記録とreadinessへ反映します。offline fixtureはHosted evidenceの代わりになりません。adapter検証だけでfull self-auditやproduction readinessを宣言しません。
 
@@ -129,7 +129,7 @@ Capabilityにあるusageはprovider報告値です。usage増加はmodel-visible
 
 ## Snapshotとcertificate
 
-CLIは`source.ts`を入口に、`source-git.ts`でGit index/diff I/O、`source-inventory.ts`でsource inventoryとcollection stability、`snapshot.ts`でimmutable snapshotを扱います。完全なsource contextを収集し、path、content hash、filesystemまたはGit identity、expected source set、exclusionsをsnapshot manifestへ記録します。除外一覧はローカルのsnapshot evidenceであり、provider payloadには別途含めません。Git ignore、sensitive path、generated path、unsupported sourceなどの除外を明示します。ruleが必要とするsourceを利用できなければfail-closedにします。差分本文にも機密情報が含まれる可能性があるため、除外はsecret scanの代わりではありません。
+CLIは`source.ts`を入口に、`source/git.ts`でGit index/diff I/O、`source/inventory.ts`でsource inventoryとcollection stability、`snapshot.ts`でimmutable snapshotを扱います。完全なsource contextを収集し、path、content hash、filesystemまたはGit identity、expected source set、exclusionsをsnapshot manifestへ記録します。除外一覧はローカルのsnapshot evidenceであり、provider payloadには別途含めません。Git ignore、sensitive path、generated path、unsupported sourceなどの除外を明示します。ruleが必要とするsourceを利用できなければfail-closedにします。差分本文にも機密情報が含まれる可能性があるため、除外はsecret scanの代わりではありません。
 
 filesystem identityはbigintの`lstat`値から取得し、`dev`、`ino`、`mode`、`size`、`mtimeNs`、`ctimeNs`を文字列としてsnapshotへ保存します。directory identityには`dev`、`ino`、`mode`、`mtimeNs`、`ctimeNs`を記録し、Git source identityには`mode`、object ID、stageを使います。
 
@@ -166,6 +166,6 @@ Clef bindingだけが、scoreの`score`値とprobability distributionから計�
 }
 ```
 
-診断transportは`cloudflare-clef-diagnostics.ts`、入力準備は`clef-input.ts`、応答検証は`clef-response.ts`、usage校正は`clef-usage-calibration.ts`、診断の実行制御は`clef-integrity.ts`にあります。この結果は通常の`ReviewResult`でも、完全性がverifiedされた監査証跡でもありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。いずれも通常のprovider registry評価経路ではなく、通常評価に校正probeを追加しません。
+診断transportは`cloudflare-clef/diagnostics.ts`、入力準備は`clef/input.ts`、応答検証は`clef/response.ts`、usage校正は`clef/usage-calibration.ts`、診断の実行制御は`clef/integrity.ts`にあります。この結果は通常の`ReviewResult`でも、完全性がverifiedされた監査証跡でもありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。いずれも通常のprovider registry評価経路ではなく、通常評価に校正probeを追加しません。
 
 過去の仮定、観測根拠、現在の判断は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)にあります。今回の限定API conformance結果とproduction CLI self-auditは[研究記録](decision-provider-research.md#2026-10-10-production-adapter-api-verification)および[実装計画](decision-provider-implementation-plan.md)に記録しました。

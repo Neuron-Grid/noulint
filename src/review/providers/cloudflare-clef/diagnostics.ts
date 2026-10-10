@@ -9,11 +9,11 @@ import {
 } from "@/src/review/decision.ts";
 import type { CloudflareCredentials } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
-import type { ClefPreparedInput } from "./clef-input.ts";
-import { prepareClefInput } from "./clef-input.ts";
-import { createClefUsageDiagnosticsEvaluator } from "./clef-integrity.ts";
-import { parseClefResponse, restoreClefAnswers } from "./clef-response.ts";
-import { MAX_CLEF_REQUEST_BODY_BYTES } from "./clef-usage-calibration.ts";
+import type { ClefPreparedInput } from "../clef/input.ts";
+import { prepareClefInput } from "../clef/input.ts";
+import { createClefUsageDiagnosticsEvaluator } from "../clef/integrity.ts";
+import { parseClefResponse, restoreClefAnswers } from "../clef/response.ts";
+import { MAX_CLEF_REQUEST_BODY_BYTES } from "../clef/usage-calibration.ts";
 
 // Hosted dense calibration took 49 seconds in 2026-10-09 measurements.
 // Keep a bounded deadline with headroom; no automatic POST retries.

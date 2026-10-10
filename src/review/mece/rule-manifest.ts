@@ -1,4 +1,4 @@
-import { compareStrings } from "@/src/review/audit-value.ts";
+import { compareStrings } from "@/src/review/audit/value.ts";
 import type { AuditRuleDefinition } from "@/src/review/rules.ts";
 import {
     DEFAULT_AUDIT_RULE_IDS,

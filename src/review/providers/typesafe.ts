@@ -15,12 +15,12 @@ import {
     SystemOneInputLimitError,
     SystemOneProviderError,
     validateSystemOneRequest,
-} from "@/src/review/providers/system-one-core.ts";
+} from "@/src/review/providers/system-one/core.ts";
 import {
     fetchSystemOneResponse,
     systemOneRetryDelayMs,
     waitForSystemOneRetry,
-} from "@/src/review/providers/system-one-http.ts";
+} from "@/src/review/providers/system-one/http.ts";
 import { reviewUsageForObservations } from "@/src/review/usage.ts";
 import type {
     EvaluateDecision,
@@ -36,7 +36,7 @@ import type {
     SystemOneRequest,
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
-import { SYSTEM_ONE_PROVIDER_DEFINITIONS } from "./system-one-catalog.ts";
+import { SYSTEM_ONE_PROVIDER_DEFINITIONS } from "./system-one/catalog.ts";
 
 const isTokenLimitPayload = (status: number, body: unknown) => {
     if (

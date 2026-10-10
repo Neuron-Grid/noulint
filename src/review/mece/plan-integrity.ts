@@ -1,10 +1,10 @@
-import { compareStrings, hashJson } from "@/src/review/audit-value.ts";
+import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import {
     type ContextPlan,
     filterSystemOneCapability,
 } from "@/src/review/context-plan.ts";
-import { hashSystemOneRequest } from "@/src/review/providers/system-one-foundation.ts";
+import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
 import { exactSet, sortedUnique } from "./identifiers.ts";
 import type { MecePlan, MecePlannedRequest } from "./plan.ts";
 

@@ -5,7 +5,7 @@ import type {
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
 
-import { resolveSystemOneBinding } from "./providers/system-one-catalog.ts";
+import { resolveSystemOneBinding } from "./providers/system-one/catalog.ts";
 
 /** Resolves capabilities for a model and, when needed, a specific provider binding.
  * @param modelId Canonical model identifier.

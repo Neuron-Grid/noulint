@@ -15,7 +15,7 @@ import {
     nonEmptyString,
     probabilitySumIsOne,
     safeCount,
-} from "./system-one-foundation.ts";
+} from "./foundation.ts";
 
 const hasExpectedIds = (
     value: unknown,

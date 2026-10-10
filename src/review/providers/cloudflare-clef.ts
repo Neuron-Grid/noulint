@@ -8,19 +8,19 @@ import {
     normalizeSystemOneResponse,
     reportedUsageFrom,
     validateSystemOneRequest,
-} from "@/src/review/providers/system-one-contract.ts";
+} from "@/src/review/providers/system-one/contract.ts";
 import {
     cloneAndFreezeSystemOneValue,
     hashSystemOneRequest,
     SystemOneInputLimitError,
     SystemOneProviderError,
     SystemOneReadinessError,
-} from "@/src/review/providers/system-one-foundation.ts";
+} from "@/src/review/providers/system-one/foundation.ts";
 import {
     fetchSystemOneResponse,
     systemOneRetryDelayMs,
     waitForSystemOneRetry,
-} from "@/src/review/providers/system-one-http.ts";
+} from "@/src/review/providers/system-one/http.ts";
 import type {
     ClefModel,
     CloudflareCredentials,
@@ -34,12 +34,12 @@ import type {
     SystemOneRequest,
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
-import { SYSTEM_ONE_PROVIDER_DEFINITIONS } from "./system-one-catalog.ts";
+import { SYSTEM_ONE_PROVIDER_DEFINITIONS } from "./system-one/catalog.ts";
 
 export {
     createClefProbe,
     createClefUsageDiagnostics,
-} from "./cloudflare-clef-diagnostics.ts";
+} from "./cloudflare-clef/diagnostics.ts";
 
 type CloudflareSystemOneOptions = CloudflareCredentials & {
     model: ClefModel;

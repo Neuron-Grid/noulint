@@ -1,6 +1,6 @@
 import { classify } from "@/src/review/analysis.ts";
-import { deepFreeze, hashJson } from "@/src/review/audit-value.ts";
-import { hashSystemOneRequest } from "@/src/review/providers/system-one-foundation.ts";
+import { deepFreeze, hashJson } from "@/src/review/audit/value.ts";
+import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
 import type {
     SystemOneAnswer,
     SystemOneEvaluationContext,

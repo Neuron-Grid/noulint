@@ -10,7 +10,7 @@ import {
     meceEvaluationContext,
     verifyMeceCertificate,
 } from "@/src/review/mece.ts";
-import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/providers/system-one-catalog.ts";
+import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/providers/system-one/catalog.ts";
 import type { AuditRuleDefinition } from "@/src/review/rules.ts";
 import {
     DEFAULT_AUDIT_RULE_IDS,

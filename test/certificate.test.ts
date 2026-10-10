@@ -13,7 +13,7 @@ import {
     createMecePlan,
     meceEvaluationContext,
 } from "@/src/review/mece.ts";
-import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/providers/system-one-catalog.ts";
+import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/providers/system-one/catalog.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type { SystemOneResult } from "@/src/type/review/system-one.ts";
 

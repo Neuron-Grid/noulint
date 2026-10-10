@@ -1,11 +1,11 @@
-import { fail } from "@/src/review/audit-integrity.ts";
+import { fail } from "@/src/review/audit/integrity.ts";
 import {
     canonicalJson,
     compareStrings,
     deepFreeze,
     hash,
     hashJson,
-} from "@/src/review/audit-value.ts";
+} from "@/src/review/audit/value.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type {
     ReviewInput,

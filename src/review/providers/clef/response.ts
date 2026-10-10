@@ -1,9 +1,9 @@
 import { validateDecisionResponse } from "@/src/review/decision.ts";
 import type { ClefModel } from "@/src/type/api/config.ts";
 import type { ReviewResult } from "@/src/type/review/response.ts";
-import type { ClefPreparedInput } from "./clef-input.ts";
-import { hasExactKeys, isRecord } from "./clef-input.ts";
-import { parseStrictJson } from "./strict-json.ts";
+import type { ClefPreparedInput } from "./input.ts";
+import { hasExactKeys, isRecord } from "./input.ts";
+import { parseStrictJson } from "../strict-json.ts";
 
 /**
  * Parses and validates an untrusted CLEF success response against the requested wire contract.

@@ -1,4 +1,4 @@
-import { compareStrings, hash, hashJson } from "@/src/review/audit-value.ts";
+import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
 import type {
     AuditDependencyRelation,
     AuditRuleDefinition,

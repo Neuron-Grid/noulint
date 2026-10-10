@@ -1,5 +1,5 @@
 import { classify } from "@/src/review/analysis.ts";
-import { hash, hashJson } from "@/src/review/audit-value.ts";
+import { hash, hashJson } from "@/src/review/audit/value.ts";
 import type { createReviewRequest } from "@/src/review/client.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
 import { assertReviewSnapshotUnchanged } from "@/src/review/snapshot.ts";

@@ -1,11 +1,11 @@
 import { classify } from "@/src/review/analysis.ts";
-import { fail } from "@/src/review/audit-integrity.ts";
-import type { AuditObligation, AuditPlan } from "@/src/review/audit-plan.ts";
+import { fail } from "@/src/review/audit/integrity.ts";
+import type { AuditObligation, AuditPlan } from "@/src/review/audit/plan.ts";
 import {
     compareStrings,
     deepFreeze,
     hashJson,
-} from "@/src/review/audit-value.ts";
+} from "@/src/review/audit/value.ts";
 import {
     addReviewUsageBreakdowns,
     emptyReviewUsageBreakdown,

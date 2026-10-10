@@ -1,4 +1,4 @@
-import { compareStrings } from "@/src/review/audit-value.ts";
+import { compareStrings } from "@/src/review/audit/value.ts";
 
 export const sortedUnique = (values: readonly string[]) =>
     [...new Set(values)].toSorted(compareStrings);
