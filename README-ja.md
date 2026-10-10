@@ -106,9 +106,9 @@ Windowsで手動インストールする場合は、`$env:LOCALAPPDATA\Noulint\b
 
 ## API の送信先とキーを設定する
 
-`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。**TypeSafe/JevとCloudflare Clef/Clef-flashを選択できます。ClefではNoulintの実行時完全性検証を必須とし、不完全・検証不能な監査はERRORにします。両モデルで入力の成長・反復安定性・overflowを実測しましたが、必要なplateau校正は日次枠超過で未完了です。Clefを本番検証済みとは扱わないでください。入力完全性とモデルの判断精度は別です。**
+`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。既定のbindingはTypeSafeのJev `1.13.0`です。readinessは`pending-evidence`であり、本番対応済みではありません。Cloudflare ClefとClef-flashはexperimentalで、利用には`--experimental-provider`が必要です。選択したプロバイダーは共通のfail-closed監査検証を通ります。certificateでは監査の完全性、プロバイダーのreadiness、モデルの判断精度を分けて記録します。
 
-既定では、`TYPESAFE_API_KEY`を使い、`https://api.typesafe.ai`にレビュー内容を送信します。モデルは`jev-latest`です。APIキーはプロセス環境変数からのみ読み取り、コマンドライン引数では受け付けません。単体実行ファイルは`.env`や`bunfig.toml`を自動で読み込みません。ソースからの実行にも`bun --no-env-file`を使います。`.env`に保存するだけでは、CLIに認証情報は渡りません。
+既定では、`TYPESAFE_API_KEY`を使い、`https://api.typesafe.ai`にレビュー内容を送信します。モデルは`jev-1.13.0`に固定します。APIキーはプロセス環境変数からのみ読み取り、コマンドライン引数では受け付けません。単体実行ファイルは`.env`や`bunfig.toml`を自動で読み込みません。ソースからの実行にも`bun --no-env-file`を使います。`.env`に保存するだけでは、CLIに認証情報は渡りません。
 
 zshでキーを一時的に設定する際は、次の方法でシェル履歴にキーを残さずに入力できます。
 
@@ -148,17 +148,17 @@ APIキーとリポジトリのコードの両方を渡してよい、信頼で�
 - 要求したIDと完全一致する回答を返します。各回答には`type: "noul"`と、有限な`0..1`の`noul`が必要です。
 - 空白だけでない`model`と、非負の安全な整数の`usage.input_tokens`・`usage.output_tokens`を返します。
 
-この応答検証は通常・分割・詳細のすべてに適用します。欠落や不正があれば`ERROR`（終了コード`2`）にし、回答やメタデータを補いません。
+この応答検証はすべての評価に適用します。欠落や不正があれば`ERROR`（終了コード`2`）にし、回答やメタデータを補いません。
 
 ベースURLの末尾にあるスラッシュは取り除きます。このプロトコルに対応していれば、プロバイダーごとの追加実装は不要です。URLとキーを変更しても、別形式のリクエストやレスポンスに変換することはありません。公開APIの`runReview`でも、既存の`apiKey`・`apiUrl`をTypeSafe互換接続として利用できます。
 
 ### Cloudflareの設定
 
-次のプロセス環境変数を設定すると、Clefでレビューできます。
+次のプロセス環境変数を設定すると、Clefを明示的に選べます。
 
 | 変数 | 内容 |
 | --- | --- |
-| `NOULINT_PROVIDER` | 明示的に`cloudflare`を指定します。 |
+| `NOULINT_PROVIDER` | `cloudflare`を指定します。 |
 | `CLOUDFLARE_ACCOUNT_ID` | 対象アカウントの32桁の16進IDです。 |
 | `CLOUDFLARE_API_TOKEN` | 対象アカウントに限定したWorkers AI権限付きAPIトークンです。 |
 | `NOULINT_CLOUDFLARE_MODEL` | `clef`（既定）または`clef-flash`。カタログ接頭辞は付けません。 |
@@ -167,16 +167,16 @@ Cloudflare選択時は、`NOULINT_API_URL`・`NOULINT_API_KEY`を併用できま
 
 アカウントIDとトークンの前後の空白は取り除きます。未設定・空白の値を必須とするのはレビュー対象がある場合だけです。ただし、空白でない不正なIDや不正なモデル名は、対象が空でも設定エラーになります。help/versionは設定検証より先に処理します。
 
-Clefはプロジェクト・差分・ステージ済み差分・詳細レビューに対応します。アカウントIDとトークンをプロセス環境へ注入した状態で実行してください。
+Clefはexperimentalです。利用する場合は`--experimental-provider`を指定します。アカウントIDとトークンをプロセス環境へ設定して実行してください。
 
 ```sh
-NOULINT_PROVIDER=cloudflare noulint --project
-NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --project
+NOULINT_PROVIDER=cloudflare noulint --project --experimental-provider
+NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --project --experimental-provider
 ```
 
-対象のあるClefレビューでは、不変の入力snapshotとrule manifestを作り、scopeとruleの組である監査義務を評価から集約まで追跡します。厳密な回答照合とusage差分probeを実行し、欠落・重複・未知ID・飽和・検証不能があればERRORにします。全検証が終わるまで通常判定は表示しません。対象なしなら認証・HTTPなしで成功します。
+すべてのプロバイダーで、評価前にsource snapshot、rule・question manifest、監査義務、context planを固定します。要求と回答のID、ローカルでのbyte coverage、評価、集約、certificateを検証します。欠落、重複、未知、未対応、予算超過があれば`ERROR`にし、監査未完了の通常判定を表示しません。対象なしなら認証・HTTPなしで成功します。
 
-完全性検証にも課金対象になり得る追加リクエストを使います。元のactual要求を含む合計は、同じ質問集合の初回校正で1評価あたり最大29回、校正済みでも12回です。校正cacheはevaluator内だけで、次のCLI実行へ持ち越しません。詳細質問のbatch分割でさらに増えます。1要求のtimeoutは最大120秒です。bodyごとの13 MiB制限はtoken予算や総費用の上限ではありません。既存のactual応答usageは維持し、追加の表示ではevaluationとintegrity/conformanceのrequestを分け、拒否・再試行を含むrequest数と既知・未知usageを示します。これらのcounterは請求額ではありません。現行のlive conformance状況とquotaによる停止は[完全性モデルと限界](docs/decision-providers.md#runtime-audit-integrity)を確認してください。
+通常レビューは計画した評価requestだけを送信し、校正probeを追加送信しません。上限内の再試行も個別attemptとして記録します。`--details`は追加評価となり、費用や処理時間が増える場合があります。登録済みのrequest・context予算はアプリケーション側の安全制限で、サービスの保証ではありません。provider usageは入力byte coverageや請求額を証明しません。現在の境界とreadinessは[プロバイダーの境界と対応状況](docs/decision-providers.md)を参照してください。
 
 ### 公開APIから使う
 
@@ -220,11 +220,7 @@ noulint --project
 
 機密情報を含むと判断されるパス、生成物、依存パッケージ、シンボリックリンク、バイナリファイルは、プロジェクトのソースコードの送信対象から除外します。
 
-TypeSafeの`--project`は、まず全対象ファイルを一括送信します。HTTPステータスが`400`で、`detail.error_type`が`max_tokens_exceeded`の場合だけ、自動で分割して再送信します。上限に収まる親ディレクトリはまとめたままにし、超過した区分だけをサブディレクトリ単位に分割します。直下のファイルはひとまとめにし、サブディレクトリで分けられない場合はファイル群を二分します。単独でも上限を超えるファイルは切り詰めず、未完了とします。差分レビューでは、この分割処理は行いません。
-
-Clefは完全性probeを伴う全プロジェクト評価を行います。actualまたはactual＋suffixのusageが観測済み上限に達した場合は入力上限です。actual要求のHTTP 413/code 5021も入力context上限で、その他の413はbody上限です。内蔵ルールにはファイル間の関係が必要なため、一括評価できなければ追加のファイル分割要求を送らずERRORにします。詳細質問のbatchは、全文contextを維持したまま分割できます。probe-onlyの飽和や増分不整合、不安定なusageはERRORとし、そのrunのevaluatorを無効にします。単独でも過大なファイルと過大な差分も、byteを捨てずERRORにします。
-
-TypeSafeは従来どおり区分ごとの結果と警告を表示します。分割には追加のAPIリクエストが必要で、区分間の関係をまとめて評価できないため、一括レビューと同等ではありません。Clefではファイル分割による監査を成功certificateや通常判定へ変換しません。
+すべてのプロバイダーへ、計画したsource context全体を渡します。Noulintはプロジェクトをsource partitionへ分けず、context予算を超えた場合にファイル内容を黙って省略しません。予算を超えるrequestは送信前に`ERROR`にします。question batchを分けても、各batchは監査義務が必要とする全文contextを保持します。単独のrequestが予算を超える場合も送信しません。
 
 ステージ済みの変更は、`--staged`でレビューします。無視対象のパスを除いた`git diff --cached`を使います。
 
@@ -249,6 +245,14 @@ noulint --project --cwd "/path/to/project"
 
 `.git`ファイルを使うGit worktreeにも対応しています。Gitリポジトリでない場所、ベアリポジトリ、ルートに`.git`がないリポジトリでは、どのモードでも終了コード`2`で失敗します。
 
+完了した監査のcertificate bundleを、real Git repository rootの外に新規作成します。出力先の親directoryは事前に作成してください。Noulintは親directoryのrealpathを使って出力先を検査し、既存fileへの出力を拒否します。
+
+```zsh
+noulint --project --certificate "/tmp/noulint-project-audit.json"
+```
+
+監査が未完了ならcertificateを公開しません。certificateにはsourceとplanのhash、監査義務、context plan、評価、集約、usage、provider readinessを記録します。source本文は含みません。stage済みfileを既存fileへ上書きせずlinkし、その直後にsource snapshotを再検証します。再検証に失敗した場合は、destinationのdeviceとinodeがstage済みfileと一致するときだけrollbackします。別プロセスによる置換先は削除せず、rollback errorを報告します。再検証までartifactが一時的に見えることがあり、identity確認からunlinkまでの競合やrollback失敗によってartifactが残る可能性があります。公開後に一時fileのcleanupが失敗した場合はcertificateを維持して警告します。強いatomic publication保証はありません。
+
 ヘルプとバージョンは、GitやAPIキーなしで表示できます。
 
 ```zsh
@@ -260,7 +264,7 @@ noulint --version
 
 既定の差分レビューは`git diff`と同じく、ステージ済みの変更と未追跡ファイルを含みません。ステージ済みの変更には`--staged`、プロジェクトの現在のソースコード全体には`--project`を使ってください。
 
-差分レビューでは、除外されていないパスに対し、Gitに設定された差分ドライバーとテキスト変換ドライバーを使います。これらはプログラムを実行する場合があるため、信頼できるリポジトリとユーザーのGit設定でのみNoulintを実行してください。Gitコマンドの出力は最大32 MiBまでバッファーに保持します。上限を超える差分は、一部だけを送信せず、エラーにします。
+完全なcontextを使うレビューでは、Gitの標準diffを使い、外部diffとtextconvを無効にします。無視対象を除外する必要がある場合は、類似度判定でそのファイルを読まないようrename検出も無効にします。Gitコマンドの出力は最大32 MiBまでバッファーに保持します。上限を超える差分は、一部だけを送信せず、エラーにします。
 
 APIキーが必要なのは、レビュー対象の内容を設定済みの送信先へ送る場合だけです。無視対象を除いて差分が残らなかった場合や、レビュー可能なソースファイルがない場合は、APIにリクエストせず正常終了します。
 
@@ -282,9 +286,9 @@ noulint --staged --details 2
 | `--details all` / `--details=all` | 非PASSの通常判定を全件選びます。PASSは含めません。 |
 | `--details 0` | 追加評価と詳細表示を行わず、通常の出力を維持します。 |
 
-Nは「区分とルール」の組で数える通常判定の件数です。WARNが2件、BLOCKが1件なら、`--details 3`と`--details all`は3件すべてを選びます。一つの判定に関連候補が複数あっても1件です。未特定や追加評価失敗も選択済みの1件として扱い、別の判定で補充しません。Nが非PASS総数を超える場合は全件を選びます。
+Nは非PASSのrule判定数です。WARNが2件、BLOCKが1件なら、`--details 3`と`--details all`は3件すべてを選びます。一つの判定に関連候補が複数あっても1件です。未特定や追加評価失敗も選択済みの1件として扱い、別の判定で補充しません。Nが非PASS総数を超える場合は全件を選びます。
 
-元の違反確率が高い順に選び、同点では区分順、既存ルール順を維持します。分割レビューでは、成功した通常レビュー結果を集めてから全体で選びます。同じルールでも別区分の判定は別件ですが、区分ごとにNの枠を使い直すことはありません。失敗した区分の判定は推測しません。
+元の違反確率が高い順に選び、同点では既存ルール順を維持します。Nは非PASSのルール判定ごとに数えます。Nの枠はレビュー全体で共通です。APIリクエスト数や候補位置数の上限ではありません。
 
 NにはASCII数字だけで表した0以上の安全な整数（最大`9007199254740991`）を指定してください。`all`は小文字の完全一致だけを受け付けます。値の省略、重複指定、負数、小数、指数表記、空値、安全な整数の上限超過は終了コード`2`です。
 
@@ -306,12 +310,12 @@ Details: 1 selected / 3 eligible; 2 omitted by count.
 
 - プロジェクトでは64行、重なり16行の行範囲を候補にします。正確な関数境界や原因行を示すものではありません。
 - 標準unified diffでは変更ブロックを候補にします。通常差分は変更前のindexと変更後の作業ツリー、ステージ済み差分は変更前のHEADと変更後のindexを区別します。削除だけの変更に変更後の位置は作りません。
-- 箇所を特定できない場合は、その状態を表示します。カスタム差分ドライバーやtextconv、バイナリ、combined diffなど、原ソースへの対応を確認できない入力は未対応として表示します。一部だけ対応できた場合も、未対応範囲があることを明示します。
-- 分割された場合は区分内の文脈で評価します。区分をまたぐ関係はまとめて確認できません。`all`も全箇所の特定やモデル判断の正しさを保証しません。
+- 箇所を特定できない場合は、その状態を表示します。バイナリや、標準unified diffとして解析できず原ソースとの対応を確認できない入力は未対応として表示します。一部だけ対応できた場合も、未対応範囲があることを明示します。
+- 候補ごとに計画した文脈で評価します。`all`も全箇所の特定やモデル判断の正しさを保証しません。
 
 NはAPIリクエスト数、追加質問数、ファイル数、箇所数、費用の上限ではありません。一つの通常判定に複数の質問・リクエストが必要になる場合があります。`all`や大きなNは費用と処理時間を増やす可能性があります。
 
-両プロバイダーとも詳細用初期バッチは同一区分で最大16問です。TypeSafeでは、正確な`max_tokens_exceeded`の場合だけ質問バッチを二分します。1問でも上限を超える場合はAPI失敗です。Noulintは位置取得のために文脈を追加で切り詰めません。Clefの詳細も通常レビューと同じ完全性検証を通し、選択された全候補質問の計画と証跡を別途追跡します。確認済みの入力上限・body上限では質問batchを二分します。1問でも失敗する場合、未対応範囲、証跡欠落、集約未完了はERRORです。
+詳細質問は最大16問のbatchに分けて計画します。各batchは監査義務が必要とする全文source contextを保持し、専用の証跡を作ります。位置を取得するためにcontextを切り詰めません。batchが未対応、予算超過、または未完了の場合は詳細監査を`ERROR`にします。
 
 ## 判定結果と終了コード
 
@@ -326,13 +330,13 @@ NはAPIリクエスト数、追加質問数、ファイル数、箇所数、費�
 | ---: | --- |
 | `0` | 通常判定にBLOCKがなく、処理が完了しました。 |
 | `1` | 少なくとも1つの通常判定がBLOCKになりました。 |
-| `2` | 設定、Git、CLIの入力、APIリクエストのいずれかでエラーが発生しました。分割レビューの未完了区分、詳細用APIの失敗・不正な応答も含みます。 |
+| `2` | 設定、Git、CLI入力、API評価、監査完全性、certificate検証のいずれかに失敗しました。 |
 
 境界値の`0.30`はPASSと判定します。終了コードが`1`になるのは、`BLOCK`判定がある場合だけです。このしきい値はTypeSafeの既定値ではなく、Noulint独自の方針です。マージを禁止する必須条件として使う前に、対象プロジェクトに合わせて調整してください。
 
-区分ごとの評価値は平均しません。未完了の区分が1つでもあれば、BLOCK判定の有無にかかわらず終了コードは`2`です。すべて完了し、1区分でもBLOCKなら`1`、BLOCKがなければ`0`になります。
+監査が未完了なら、モデル判定より優先して終了コード`2`にします。監査が完了した場合、通常判定にBLOCKがあれば`1`、なければ`0`です。
 
-`--details`の箇所別評価だけがBLOCKになっても終了コード`1`にはなりません。通常のBLOCKが箇所別PASSで解除されることもありません。詳細用APIの失敗・不正な応答は`2`にします。TypeSafeは取得済み結果を残しますが、Clefは計画全体が完了するまで通常結果を表示しません。通常レビューの未完了エラーがある場合はそれを優先します。単なる未特定や件数による対象外では、通常の終了コードを変えません。未対応の詳細範囲はClefではERROR、TypeSafeでは従来どおり未対応として表示します。
+`--details`の箇所別評価だけがBLOCKになっても終了コード`1`にはなりません。通常のBLOCKが箇所別PASSで解除されることもありません。詳細用APIの失敗・不正な応答は`2`にします。Noulintは要求された監査が完了するまで通常・詳細の出力を保留します。通常レビューが未完了の場合は詳細評価より優先します。単なる未特定や件数による対象外では、通常の終了コードを変えません。未対応の詳細範囲は`ERROR`です。
 
 ## プライバシーと API に送信するデータ
 
@@ -340,46 +344,46 @@ NはAPIリクエスト数、追加質問数、ファイル数、箇所数、費�
 
 - レビュー対象のファイルパス。
 - 差分モードでは、無視対象を除いたGitのUTF-8差分出力。既定では未ステージの差分、`--staged`ではステージ済みの差分です。
-- プロジェクトモードでは、レビュー対象のうち、無視されていないすべてのソースファイル。差分レビューで使うファイル単位・合計サイズの上限による切り詰めは行いません。
-- 差分レビューの補足ソース。TypeSafeは1ファイル最大128 KiB、合計最大512 KiBです。Clefでは収集済み文脈の全文を保持し、不正UTF-8や読取不能・未対応ソースはERRORにします。
+- プロジェクトモードと差分の文脈として収集したソースファイルの全文。どのプロバイダーでもsource contextを切り詰めません。
+- 計画した評価に含めるsource path。除外一覧はローカルの監査snapshotに記録しますが、providerへ別の一覧としては送信しません。
 - 評価方針と、関数型プログラミング・SOLID原則に関する質問。
 
 差分とソースコードはローカル端末の外へ送信され、設定したAPIで処理されます。`NOULINT_API_URL`を変更すると、コードと、その送信先用に設定したAPIキーの送信先も変わります。プロジェクト全体のレビューでは、リクエストが大幅に大きくなる場合があります。実行前に、そのリポジトリのコードを送信してよいか確認してください。
 
-Gitの無視ルールに一致するパスは、ソースコードや差分を収集する前に除外します。補足用ソースコードとプロジェクト全体のソースコードを収集する際は、ファイル名などに基づき、次のものも除外します。
+Gitの無視ルールに一致するパスは、ソースコードや差分を収集する前に除外します。プロジェクト全体と補足用source contextでは、ファイル名などに基づき、次のものも除外します。
 
 - `.env`などの環境設定ファイル、認証情報、秘密鍵、キーストア、シークレットのファイル。
 - よく使われるロックファイル、生成物のディレクトリ、ミニファイ済みのファイル、バイナリファイル。
 
-作業ツリー内のシンボリックリンクはたどりません。Clefでは、未対応または読取不能な対象ソースがあれば、対象がそれらだけでもERRORにします。TypeSafeの読み飛ばし動作は維持します。Clefは外部diff・textconv変換を無効にし、収集byteをUTF-8として厳密にdecodeします。ステージ済みの補足用ソースコードはインデックスから読み取るため、シンボリックリンクの参照先を示す文字列を含む場合があります。リンク先のファイルは読み取りません。
+diffまたはステージ済み変更に、Git ignoreで除外されていない機密pathが含まれる場合は、diff本文を読む・送る前にERRORにします。機密pathを黙ってdiffから取り除きません。
 
-ファイル名による機密情報や生成物の除外は、補足用ソースコードとプロジェクト全体のソースコードに適用します。**差分テキストには適用しません。** 無視されていない追跡済みファイルの差分は、機密情報や生成物を含む可能性があります。
+作業ツリー内のシンボリックリンクはたどりません。必須sourceが読取不能または未対応で利用できない場合、その監査義務を完了できません。ステージ済みsourceはindexから読み取るため、シンボリックリンクの参照先を示す文字列を含む場合があります。リンク先のファイルは読み取りません。完全なcontextを使うレビューでは、外部diff・textconv変換を無効にし、収集byteをUTF-8として厳密にdecodeします。
+
+ファイル名による機密情報や生成物の除外は、収集するsource contextに適用します。diff・ステージ済みレビューでは、無視されていない機密pathが変更対象に含まれると、diff本文の収集前にERRORにします。Gitの無視対象は、追跡済みファイルも含めて差分とsource収集から除外します。source contextから除外したpathはsnapshotに記録し、必須sourceが含まれない監査はfail-closedにします。この判定はpath ruleによるもので、通常のファイル内にある任意のsecretを検出するものではありません。
 
 無視ルールだけではシークレット検出の代わりになりません。送信前に`git diff`または`git diff --cached`を確認し、レビュー対象となるソースファイルに認証情報を置かないでください。
 
-`--details`の追加評価でも同じ送信先、モデル、APIキーを使います。元のレビュー範囲の全文を文脈として再送し、質問には対象候補のパス・行範囲・コードを含めます。分割レビューでは該当区分の全文です。既存の除外方針を維持しますが、差分に対する機密パス除外は行いません。追加送信の可否と費用も実行前に確認してください。
+`--details`の追加評価でも同じ送信先、モデル、APIキーを使います。監査義務が必要とする全文source contextを再送し、質問には候補のパス・行範囲・コードを含めます。無視されていない機密pathがdiffにあれば、通常評価と同じく本文収集前にERRORにします。追加送信の可否と費用も実行前に確認してください。
 
 詳細出力にはコード本文、APIキー、リクエストの`state`を含めません。ただし、パスと行範囲は表示するため、CIログの公開範囲に注意してください。特殊文字を含むパスはエスケープします。
 
-TypeSafe SDKのログ出力は無効にしています。NoulintはAPIキーを表示しません。通常・分割・詳細のいずれでも、アダプターはAPIや通信の生のエラー内容を表示せず、HTTPの失敗ではステータスだけを伝えます。リクエストエラーには、設定済みのキーを伏せ字にする処理も適用します。
+NoulintはAPIキーやprovider response本文を表示しません。provider errorは内容を伏せて報告します。request attemptとusageはモデル判定とは分けて記録します。
 
 ## プロバイダー対応状況
 
-| 経路 | 状態 |
+| プロバイダーとモデル | 現在のreadiness |
 | --- | --- |
-| TypeSafe・TypeSafe互換HTTPS接続 | 既存SDKと厳密な応答検証を使います。分割・詳細も維持します。 |
-| Cloudflare Clef・Clef-flash | REST経由のプロジェクト・差分・詳細に対応。snapshot、rule、実行時usage、集約を検証し、検証不能ならfail-closedにします。 |
-| Clef実API確認 | Differential校正では必要な3点plateauを確認できていません。通常accept、cache再確認、飽和拒否はHosted RESTで未検証です。日次quota応答で校正を停止しました。repository全体の自己監査は別途、両モデルともHTTP 413となりcertificateなしで停止しました。quota回復だけではこの入力上限は解消しません。[2026-10-09の記録](docs/decision-provider-research.md#2026-10-09-hosted-calibration-and-current-verification-status)を参照してください。 |
+| TypeSafe / Jev `1.13.0` | 既定のbaseline bindingです。manifest validationは`verified-adapter`ですが、certificate readinessはfull self-auditまで`pending-evidence`です。本番対応済みとは扱いません。 |
+| Cloudflare / Clef | experimentalです。利用には`--experimental-provider`が必要です。Hosted入力coverageは証明されていません。 |
+| Cloudflare / Clef-flash | experimentalです。利用には`--experimental-provider`が必要です。Hosted入力coverageは証明されていません。 |
 
-Clefの公開スキーマは長いstateの自動切り詰めを認めています。単一応答やusageの単一値では入力完全性を確認できません。Noulintは同じ質問集合でusageの成長から飽和までを観測し、校正済み上限も再確認します。baseline、actual、actual＋十分大きいprobeの値が安定し、飽和未満で増分が整合する場合だけ、probeなしのactual回答を採用します。公称window、文字数からのtoken推測、公開tokenizerとの同一性では採否を決めません。
+provider registryでは、プロバイダー、モデル、provider/model bindingを別のIDで管理します。各bindingに質問・request・入力・timeout・retry・usage・readinessのcapabilityを記録します。byte予算には保守的なmarginを含みます。これはアプリケーション側のadmission制限で、プロバイダーの保証ではありません。通常レビューで校正probeは送りません。provider usageだけでは入力全体が届いたことを証明できません。
 
-この検証は、usageが有効入力token数を安定した切り詰め上限まで数えるという、実測で確認する動作仮説に依存します。任意の内容依存前処理や不正確な使用量報告は検出できない可能性があります。Cloudflareの正式保証は不要ですが、Noulintの検証は必須です。PASSはモデル判断であり、意味的な正しさの証明ではありません。今回の校正ではFlashの256,000 tokensを飽和候補として観測しましたが、必要なplateauは未確認です。通常accept、cache再確認、飽和拒否もHostedで未検証のため、Clefを本番検証済みとは扱いません。
+production adapterを使った限定API conformance確認を[証跡](docs/decision-provider-research.md#2026-10-10-production-adapter-api-verification)に記録しました。retryなしの7 POSTで、usage既知はinput 1,391・output 71 tokens、2 requestはusage不明、診断1 requestはusage未記録です。Jevのadapter manifest validationは`verified-adapter`ですが、certificate readinessはfull self-auditまで`pending-evidence`です。
 
-Flashへの変更やファイルの小型化だけでは、Hosted RESTの安全な入力予算は確定しません。13 MiBのbody制限も送信サイズだけを制限します。校正入力がbody上限を大きく下回る状態でCloudflare code 5021のHTTP 413を観測しました。body上限ではなく入力contextの超過です。現行の完全性契約、証跡、残存リスクは[保守担当者向け記録](docs/decision-providers.md#runtime-audit-integrity)を参照してください。
+2026-10-10のproduction CLI self-auditはexit code `2`でfail-closedしました。20件すべての監査義務が`ERROR`となり、questionは生成されましたが送信されていません。HTTP requestは0件で、aggregationとcertificateは発行されず、確認した出力先にもfileはありません。原因はJevのローカルbyte予算超過で、provider responseの失敗ではありません。full self-auditとsuccess certificateは未達のため、Noulint coreはproduction-readyと承認されていません。入力サイズの測定値、上限、残る完了条件は[自己監査記録](docs/decision-provider-research.md#2026-10-10-production-cli-self-audit)を参照してください。Cloudflare両modelはexperimentalのままです。
 
-通常のClefレビューと内部診断は、固定の`api.cloudflare.com`を使い、リダイレクトとPOST再試行をしません。内部probeは別途16 KiBの診断上限を持ち、CLIや`runReview`からは呼べません。通常レビューはソースコードをCloudflareへ送信し、TypeSafeへ自動転送しません。実装済み部分と未解決事項は[保守担当者向け記録](docs/decision-providers.md)で区別しています。
-
-Workers AIの公式Free枠は1日10,000 Neuronsです。Freeは超過時にエラーとなり、Paidは超過分が課金されます。API tokenの所持、少数のrequest、UTC日付の切り替わりだけでは無課金を保証できません。今回の校正では両モデルがquota errorを返し、UTC 00:05、06時台、19時台にも再び拒否されました（最終確認は2026-10-10 JST）。アカウントのplan、残量、実際の請求額、モデル品質、閾値の同等性は未確認です。校正には合成入力を使いました。範囲と結果は[2026-10-09の検証記録](docs/decision-provider-implementation-plan.md#2026-10-09-hosted-calibration-and-validation-status)を参照してください。
+回帰testは435 passed、platform依存の5件をskip、0 failed（29 files、計440 tests）でした。typecheckとLinux ARM64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。対象Biome lintと変更fileのTypeScript checkは0 errorsです。全treeのformat/import-order checkには未変更31 filesの40 errorsが残り、変更fileのerrorはありません。過去のHosted測定は今回のAPI runと分けて扱ってください。現在の契約は[保守担当者向け文書](docs/decision-providers.md)を参照してください。
 
 ## 単体実行ファイルをビルドする
 

@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
-
 import { createReviewRequest } from "@/src/review/client.ts";
 import {
     evaluateReviewDetails,
@@ -8,12 +6,13 @@ import {
 } from "@/src/review/details.ts";
 import { printReviewDetails } from "@/src/review/result.ts";
 import type { ReviewDetailScope } from "@/src/type/review/details.ts";
+import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+import type { ReviewResult } from "@/src/type/review/result.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSourceName,
 } from "@/src/type/review/source.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
 
 type RequestState = {
     task: string;
@@ -44,7 +43,7 @@ type InputOptions = {
 };
 
 const API_KEY = "detail-test-api-key";
-const MODEL = "detail-test-model";
+const MODEL = "jev-1.13.0";
 const DETAIL_FOCUS_POLICY =
     "For each detail question, evaluate only its explicitly identified candidate as a possible location; use the complete supplied review input as context, not as additional location evidence. For change inputs, count a violation only when the supplied change introduces or materially worsens it; do not count pre-existing untouched code.";
 
@@ -213,28 +212,34 @@ test("detail answers map by question ID and keep original review status separate
         "src/change.ts",
         "src/context.ts",
     ]);
-    expect(requestPayload.state.evaluation_policy).toContain(DETAIL_FOCUS_POLICY);
-    expect(questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
+    expect(requestPayload.state.evaluation_policy).toContain(
+        DETAIL_FOCUS_POLICY,
+    );
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain(
         "Original review question:\nDoes the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
     );
-    expect(questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain(
         "Evaluate only candidate c1 as a possible location of this violation.",
     );
-    expect(questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
-        '"src/change.ts" (old, lines 3-3)',
-    );
-    expect(questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
-        '"src/change.ts" (new, lines 3-3)',
-    );
-    expect(questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
-        "-old one\n+new one",
-    );
-    expect(questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c2")).toContain(
-        '"src/change.ts" (old, lines 10-10)',
-    );
-    expect(questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c2")).toContain(
-        "-old final\n+new final",
-    );
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain('"src/change.ts" (old, lines 3-3)');
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain('"src/change.ts" (new, lines 3-3)');
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain("-old one\n+new one");
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c2"),
+    ).toContain('"src/change.ts" (old, lines 10-10)');
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c2"),
+    ).toContain("-old final\n+new final");
 
     expect(result.question).toBe(
         "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
@@ -289,8 +294,12 @@ test("detail answers map by question ID and keep original review status separate
     ]);
 
     const output: string[] = [];
-    printReviewDetails(results, selection, ({ message }) => output.push(message));
-    expect(output).toContain("Original: WARN F01_SHARED_MUTABLE_STATE; p=0.800");
+    printReviewDetails(results, selection, ({ message }) =>
+        output.push(message),
+    );
+    expect(output).toContain(
+        "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.800",
+    );
     expect(output).toContain(
         'Related candidate: "src/change.ts":10-10 (old index)',
     );
@@ -299,7 +308,7 @@ test("detail answers map by question ID and keep original review status separate
     expect(result.target.row.status).toBe("WARN");
 });
 
-test("batches at 16, bisects only an oversized question batch, and keeps later results", async () => {
+test("keeps the planned 16-question batches and never retries an oversized batch", async () => {
     const content = Array.from(
         { length: 785 },
         (_, index) => `line ${index + 1}\n`,
@@ -342,14 +351,9 @@ test("batches at 16, bisects only an oversized question batch, and keeps later r
         "F02_MUTATION_SCOPE",
         "F03_EFFECT_SEPARATION",
     ]);
-    expect(requests.map(({ questions }) => Object.keys(questions).length)).toEqual([
-        16,
-        8,
-        8,
-        16,
-        16,
-        3,
-    ]);
+    expect(
+        requests.map(({ questions }) => Object.keys(questions).length),
+    ).toEqual([16, 16, 16, 3]);
     for (const payload of requests) {
         expect(payload.state.project_source).toEqual(input.sourceContext);
         expect(payload.state.project_source?.[0]?.content).toBe(content);
@@ -360,53 +364,35 @@ test("batches at 16, bisects only an oversized question batch, and keeps later r
         "F02_MUTATION_SCOPE",
         "F03_EFFECT_SEPARATION",
     ]);
-    expect(results.map(({ status, locations }) => [status, locations.length])).toEqual([
-        ["error", 16],
-        ["error", 2],
-        ["located", 17],
+    expect(results.map(({ status }) => status)).toEqual([
+        "error",
+        "located",
+        "error",
     ]);
-    expect(results[0]?.locations.map(({ candidate }) => candidate.id)).toEqual([
-        "c1",
-        "c2",
-        "c3",
-        "c4",
-        "c5",
-        "c6",
-        "c7",
-        "c8",
-        "c9",
-        "c10",
-        "c11",
-        "c12",
-        "c13",
-        "c14",
-        "c15",
-        "c16",
+    expect(results.map(({ locations }) => locations.length)).toEqual([
+        1, 17, 14,
     ]);
-    expect(results[1]?.locations.map(({ candidate }) => candidate.id)).toEqual([
-        "c16",
-        "c17",
-    ]);
-    expect(results[0]?.locations[0]?.candidate.locations[0]).toEqual({
-        path: "src/large.ts",
-        side: "project",
-        startLine: 1,
-        endLine: 64,
-    });
-    expect(results[0]?.locations[0]?.probability).toBe(0.85);
-    expect(results[0]?.locations[0]?.status).toBe("WARN");
+    expect(results[0]?.locations[0]?.candidate.id).toBe("c17");
 
     const output: string[] = [];
-    printReviewDetails(results, selection, ({ message }) => output.push(message));
+    printReviewDetails(results, selection, ({ message }) =>
+        output.push(message),
+    );
     expect(output.join("\n")).not.toContain("private api failure marker");
-    expect(output).toContain("Local detail API failed; raw error details are omitted.");
+    expect(output).toContain(
+        "Local detail API failed; raw error details are omitted.",
+    );
     expect(results).toHaveLength(3);
     expect(results[0]).not.toHaveProperty("error");
 });
 
 test("a singleton token-limit failure ends without another request", async () => {
     const input = createInput("project", [
-        { path: "src/file.ts", content: "const value = 1;\n", truncated: false },
+        {
+            path: "src/file.ts",
+            content: "const value = 1;\n",
+            truncated: false,
+        },
     ]);
     const { requests, results } = await evaluateScope(
         input,
@@ -484,7 +470,7 @@ const invalidResponseCases: Array<{
         name: "a non-finite probability parsed from JSON",
         respond: () =>
             new Response(
-                '{"answers":{"F01_SHARED_MUTABLE_STATE:c1":{"type":"noul","noul":1e400}},"model":"detail-test-model","usage":{"input_tokens":1,"output_tokens":1}}',
+                '{"answers":{"F01_SHARED_MUTABLE_STATE:c1":{"type":"noul","noul":1e400}},"model":"jev-1.13.0","usage":{"input_tokens":1,"output_tokens":1}}',
                 { headers: { "content-type": "application/json" } },
             ),
     },
@@ -493,7 +479,11 @@ const invalidResponseCases: Array<{
 for (const scenario of invalidResponseCases) {
     test(`invalid detail response with ${scenario.name} becomes an error`, async () => {
         const input = createInput("project", [
-            { path: "src/file.ts", content: "const value = 1;\n", truncated: false },
+            {
+                path: "src/file.ts",
+                content: "const value = 1;\n",
+                truncated: false,
+            },
         ]);
         const { requests, results } = await evaluateScope(
             input,
@@ -514,7 +504,11 @@ for (const scenario of invalidResponseCases) {
 
 test("duplicate generated question IDs are errors and are not associated", async () => {
     const input = createInput("project", [
-        { path: "src/file.ts", content: "const value = 1;\n", truncated: false },
+        {
+            path: "src/file.ts",
+            content: "const value = 1;\n",
+            truncated: false,
+        },
     ]);
     const scope = createScope(input, {
         F01_SHARED_MUTABLE_STATE: { noul: 0.8 },
@@ -557,11 +551,14 @@ test("PASS and missing candidates remain unlocated or unsupported", async () => 
             unsupportedInput,
             { F01_SHARED_MUTABLE_STATE: { noul: 0.8 } },
             2,
-            true,
         ),
-        createScope(emptyInput, {
-            F01_SHARED_MUTABLE_STATE: { noul: 0.8 },
-        }, 3),
+        createScope(
+            emptyInput,
+            {
+                F01_SHARED_MUTABLE_STATE: { noul: 0.8 },
+            },
+            3,
+        ),
     ];
     const selection = selectDetailTargets(scopes, "all");
     const requests: RequestPayload[] = [];
@@ -583,10 +580,14 @@ test("PASS and missing candidates remain unlocated or unsupported", async () => 
         true: "This candidate contains concrete evidence of the original violation at the stated location.",
         false: "This candidate does not contain concrete evidence of the original violation at the stated location.",
     });
-    expect(questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain(
         "Original review question:\nDoes the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
     );
-    expect(results.map(({ status, unsupported }) => [status, unsupported])).toEqual([
+    expect(
+        results.map(({ status, unsupported }) => [status, unsupported]),
+    ).toEqual([
         ["unlocated", false],
         ["unsupported", true],
         ["unlocated", false],
@@ -595,8 +596,16 @@ test("PASS and missing candidates remain unlocated or unsupported", async () => 
     expect(results[0]?.locations[0]?.status).toBe("PASS");
 
     const output: string[] = [];
-    printReviewDetails(results, selection, ({ message }) => output.push(message));
-    expect(output).toContain("Warning: Relationships across partitions are omitted.");
-    expect(output).toContain("Location status: unsupported input; no related location was identified.");
-    expect(output.join("\n")).not.toContain('const projectOnly = "do not print";');
+    printReviewDetails(results, selection, ({ message }) =>
+        output.push(message),
+    );
+    expect(output).not.toContain(
+        "Warning: Relationships across partitions are omitted.",
+    );
+    expect(output).toContain(
+        "Location status: unsupported input; no related location was identified.",
+    );
+    expect(output.join("\n")).not.toContain(
+        'const projectOnly = "do not print";',
+    );
 });

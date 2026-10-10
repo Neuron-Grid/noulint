@@ -1,182 +1,171 @@
-# TypeSafe AIとCloudflare Clefを共通の判断境界で扱う
+# System Oneプロバイダーの実装とreadiness
 
-両サービスの接続を保守する際は、まず以下の対応範囲を確認してください。接続先URLの変更だけでは両対応になりません。
+このページはプロバイダー保守担当者向けです。現在の正規境界、監査完全性の検証、モデルごとのadmission予算、readinessをまとめます。実APIの結果は、日付と実行経路を確認してから別途記録してください。
 
-**現行判断: Cloudflareの正式な入力完全性保証は必須ではありません。代わりにNoulint自身のSource / Rule / Evaluation / Aggregation検証を必須とし、どれか一つでも不完全・不明ならERRORにします。警告だけで通常判定を返す経路も廃止しました。** 更新日: 2026-10-10。実装済みの検査と未完了のHosted検証を区別してください。利用方法は[README-ja.md](../README-ja.md)、最新の実測と検証状況は[2026-10-09の記録](decision-provider-research.md#2026-10-09-hosted-calibration-and-current-verification-status)と[実装計画](decision-provider-implementation-plan.md#2026-10-09-hosted-calibration-and-validation-status)を参照してください。必要なHosted plateauは未確認で、Clefの通常accept、cache再確認、飽和拒否は本番検証済みではありません。請求額とモデル品質も未確認です。
+## 現在のreadiness
 
-## 実装済みの内部契約（P1）
+| Provider / model | 選択 | Readiness |
+| --- | --- | --- |
+| TypeSafe / Jev `1.13.0` | 既定 | `baseline`。manifest validationは`verified-adapter`。certificate readinessはfull self-auditまで`pending-evidence`で、本番対応済みとは扱わない。 |
+| Cloudflare / Clef | `NOULINT_PROVIDER=cloudflare` | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
+| Cloudflare / Clef-flash | Cloudflare model binding | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
 
-- `src/type/review/request.ts`の`DecisionInput`と`EvaluateDecision`が、SDK非依存の`state`・Noul質問から検証済み`ReviewResult`への境界です。`client.ts`は既存のレビュー方針でstateを作り、この操作を呼びます。
-- `src/review/providers/typesafe.ts`だけがSDKをimportします。モデルは`jev-latest`、既存HTTPSカスタムURLも維持します。SDK既定のタイムアウト・再試行、ログ無効化、リダイレクト拒否を使います。
-- `src/review/decision.ts`は要求ID完全一致、wire上の`type: noul`、有限な`0..1`、空白だけでないmodel、非負の安全な整数のusageを検証します。回答やメタデータの補完はしません。TypeSafeのmodelはaliasとの一致を要求しません。Clefは要求した短いモデル名との完全一致を追加で要求します。
-- 内部回答は`{ noul: number }`だけです。詳細処理はwire上の`type`を再検証せず、正規化済み結果を使います。confidenceは追加しません。
-- TypeSafeではHTTP `400`かつ`detail.error_type === "max_tokens_exceeded"`だけを`InputLimitError`に変換します。Clefは観測済みのusage飽和・probe余裕不足とactual要求のHTTP `413` / code `5021`を`InputLimitError`にします。その他の`413`は`RequestBodyLimitError`です。TypeSafeは既存のプロジェクト分割・詳細batch分割を維持します。Clefのproject一括評価が上限を超える場合は、ファイル間の関係を保証できないため追加partition要求を送らずERRORにします。Clefの詳細質問batchは全文contextを維持したまま分割できます。校正中の`413`、probe-onlyの飽和、不明なusageは分割の根拠にせずERRORです。API失敗の生の内容は表示しません。
+限定API conformanceではadapter応答を確認しましたが、production CLIのfull self-auditはJevのローカルbyte予算超過でfail-closedしました。20 obligationがすべて`ERROR`となり、questionは送信されず、aggregationとcertificateは発行されていません。Noulint coreのproduction readinessは未承認です。詳細は[API verification](decision-provider-research.md#2026-10-10-production-adapter-api-verification)と[CLI self-audit](decision-provider-research.md#2026-10-10-production-cli-self-audit)を参照してください。過去の実API測定、合成fixture、今回の結果を混同しないでください。設計変更の根拠は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)、時点別の実行記録は[実装計画](decision-provider-implementation-plan.md)にあります。
 
-`test/decision-providers.test.ts`はTypeSafe、`test/cloudflare-clef.test.ts`はClef通常評価と診断用通信のHTTP境界を差し替えた固定fixture試験です。Clefには合成fixtureに加え、実測した検証済みフィールドを再構成したfixtureを区別して置いています。`test/provider-selection.test.ts`と既存テストでCLI・公開API・分割・詳細も回帰確認しています。通常テストは実APIを呼びません。現行のHosted測定と未完了の受入範囲は[2026-10-09の実API記録](decision-provider-research.md#2026-10-09-hosted-calibration-and-current-verification-status)を参照してください。
+## 現在の検証状況
 
-## 明示選択とClefの現在の境界
+回帰testは435 passed、5 skipped、0 failed（440 tests、29 files）です。skipはPowerShell/Windows依存です。typecheckとLinux ARM64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。Biome lint `src/scripts/test`は102 files・0 errors、変更58 TypeScript filesのcheckは0 errorsです。full-treeの40 format/import-order errorsは未変更31 filesだけで、changed error filesはありません。詳細は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
 
-`resolveApiConfig`は`NOULINT_PROVIDER=typesafe|cloudflare`を解決します。既定はTypeSafeです。Cloudflareでは`CLOUDFLARE_ACCOUNT_ID`・`CLOUDFLARE_API_TOKEN`と、任意の`NOULINT_CLOUDFLARE_MODEL=clef|clef-flash`を使います。既定モデルは`clef`です。未選択サービスの認証は使わず、Cloudflareと`NOULINT_API_URL`・`NOULINT_API_KEY`の併用は拒否します。
+## 正規のSystem One境界
 
-公開`ReviewOptions`は`provider`で次のどちらかを取ります。`runReview`自体は環境変数を読みません。
+provider、model、provider/model bindingを別のIDとして管理します。モデルを特定provider専属とはみなしません。接続先、wire format、provider固有の識別子はadapterとcatalogに置き、監査coreには持ち込みません。
 
-- `{ name: "typesafe", apiKey?, apiUrl? }`
-- `{ name: "cloudflare", accountId?, apiToken?, model? }`
-
-旧`apiKey`・`apiUrl`・`apiKeyEnvironmentVariable`はTypeSafeとして維持し、`provider`との併用を拒否します。形式検証は入力収集より先、認証の必須確認は対象ありの場合だけです。help/versionは設定解決を通りません。
-
-`src/review/providers/cloudflare-clef.ts`には、目的の違う2つの経路があります。
-
-| 操作 | 責務と制限 |
-| --- | --- |
-| `createClefEvaluator` | 通常・差分・プロジェクト・詳細に実行時usage検証を適用します。object stateはkey順を固定したJSON文字列にして送信します。検証に成功したprobeなしの回答だけを返します。body上限13 MiBはtoken予算ではありません。 |
-| `createClefProbe` | 許可済みの無害な小さい入力でREST契約を確認する内部診断用です。CLI・公開indexからは呼べません。ソースから直接importできる内部モジュールであり、任意コードに対するセキュリティ境界ではありません。 |
-
-通常評価と診断で共有するRESTの契約:
-
-1. 固定HTTPSホスト`api.cloudflare.com`にBearer認証でPOSTします。公式モデルページで確認したURLは`/client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef`と`/client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef-flash`です。bodyのmodelはそれぞれ`clef`と`clef-flash`です。`input`wrapperはありません。
-2. 質問は1〜64問です。内部IDを列挙順で`q0`等に対応付け、wire上のID完全一致と回答検証の後で復元します。`RULE:c1`と`RULE.c1`も衝突しません。
-3. 成功封筒は`success: true`、空の`errors`、配列の`messages`、`result`を必須とします。両モデルの認証付き実応答で、`success: true`、空の`errors/messages`と検証可能な`result`を確認しました。
-4. HTTPとbody読み取りを合わせて120秒で打ち切り、abortします。リダイレクト拒否、再試行0回です。実測した`429/4006`と公式文書の`429/3036`を日次枠超過として扱います。今回の4006応答に`Retry-After`はありませんでした。`413/5021`はactual入力のcontext上限として`InputLimitError`にし、他の`413`はbody上限として扱います。校正中の`413`はevaluatorを無効化し、分割で回避しません。
-5. 通常評価はJSON bodyのUTF-8サイズを13 MiBに制限し、超過は送信前ERRORにします。内部probeは別途16 KiBに制限します。どちらもtoken数・入力完全性・料金の保証ではありません。画像入力は実装しません。
-
-### Runtime audit integrity
-
-`AuditObligation = Scope * Rule`をHTTP要求より先に固定します。`src/review/audit.ts`の構造はprovider非依存ですが、今回の厳格な監査経路への適用はClefです。TypeSafeのSDK、既存context上限、判定意味論は変更しません。既存の成功actual-response usageは維持します。usage記録ではevaluationとintegrity/conformanceのrequestを分け、成功応答の実測値、再試行・拒否を含む要求数、既知/未知usageを区別します。transport status `0`などusageを得られない要求はunknownとして数えます。usage集計は請求額ではありません。
-
-| 層 | 機械的な検証 |
-| --- | --- |
-| Source | 収集した入力を複製・deep-freeze。各ファイルのpath、UTF-8 byte length、SHA-256、半開区間`[start,end)`を記録。coreの和集合が対象全体に一致し、重複しないことを検証。contextの重複は所有権に数えない。 |
-| Rule | source modeに対応する既存質問・criteria・version・applicabilityをmanifestへ固定し、個別hashと全体hashを記録。送信直前の集合一致を要求。64問を超える場合のbatch分割も全質問IDを照合。 |
-| Evaluation | 各義務の回答とrequest証跡を対応付ける。Clef adapter内でusageの差分・成長・飽和・反復安定性を検査。応答ID、model、schema、型、確率、usageを厳密検証。 |
-| Aggregation | planned、evaluated、aggregated、request証跡のobligation集合が重複なく一致することを要求。確率と既存`classify`結果も照合し、集約hashへ含める。 |
-
-projectのcoreはファイル全文です。Clefでは全体の一括評価を必須とし、上限超過時は追加のファイル群分割を送信せずERRORにします。ファイル内byte chunkingは追加していません。差分ではdiff全体がcoreで、ファイルは文脈です。文脈もsnapshot・送信照合の対象で、欠落を許しません。source mode、除外方針、差分本文の扱いは[README](../README-ja.md#プライバシーと-api-に送信するデータ)の範囲です。
-
-Clefの収集では補足contextを切り詰めず、外部diff・textconvを無効にし、不正UTF-8を拒否します。読み取れない・未対応の対象、truncated marker、pathの欠落・重複はERRORです。snapshotは収集済みメモリ入力を固定したものです。最初のHTTP要求前に`ReviewInput`全体を再収集して照合し、certificateを公開する直前にも再収集します。内容またはmembershipの不一致はERRORです。ただし、複数ファイルとGitを同時刻に固定するfilesystem transactionではなく、ABA変更を証明できません。
-
-#### Clef differential probe
-
-同じmodel・wire質問集合を使い、次をadapter内で検証します。
-
-1. 空stateのbaselineと、未加工actualのusageを測定する。
-2. ASCII digits/spacesのpaddingを指数的に増やし、usageが増えなくなるまで段階を測ります。成長域を通過した後は最大4096-byte刻みで伸ばし、上限を定数に固定しません。少なくとも3つの異なる増加状態、2回以上のusage増加、3点のplateauを要求します。公称65,536、公開helperの16,384、候補値256,000を固定上限として採用しません。
-3. actualとactual＋suffixを反復測定します。`baseline < actual < actual+probe < observed ceiling`、probe入力によるusage増分32 tokens以上、probe-only増分との差3 tokens以内を要求します。同じ入力の反復ではinput usageを照合し、output usageは別に扱います。
-4. 校正済み質問集合でもbaselineとactualを再測定し、cache再確認では4096-byte刻みを2回追加してceilingを照合します。paddingを倍増させて代用しません。末尾にbaselineとactualを再測定し、途中の変化も検出します。
-5. probe付きの判断は捨て、元のactual回答だけを採用する。probeが意味的に判断を変えても、採用回答へ混ぜない。
-
-元のactualを含む合計は、冷状態の校正で最大29 HTTP要求、校正済みで12要求です。各要求は120秒・13 MiBまで、校正は最大19段階です。飽和点が確認できない、body制限に先に達する、usageが減る・不安定・増分不整合なら、そのevaluatorを無効にしてERRORにします。actualまたはactual＋suffixの観測ceiling到達は入力上限として扱います。詳細質問batchは全文contextを保って分割できますが、projectのファイル分割による完全性不足は許容しません。probe-onlyの飽和や増分不整合はERRORです。反復は整合性測定であり、HTTP失敗の再試行ではありません。詳細質問batchでは複数評価が発生し、run全体の費用上限ではありません。
-
-#### 証跡とfail-closed
-
-`DecisionEvidence`は要求fingerprint、serialized state hash、question-set hash、手法名、各測定usageを持ちます。質問集合のhashとrule manifest hashは別物であり、上書きしません。内部`runReviewRequest`のoptional certificate callbackは、全検証完了後にsnapshot metadata、rules、obligations、request証跡、集約結果とhashを受け取れます。公開`runReview`の返却形式は変えません。CLIはplan・aggregation hashと義務数だけを表示し、証跡を自動保存しません。
-
-詳細評価は、選択されたscopeごとに全候補質問をbatch化前に固定します。各候補質問はその候補に属するscopeだけへ対応付け、無関係なファイルの評価済み義務に複製しません。重なる候補は独立した位置評価であり、source coreの二重所有ではありません。質問・回答・証跡・位置集約の全集合を検証して別certificateにします。通常と詳細のどれかが未完了なら、通常判定と成功certificateを出力せずERRORです。既存の詳細選択上限で対象外となる質問や、モデルが箇所を特定できないことは、輸送完全性の欠落とは区別します。
-
-内蔵ルールの相互関係には全体contextが必要です。Clef projectの上限超過では追加partition要求を送らずERRORにし、certificateや通常判定を出しません。質問batchの部分失敗でも、採用しなかった既知usageと失敗要求数を保持します。TypeSafeでは既存のpartition結果と意味論を維持し、Clef形式のcertificateは追加しません。
-
-missing / duplicate / unknown obligation・answer、wire ID復元失敗、重複JSON key（escape後同値を含む）、model不一致、追加を含むschema不一致、型不一致、NaN/Infinity、確率範囲外、criteria形状不正、choice/score混入、usage不正は拒否します。全質問と全区分が揃ってから既存閾値で最終判定を返します。
-
-#### 残存リスクと再調査条件
-
-公開実装ではusageは切り詰め後のsystem・質問・criteria・stateを数え、stateは末尾を切ります。Hostedに同じ契約はありません。Noulintが実測するのは、同じ質問集合で有効入力usageが安定した上限まで増えるという動作仮説です。先頭切り・末尾切りのいずれも、このcounterモデルなら飽和として検出しますが、任意の内容依存前処理、質問本文の隠れた書換え、不正確な計数、検査間だけのrouting変更は検出しきれません。暗号学的な全文到達証明とは呼びません。
-
-2026-10-09のHosted校正では両モデルの短入力成長・反復安定性・overflowを実測しましたが、必要なplateauを確認する前にquotaで停止しました。repository全体のClef自己監査は両モデルとも最初の要求が413となり、追加partition・通常判定・certificateなしのERRORでした。この入力上限はquotaとは別の阻害要因です。TypeSafeの最終自己監査はPASSですが、Clef完全性検証の代用ではありません。過去の短文2問の成功記録も今回のconformance成功の代用ではありません。通常入力のaccept、cache再確認、実測ceilingへの到達によるsaturation rejectionはいずれもHostedで未検証です。schema、model alias、tokenization、usage挙動の変更、誤受理の報告、校正不能の増加があれば、一次資料と合成failure fixtureを更新し、無害入力の実API検証をquotaと予算の範囲で再実施します。正式なreject-on-overflow等が追加されれば検証を簡素化できますが、その提供待ちは実装の停止条件ではありません。モデルの誤判定や分割間の関係未評価は、完全性と別の品質・監査範囲の制限です。
-
-2026-10-08時点では、ユーザーの明示許可により無害な短文・2問をFlashとClefに各1回送信し、両方ともHTTP 200でした。これは旧REST契約の診断記録であり、現行conformance方式の成功ではありません。2026-10-09の校正とquotaの観測は[最新の実API試験記録](decision-provider-research.md#2026-10-09-hosted-calibration-and-current-verification-status)を参照してください。
-
-### 方針変更前の記録: 2026-10-08のP0再調査
-
-`405fe62`の実装、公式資料、revisionを固定した公開helper、認証付きモデルschemaを照合しました。両モデルともHostedの表示上限は65,536 tokensで、schemaは長いstateの切り詰めを明記しています。公開helperの既定16,384、モデル・tokenizer設定の262,144とは別の値であり、Hostedの実入力予算に転用できません。
-
-追加の実API確認はschema取得2 GETと、短い構造化state・2問の2 POSTだけです。両モデルでHTTP 200、回答・ID復元の検証成功、usageは各244入力・0出力tokensでした。完全性を保証するフィールドや制御方法は得られず、通常経路をprobeへ接続していません。今回の実応答から確認したフィールドだけを文書へ記録し、既存の合成fixture・過去の実応答由来fixtureとは区別します。
-
-この調査時点の送信前ERRORは停止措置であり、当時の修正の完成品や承認済みの限定レビュー対応とは扱いませんでした。Cloudflareへ確認すべき契約は[調査記録の再開条件](decision-provider-research.md#cloudflareへの確認事項と再開条件)、ローカル試験・送信前停止の結果は[最新の検証記録](decision-provider-implementation-plan.md#2026-10-08-head-405fe62での再開結果)を参照してください。
-
-## 以下の設計記録の位置付け
-
-以下は2026-10-07の設計記録です。以下の「未解決」「再開条件」は当時の状態です。Cloudflareの正式保証を必須にする停止条件と、その後の警告のみで利用する中間方針は、いずれも現行要件ではありません。現在は上記のNoulint実行時検証を必須とします。上に記した現行契約と、実装計画末尾の最新検証を優先してください。
-
-## 実装担当者が読む順序
-
-1. この概要で、目的と維持する契約を確認する。
-2. [調査記録](decision-provider-research.md)で、根拠と未確認事項を確認する。
-3. [実装計画](decision-provider-implementation-plan.md)を、依存順に進める。
-4. 別スレッドへ依頼する場合は、[引き継ぎプロンプト](decision-provider-implementation-prompt.md)を使う。
-
-## 要件と提案の状態を区別する
-
-| 区分 | 内容 |
-| --- | --- |
-| ユーザー要件 | NoulintでTypeSafe AIとCloudflare Clefの両方を利用できるようにする。 |
-| 設計の出発点 | 本体の共通型と、外部サービスの差分を吸収するアダプターを分ける。 |
-| ユーザー承認済み | 利用者向けREADMEと保守担当者向け文書の更新を実装計画に含める。調査結果・計画を保存し、別スレッド用プロンプトを用意する。 |
-| 採用済み | TypeSafe SDKと既存`ReviewResult`を維持。明示選択とClef診断用RESTを実装。環境変数・公開型は上の現行契約に確定。 |
-| 未解決 | Hosted Clefの入力完全性、実際の請求額、モデル品質。非空ソースレビューの安全停止を解除する根拠は未取得。 |
-
-この記録は実装の完了報告ではありません。短い入力の認証付き診断は成功しましたが、モデル品質と単体バイナリでのClefソースレビューは未検証です。
-
-## 本体はレビュー、アダプターは接続を担当する
-
-共通境界に渡すのは、レビュー用の`state`とNoulの`questions`です。本体から見える操作は`evaluate(input)`に相当する1つの非同期操作とし、検証済みの`ReviewResult`を返します。URL、認証、外部モデル指定、レスポンスの封筒は本体へ持ち込みません。
-
-```mermaid
-flowchart TD
-    config[プロバイダー設定の解決] --> request[レビュー用 state と questions]
-    request --> port[共通の evaluate]
-    port --> typesafe[TypeSafe adapter: 既存SDK]
-    port --> clef[Clef adapter: REST]
-    typesafe --> result[検証済み ReviewResult]
-    clef --> result
-    result --> workflow[判定・表示・詳細レビュー]
+```text
+filesystem
+→ immutable source snapshot
+→ rule and question manifests
+→ AuditObligations
+→ ContextPlans
+→ canonical System One request
+→ provider adapter
+→ validated evaluations
+→ aggregation
+→ certificate
 ```
 
-- `buildReviewState`、質問の意味、レビュー範囲の方針は維持する。
-- `@typesafe-ai/sdk`の実行時・型依存を、TypeSafeアダプターの内側へ集める。
-- `buildRequest`と`parseResponse`を分けるなら、アダプター内部で使う。回答検証には元の要求IDも渡す。
-- 外部の入力上限エラーを正規化し、本体はSDK固有のエラークラスを判定しない。
+正規interfaceは`SystemOneProvider`です。評価入力にはJSON stateと型付きquestionを使い、結果にはprovider、model、capability、回答ID、usage attempt、request hashを保持します。外部応答はuntrusted inputとして厳密に検証します。欠落、重複、未知ID、型不一致、範囲外の数値、壊れたJSON、部分失敗を成功扱いしません。
 
-TypeSafe SDKには既存の再試行とタイムアウトがあります。共通化のために両サービスを生の`fetch`へ置き換える必要はありません。Workersのデプロイ、Wrangler、Cloudflare SDKの追加も今回の接続には不要です。
+通常経路では、TypeSafeのJev `1.13.0`を固定して送信します。Cloudflare adapterはカタログ上のモデルbindingを選びます。自動provider fallbackはありません。CLIの認証情報もproviderを自動選択しません。
 
-## 回答の不足を合格にしない
+## Provider/model追加手順
 
-`src/type/review/response.ts`の`ReviewResult`は、`answers`、`model`、`usage`を持つSDK非依存の型です。この形を基準に、両アダプターの外部応答を実行時に検証します。
+新しいbindingを追加するときは、次の境界に変更を閉じ込めます。
 
-1. wire上の回答IDが要求IDと完全一致することを確認する。
-2. 回答の`type`が`noul`で、`noul`が有限な`0..1`の数値であることを確認する。
-3. 空でない`model`と、非負の整数のトークン使用量を確認する。
-4. Clefでは成功の封筒と送信IDを検証してから、内部IDへ戻す。
-5. 欠落・不正は`ERROR`にする。回答、モデル、使用量を推測して補わない。
+1. `src/type/review/system-one.ts`でprovider/model IDとcanonical型を確認します。provider、model、provider/model bindingは別identityです。
+2. `src/review/providers/system-one-catalog.ts`にprovider/model definition、binding、capability、limits、usage semantics、conformance mode、readinessを登録します。`src/review/provider-registry.ts`にadapter factoryとselectionを接続します。
+3. `src/review/providers/<adapter>.ts`で`SystemOneProvider`を実装します。共通のstrict request/response validationとhashingは`src/review/providers/system-one-core.ts`、bounded HTTP transportが必要なら`src/review/providers/system-one-http.ts`を使います。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`、CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
+4. `test/system-one.test.ts`の`providerCases`へ追加し、共有adapter contract testsを通します。transportのtimeout、response limit、retry policyは`test/system-one-http.test.ts`、provider選択・設定は`test/provider-selection.test.ts`でも確認します。
+5. `scripts/verify-system-one.ts`で承認された実API conformanceを確認し、実結果を研究記録とreadinessへ反映します。offline fixtureはHosted evidenceの代わりになりません。adapter検証だけでfull self-auditやproduction readinessを宣言しません。
 
-内部回答は現在の`{ noul: number }`を維持できます。その場合、詳細レビュー側のwire形式検証を共通境界へ移し、正規化後の結果に再び`type`を要求しないようにします。
+provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、certificateの意味を変更しません。
 
-両サービスのNoulには独立した`confidence`がありません。今回はNoulだけを扱い、Choice、Score、画像入力の経路は追加しません。既存の型ガードを再利用し、Zod等の追加は検証の複雑さが必要とする場合に限ります。
+## AuditObligationとContextPlan
 
-## 既存利用の安全条件を維持する
+既定の20 ruleは`global` scopeで、`@target` source全体を必要とします。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。
 
-### 設定と送信
+必要に応じてcustom ruleは`file`または`relation` scopeを指定できます。その場合は対象fileまたは依存relationごとにobligationを作ります。関係するsource pathとdependency relationはContextPlanへ記録します。fileごとの評価を複数回行っただけでは、file間の関係を評価した証拠になりません。
 
-- 既定はTypeSafeの`jev-latest`とし、既存のキー・カスタムURL設定を維持する。
-- プロバイダーは明示的に選ぶ。別サービスのキーを代用せず、障害時に別サービスへ自動転送しない。
-- HTTPS、リダイレクト拒否、キーを引数で受け付けない方針、`.env`等の自動読み込み無効化を維持する。
-- 設定値の形式検証と、送信直前の必須情報確認を分ける。`--help`、`--version`、送信対象なしで認証情報を要求しない。
+各ContextPlanは少なくとも次を固定します。
 
-### レビューの意味
+- obligation、rule、question、scopeのID
+- 必須source、実際に選択したsource、欠落source
+- dependency relation
+- sourceごとの全byte範囲とcontent hash
+- serialized stateとquestionのhash
+- 選択bindingとcapability version
+- 送信前のbyte budgetとadmission結果
 
-- Git収集、無視・機密・生成物の除外、差分とプロジェクトの評価範囲を変更しない。
-- 判定閾値`0.3 / 0.7 / 0.9`と終了コード`0 / 1 / 2`を維持する。未完了はBLOCKより優先して`2`になる。
-- 詳細レビューの候補、選択順、元の判定との独立性を維持し、位置取得のために入力を読み直さない。
-- プロジェクト分割は一括評価と同等でないことを表示する。単独でも過大なファイルを切り詰めて成功扱いしない。
+各sourceは現在、1つのfull-file chunkとして計画します。欠落source、truncated input、不完全なbyte coverage、admission失敗があれば、そのobligationは成功できません。question batchを分けても、required source contextは縮小しません。sourceをpartitionしてglobal ruleを通すfallbackはありません。
 
-Clefの文書には長いテキスト`state`を切り詰めるとあります。この点は[調査記録](decision-provider-research.md)と実装計画P0の公開前確認事項です。バイト数による制限だけで、切り詰めが絶対に起きないと断言しないでください。
+計画、評価、集約、certificateのobligation ID集合は重複なく一致しなければなりません。unknown、missing、duplicate、unsupported、unverifiable stateはERRORです。モデルが返した確率は判定精度の結果であり、pipeline完全性の証拠とは分けます。
 
-## 文書は利用者と保守担当者に分ける
+## MECEの正式定義
 
-| 読者 | 目的 | 実装時の更新先 |
+MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。実装箇所は`src/review/source.ts`の`collectReviewInput`と、`src/review/mece.ts`の`buildSourceManifest`、`createObligationSpecs`、`assertPlanIntegrity`、`createMeceCertificate`、`verifyMeceCertificate`です。
+
+### Audit universe
+
+まずsource modeとscopeを適用し、その後に obligation universe `U` を決定的に作ります。これはsourceとruleの単純なCartesian productではありません。
+
+- `global`: enabled ruleごとに、projectまたはdiff scopeのobligationを1つ作ります。
+- `file`: enabled ruleごとに、収集済みsource fileごとのobligationを作ります。
+- `relation`: enabled ruleが宣言したdependency relationごとにobligationを作ります。
+
+適用scopeに属さない組は`U`に入りません。obligation IDはscopeとrule/relationから決定的に作り、重複を許しません。
+
+### 8つの独立した完全性条件
+
+| Artifact | 期待集合と成功条件 | fail-closed条件 |
 | --- | --- | --- |
-| ローカル・CIの利用者 | 接続先と認証を安全に設定し、送信先・対応範囲・失敗時の挙動を知る。 | `README.md`、`README-ja.md`の設定、プロジェクト分割、詳細、プライバシーの各説明。 |
-| 開発・保守担当者 | アダプターの契約、回答検証、ID変換、入力上限、テスト方法を確認する。 | この概要を実装後の内部仕様へ更新し、調査記録と実装計画には経緯・検証結果を残す。 |
+| Source | 固定候補inventory `expectedSources`を、included filesと理由付きexclusionsへ一度ずつ分類します。included pathはsnapshot filesとactual sourcesに一致し、content hashも一致します。diff inputもbyte lengthとhashで固定します。 | unknown、missing、duplicate、未分類path、truncated source、snapshot不一致はERRORです。`unsupported`または`read-error` exclusionがある監査はcertificateを作れません。 |
+| Rule | built-in universeではexpected rule IDsとmanifest IDsが一致します。custom universeは呼出側が渡したrule definitionsから成り、definition、scope、required sources、relationsを検証します。disabled ruleは明示的な理由を持ちます。 | 欠落・未知・重複ID、重複question ID、不正なscope/relation、理由のないdisabled ruleはplan failureです。未提供のcustom ruleをcoreが推測することはできません。 |
+| Question | enabled ruleが要求するquestion ID集合とquestion definitionsが完全一致し、型、version、parent rule、hashがplanに固定されます。 | missing/unknown/duplicate IDまたは不正なquestion definitionはplan failureです。質問definitionの欠落はevaluation lifecycleの`generated-not-sent`とは別の失敗です。 |
+| AuditObligation | `U`から決定的に作ったobligation ID集合がplanned setです。各IDはscope、rule、対応するquestionへ一意に結び付きます。 | planned set内のduplicate、unknown、missing IDやscope適用の不一致はERRORです。 |
+| Context | obligationごとにContextPlanを1つ作ります。required sources、source IDs、missing sources、dependency relations、included chunks、全byte範囲、content/state/question hashes、bindingとbudgetを照合します。成功にはrequired sourceの欠落がなく、byte coverageがcompleteで、requestがadmittedであることが必要です。 | source/relation不一致、hash不一致、duplicate/unknown chunk、missing source、truncation、byte coverage不完全、capability不一致またはbudget超過はERRORです。 |
+| Evaluation | obligationごとにterminal evaluationを1件だけ記録し、planned request、ContextPlan、question、provider/model、hashへ結びます。成功certificateでは全件が`answered`で、確率とstatusが妥当です。 | `ERROR`または未回答evaluation、invalid probability/status、request/context/question/evidenceの不一致はsuccessful certificateを禁止します。 |
+| Aggregation | 成功時は各obligationを1件ずつ集約し、probabilityがfiniteな`0..1`で、statusが同じ確率のclassificationと一致します。 | missing/unknown/duplicate obligation、無効probability、status不一致はERRORです。 |
+| Certificate | manifests、snapshot、obligations、contexts、evaluations、aggregation、request evidenceと各hashを再検証します。certificateのlifecycleは全obligationでcompleteです。provider readinessは別項目として記録します。 | 集合差、hash/evidence mismatch、ERROR/未回答、未admitted request、certificate self-verification failureはcertificateを発行しません。 |
 
-画像入力、自動フェイルオーバー、両モデル同時実行、新しいAI基盤、判定方針の変更は今回の対象外です。
+successful certificateでは、各項目のID配列から作る集合について、次がすべて等しく、各配列に重複がありません。
 
-旧判断の変更理由と一次資料は[研究記録の現行判断](decision-provider-research.md#current-decision-runtime-integrity)を参照してください。短い診断、HTTP 200、回答ID一致、usage単一値だけでは全文到達を主張しません。現行方式は複数の実測と義務集合の照合を要求します。
+```text
+planned
+= contextPlanned
+= evaluated
+= aggregated
+= certificate obligations
+= U
+```
+
+`contextPlanned`はContextPlanの`obligationId`、`aggregated`はaggregation resultの`obligationId`、`certificate obligations`はcertificate内のobligation ID集合です。certificateの`planned`、`evaluated`、`aggregated` fieldもそれぞれ同じ集合でなければなりません。件数が同じだけでは十分ではありません。
+
+ContextPlanはruleが宣言したrequired sourcesとdependency relationsを正確に満たすか検証します。ただし、rule作者が意味上必要なsourceやdependencyを宣言し忘れていないことまでは自動証明しません。rule定義とdependency宣言の正しさは別の設計責務です。
+
+`questionState`の現行値は`generated-not-sent`、`sent-unanswered`、`answer-malformed`、`answered`です。request admission failureまたは未送信は`generated-not-sent`、provider評価失敗は`sent-unanswered`、応答validation failureは`answer-malformed`になります。plan作成前のrule/question definition欠落はこれらのstateへ丸めません。`createMeceFailureReport`がERRORのterminal lifecycleを記録する場合でも、aggregationとcertificateは`not-issued`です。ERROR recordの存在は成功監査ではありません。audit completenessとmodel judgment accuracyも別です。
+
+## Capability予算
+
+以下はcatalogに登録したローカルadmission制限です。byte数はtokenizer換算やHosted service limitの保証ではありません。requestは送信前にシリアライズし、質問数、UTF-8 byte数、body size、supported question typeを検査します。context windowから25%のmarginを引いた保守的なbyte予算を使います。
+
+| Binding | 登録context window | input byte上限 | state + 最長question上限 | body上限 | question数上限 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| TypeSafe / Jev `1.13.0` | 64,000 tokens、16,000 margin | 48,000 bytes | 24,000 bytes | 1 MiB | なし |
+| Cloudflare / Clef | 65,536 tokens、16,384 margin | 49,152 bytes | 追加制約なし | 13 MiB | 64 |
+| Cloudflare / Clef-flash | 24,576 tokens、6,144 margin | 18,432 bytes | 追加制約なし | 13 MiB | 64 |
+
+Jevのstateと最長questionの合計は、現在のadmissionで24,000 UTF-8 bytesを超えられません。2026-10-10のself-audit時点では、117 source filesの合計1,263,567 bytes（約1.3 MB）から、最低でも1,327,569-byte state/questionと1,327,640-byte request bodyが必要と計測しました。これはJevのstate/question 24,000-byte、input 48,000-byte、body 1,048,576-byte上限をすべて超えたため、request送信前にERRORとなりました。byte数はその時点のsource inventoryに対する測定値で、documentationの変更後は変わります。ClefもFlashもadmission予算を超えたsourceを分割して正常扱いしません。必要なcontextが選択bindingの予算に収まらない場合は、そのbindingで監査成功を返しません。
+
+Capabilityにあるusageはprovider報告値です。usage増加はmodel-visible contextの完全性を証明しません。通常のproduction経路はcalibration probeを追加送信しません。providerごとのusage意味論、retry、quota、HTTP errorはadapter/catalogとevidenceに限定し、coreの完全性規則へ一般化しません。
+
+## Snapshotとcertificate
+
+CLIは完全なsource contextを収集し、path、content hash、filesystemまたはGit identity、expected source set、exclusionsをsnapshot manifestへ記録します。除外一覧はローカルのsnapshot evidenceであり、provider payloadには別途含めません。Git ignore、sensitive path、generated path、unsupported sourceなどの除外を明示します。ruleが必要とするsourceを利用できなければfail-closedにします。差分本文にも機密情報が含まれる可能性があるため、除外はsecret scanの代わりではありません。
+
+filesystem identityはbigintの`lstat`値から取得し、`dev`、`ino`、`mode`、`size`、`mtimeNs`、`ctimeNs`を文字列としてsnapshotへ保存します。directory identityには`dev`、`ino`、`mode`、`mtimeNs`、`ctimeNs`を記録し、Git source identityには`mode`、object ID、stageを使います。
+
+projectとsupplementary source contextでは、機密pathを従来どおりsource collectionから除外します。diffまたはstaged sourceでは、Git ignoreで除外されていない機密pathが変更対象にあれば、diff本文の読取・送信前にERRORにします。これはpath ruleであり、通常ファイル内の任意のsecretを検出しません。
+
+収集処理中にsource inventoryを照合します。最初のprovider request前と、certificate公開前にも入力を再収集してsnapshotを照合します。file addition、deletion、rename、contentまたはmembershipの差異があればERRORです。filesystemとGitを同一時点に固定するtransactionではありません。ABA変更を含め、全ての同時変更を排除できるとは主張しません。
+
+成功certificateにはsnapshot、rule/question、obligation、ContextPlan、evaluation、request evidence、usage、aggregation、readinessを含め、hashを検証します。source本文やcredentialは含めません。CLIの`--certificate`はreal Git rootと出力先の既存parentのrealpathを使い、解決後の新しいpathがrepository外にあることを要求します。出力先が既存なら拒否し、同じparent内でstageしたfileをlinkして公開した直後にsnapshotを再検証します。再検証に失敗した場合はdestinationの`dev`と`ino`がstage済みfileと一致するときだけrollbackし、他者による置換先は削除しません。rollback errorは明示します。artifactが一時的に見えること、identity確認とunlinkの間の競合、rollback失敗後にartifactが残る可能性があり、強いatomicity保証はありません。公開後の一時directory cleanup失敗ではcertificateを残し、warningと`published-with-cleanup-failure`状態を返します。audit integrityがverifiedでもprovider readinessがpendingまたはexperimentalのことがあります。
+
+## Transportと失敗時の扱い
+
+TypeSafeとCloudflareの各bindingは、timeout、retry、request/response size、question type、usage unitを別々に宣言します。現在のTypeSafe、Clef、Clef-flashのnormal evaluationは、設定されたHTTP 429または529 retryを最大3 attemptまで行います。各attemptの成功、失敗、status、usageを証跡に残し、最終結果の完全性を再検証します。別providerへのfallbackはしません。
+
+ERROR時もusage attempt ledgerを保持します。finalization、usage合計overflow、certificate公開の失敗後も個々のattemptを残します。合計値が安全に計算できない場合は不完全なusage合計を出さず、attempt ledgerだけを保持します。
+
+Oversized request、unsupported capability、source mutation、provider error、invalid response、missing evaluation、aggregation mismatch、certificate mismatchは正常なPASS/WARN/BLOCKを出さずERRORにします。usageが不明なattemptもrequest evidenceに残します。usage集計は料金請求額ではありません。
+
+### Clefのscore回答正規化
+
+Clef bindingだけが、scoreの`score`値とprobability distributionから計算したweighted scoreの丸め差を扱います。response shapeとprobability値を先に検証し、reported scoreとの差が0.0005以下で、reported scoreがweighted scoreを小数第3位へ丸めた値と完全一致する場合に限り、共通response validationへ渡すscoreをweighted scoreへ正規化します。Clef-flashや他providerには適用せず、他の応答検証も緩めません。[今回のClef測定](decision-provider-research.md#2026-10-10-production-adapter-api-verification)では`1.819`と`1.8191`の差を確認し、正規化後の再requestが成功しました。
+
+`--experimental-provider`はCloudflare bindingを明示的に許可します。opt-inはprovider readinessやinput coverageの証明ではありません。選択したCloudflare modelはHosted conformanceが未確立なので、CLIはexperimentalと表示します。
+
+## Clef usage diagnostics
+
+`createClefUsageDiagnostics`と`createClefUsageDiagnosticsEvaluator`は、usage診断用の結果を返します。
+
+```ts
+{
+    kind: "usage-diagnostic",
+    completeness: "not-proven",
+    observedResult,
+    telemetry,
+}
+```
+
+この結果は通常の`ReviewResult`でも、完全性がverifiedされた監査証跡でもありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。いずれも通常のprovider registry評価経路ではなく、通常評価に校正probeを追加しません。
+
+過去の仮定、観測根拠、現在の判断は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)にあります。今回の限定API conformance結果とproduction CLI self-auditは[研究記録](decision-provider-research.md#2026-10-10-production-adapter-api-verification)および[実装計画](decision-provider-implementation-plan.md)に記録しました。

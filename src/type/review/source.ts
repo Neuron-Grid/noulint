@@ -1,10 +1,11 @@
 import type { ReviewConnectionOptions } from "@/src/type/api/config.ts";
+import type {
+    ReviewDirectoryIdentity,
+    ReviewFileIdentity,
+    ReviewFileVersionIdentity,
+} from "@/src/type/review/files.ts";
 
-export type ReviewSourceName =
-    | "diff"
-    | "project"
-    | "staged"
-    | "working-tree";
+export type ReviewSourceName = "diff" | "project" | "staged" | "working-tree";
 
 export type ReviewFileContext = {
     path: string;
@@ -19,9 +20,7 @@ export type ReviewLabels = {
     noDiff: string;
 };
 
-export type ReviewFileUnsupportedReason =
-    | "not-regular-file"
-    | "symbolic-link";
+export type ReviewFileUnsupportedReason = "not-regular-file" | "symbolic-link";
 
 export type SkippedReviewFile =
     | {
@@ -33,6 +32,40 @@ export type SkippedReviewFile =
           reason: "read-error";
           message: string;
       };
+
+export type ReviewSnapshotExclusion = {
+    path: string;
+    reason:
+        | "gitignore"
+        | "sensitive"
+        | "generated"
+        | "binary"
+        | "unsupported"
+        | "read-error"
+        | "diff-only";
+    policy?: { source: string; line: number; pattern: string };
+    detail?: string;
+    identity?: ReviewFileIdentity;
+    contentHash?: string;
+};
+
+export type ReviewSourceSnapshot = {
+    version: 1;
+    source: ReviewSourceName;
+    expectedSources: readonly string[];
+    files: readonly {
+        path: string;
+        contentHash: string;
+        identity: ReviewFileIdentity;
+    }[];
+    exclusions: readonly ReviewSnapshotExclusion[];
+    directories: readonly ReviewDirectoryIdentity[];
+    diffHash: string;
+    indexTreeHash?: string;
+    indexFileIdentity?: ReviewFileVersionIdentity;
+    inputHash: string;
+    hash: string;
+};
 
 export type ReviewInput = {
     source: ReviewSourceName;
@@ -46,13 +79,14 @@ export type ReviewInput = {
     skippedSensitive: string[];
     skippedGenerated: string[];
     skippedUnsupported: SkippedReviewFile[];
+    snapshot?: ReviewSourceSnapshot;
 };
 
 export type ReviewDetailLimit = number | "all";
 
 export type ReviewInputCollectionOptions = {
     details?: ReviewDetailLimit;
-    /** Retain all collected source bytes for fail-closed provider audits. */
+    /** Retain all collected source bytes and attach an immutable source snapshot. */
     completeContext?: boolean;
 };
 
@@ -60,4 +94,7 @@ export type ReviewOptions = ReviewConnectionOptions & {
     cwd: string;
     source: ReviewSourceName;
     details?: ReviewDetailLimit;
+    /** Optional new certificate bundle path; never overwritten. */
+    certificatePath?: string;
+    experimentalOptIn?: boolean;
 };

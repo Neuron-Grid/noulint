@@ -1,5 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 
+import {
+    createReviewRequest,
+    MeceFinalizationError,
+} from "@/src/review/client.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
 import type { ReviewInput } from "@/src/review/source.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
@@ -64,8 +68,10 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
             );
             requestModels.push(requestBody.model);
             return Response.json({
-                answers: completeReviewAnswers({ F01_SHARED_MUTABLE_STATE: { noul: probability } }),
-                model: "mock-model",
+                answers: completeReviewAnswers({
+                    F01_SHARED_MUTABLE_STATE: { noul: probability },
+                }),
+                model: "jev-1.13.0",
                 usage: { input_tokens: 1, output_tokens: 1 },
             });
         };
@@ -102,9 +108,139 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
             "https://api.typesafe.ai/v1/systemone",
             "https://api.typesafe.ai/v1/systemone",
         ]);
-        expect(requestModels).toEqual(["jev-latest", "jev-latest"]);
+        expect(requestModels).toEqual(["jev-1.13.0", "jev-1.13.0"]);
         expect(JSON.stringify(failed)).not.toContain(apiKey);
         expect(output.join("\n")).not.toContain(apiKey);
+    } finally {
+        restoreOutput();
+    }
+});
+
+test("post-evaluation certificate failure retains every provider attempt", async () => {
+    let requests = 0;
+    const request = createReviewRequest({
+        apiKey: "test-api-key",
+        fetch: async (_url, init) => {
+            requests += 1;
+            const body: { questions: Record<string, { type: "noul" }> } =
+                JSON.parse(String(init?.body));
+            return Response.json({
+                answers: Object.fromEntries(
+                    Object.keys(body.questions).map((id) => [
+                        id,
+                        { type: "noul", noul: 0.1 },
+                    ]),
+                ),
+                model: "jev-1.13.0",
+                usage: {
+                    input_tokens: Number.MAX_SAFE_INTEGER,
+                    output_tokens: 1,
+                },
+            });
+        },
+    });
+    const questions = Object.fromEntries(
+        Array.from({ length: 30 }, (_, index) => [
+            `q${index}`,
+            { type: "noul" as const, instructions: "x".repeat(2_000) },
+        ]),
+    );
+    let failure: unknown;
+    try {
+        await request(
+            REVIEW_INPUT,
+            { partitioned: false },
+            { questionOverride: questions },
+        );
+    } catch (error) {
+        failure = error;
+    }
+    expect(requests).toBe(2);
+    expect(failure).toBeInstanceOf(MeceFinalizationError);
+    if (!(failure instanceof MeceFinalizationError))
+        throw new Error("Expected finalization failure.");
+    expect(failure.attempts).toEqual(
+        [1, 2].map(() => ({
+            phase: "evaluation",
+            attempt: 1,
+            retry: false,
+            outcome: "succeeded",
+            httpStatus: 200,
+            usage: {
+                unit: "tokens",
+                input: Number.MAX_SAFE_INTEGER,
+                output: 1,
+            },
+        })),
+    );
+    expect(failure.message).toContain("no complete certificate");
+});
+
+test("unrepresentable usage totals suppress publication without losing the retry ledger", async () => {
+    let requests = 0;
+    let published = false;
+    const output: string[] = [];
+    const restoreOutput = captureReviewOutput(output);
+    try {
+        const outcome = await runReviewRequest(
+            {
+                input: REVIEW_INPUT,
+                apiKey: "test-api-key",
+                fetch: async () => {
+                    requests += 1;
+                    const usage = {
+                        input_tokens: Number.MAX_SAFE_INTEGER,
+                        output_tokens: 1,
+                    };
+                    return requests === 1
+                        ? Response.json({ usage }, { status: 429 })
+                        : Response.json({
+                              answers: completeReviewAnswers(),
+                              model: "jev-1.13.0",
+                              usage,
+                          });
+                },
+            },
+            () => {
+                published = true;
+            },
+        );
+        expect(outcome.status).toBe("ERROR");
+        expect(published).toBe(false);
+        expect(requests).toBe(2);
+        if (outcome.status !== "ERROR")
+            throw new Error("Expected audit failure.");
+        expect(outcome.usageAttempts).toEqual([
+            {
+                phase: "evaluation",
+                attempt: 1,
+                retry: false,
+                outcome: "failed",
+                httpStatus: 429,
+                usage: {
+                    unit: "tokens",
+                    input: Number.MAX_SAFE_INTEGER,
+                    output: 1,
+                },
+            },
+            {
+                phase: "evaluation",
+                attempt: 2,
+                retry: true,
+                outcome: "succeeded",
+                httpStatus: 200,
+                usage: {
+                    unit: "tokens",
+                    input: Number.MAX_SAFE_INTEGER,
+                    output: 1,
+                },
+            },
+        ]);
+        expect(output.join("\n")).toContain(
+            "only the attempt ledger is available",
+        );
+        expect(output.join("\n")).not.toContain("Total provider usage:");
+        expect(output.join("\n")).not.toContain("Audit integrity: verified");
     } finally {
         restoreOutput();
     }
@@ -128,13 +264,11 @@ test("custom HTTPS endpoint uses its key and preserves the SDK path and model", 
         );
         requestUrls.push(input);
         redirects.push(init?.redirect);
-        const requestBody: { model: string } = JSON.parse(
-            String(init?.body),
-        );
+        const requestBody: { model: string } = JSON.parse(String(init?.body));
         requestModels.push(requestBody.model);
         return Response.json({
             answers: completeReviewAnswers(),
-            model: "mock-model",
+            model: "jev-1.13.0",
             usage: { input_tokens: 1, output_tokens: 1 },
         });
     };
@@ -164,11 +298,9 @@ test("custom HTTPS endpoint uses its key and preserves the SDK path and model", 
         restoreOutput();
     }
 
-    expect(requestUrls).toEqual([
-        "https://127.0.0.1:8443/proxy/v1/systemone",
-    ]);
+    expect(requestUrls).toEqual(["https://127.0.0.1:8443/proxy/v1/systemone"]);
     expect(authorizationHeaders).toEqual([`Bearer ${apiKey}`]);
-    expect(requestModels).toEqual(["jev-latest"]);
+    expect(requestModels).toEqual(["jev-1.13.0"]);
     expect(redirects).toEqual(["error"]);
     expect(JSON.stringify(failed)).not.toContain(apiKey);
     expect(output.join("\n")).not.toContain(apiKey);
@@ -235,4 +367,3 @@ test("redirect failures use error mode and become redacted request errors", asyn
     expect(outcome.exitCode).toBe(2);
     expect(JSON.stringify(outcome)).not.toContain(apiKey);
 });
-

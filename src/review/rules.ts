@@ -28,14 +28,18 @@ const REVIEW_TARGET_POLICIES = {
 
 const buildQuestions = (target: ReviewTarget) => {
     const policy = REVIEW_TARGET_POLICIES[target];
-    const violation = (instructions: string) => ({
-        type: "noul",
-        instructions: instructions.replaceAll("the staged change", policy.subject),
-        criteria: {
-            true: policy.violation,
-            false: policy.noViolation,
-        },
-    }) satisfies NoulQuestion;
+    const violation = (instructions: string) =>
+        ({
+            type: "noul",
+            instructions: instructions.replaceAll(
+                "the staged change",
+                policy.subject,
+            ),
+            criteria: {
+                true: policy.violation,
+                false: policy.noViolation,
+            },
+        }) satisfies NoulQuestion;
 
     return {
         // 関数型プログラミングの原則
@@ -249,3 +253,40 @@ export const questionsForSource = (source: ReviewSourceName) =>
  */
 export const questionForSource = (source: ReviewSourceName, rule: string) =>
     Object.entries(questionsForSource(source)).find(([id]) => id === rule)?.[1];
+
+export type AuditDependencyRelation = {
+    id: string;
+    from: string;
+    to: string;
+    relation: string;
+};
+
+export type AuditRuleDefinition = {
+    id: string;
+    version: number;
+    questionId: string;
+    parentRuleId: string;
+    scope: "global" | "file" | "relation";
+    requiredSources: readonly string[];
+    dependencyRelations: readonly AuditDependencyRelation[];
+    enabled: boolean;
+    exclusionReason?: string;
+    origin?: "builtin" | "custom" | "derived";
+};
+
+export const DEFAULT_AUDIT_RULE_IDS = Object.keys(QUESTIONS).toSorted();
+
+export const DEFAULT_AUDIT_RULES = DEFAULT_AUDIT_RULE_IDS.map(
+    (id) =>
+        ({
+            id,
+            version: 1,
+            questionId: id,
+            parentRuleId: id,
+            scope: "global",
+            requiredSources: ["@target"],
+            dependencyRelations: [],
+            enabled: true,
+            origin: "builtin",
+        }) as const satisfies AuditRuleDefinition,
+);

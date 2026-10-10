@@ -6,21 +6,39 @@ import {
 import type { ReviewDetailScope } from "@/src/type/review/details.ts";
 import type { ReviewResult } from "@/src/type/review/result.ts";
 
-const createScope = (index: number, answers: ReviewResult["answers"]): ReviewDetailScope => ({
+const createScope = (
+    index: number,
+    answers: ReviewResult["answers"],
+): ReviewDetailScope => ({
     index,
-    partitioned: index > 1,
+    partitioned: false,
     input: {
         source: "project",
-        labels: { change: "project", noChanges: "No files.", noReviewableChanges: "No source.", noDiff: "No diff." },
+        labels: {
+            change: "project",
+            noChanges: "No files.",
+            noReviewableChanges: "No source.",
+            noDiff: "No diff.",
+        },
         changedPaths: ["file.ts"],
         reviewablePaths: ["file.ts"],
         diff: "",
-        sourceContext: [{ path: "file.ts", content: "const value = 1;\n", truncated: false }],
+        sourceContext: [
+            {
+                path: "file.ts",
+                content: "const value = 1;\n",
+                truncated: false,
+            },
+        ],
         skippedSensitive: [],
         skippedGenerated: [],
         skippedUnsupported: [],
     },
-    result: { answers, model: "test-model", usage: { input_tokens: 1, output_tokens: 1 } },
+    result: {
+        answers,
+        model: "test-model",
+        usage: { input_tokens: 1, output_tokens: 1 },
+    },
 });
 
 const nonPassScope = createScope(1, {
@@ -82,14 +100,30 @@ test("ties preserve scope order and defined rule order, including repeated rules
 });
 
 test("all-PASS and empty reviews select no judgments", () => {
-    expect(selectDetailTargets([createScope(1, { F01_SHARED_MUTABLE_STATE: { noul: 0.1 } })], "all"))
-        .toEqual({ targets: [], eligible: 0, omitted: 0 });
-    expect(selectDetailTargets([], 1)).toEqual({ targets: [], eligible: 0, omitted: 0 });
+    expect(
+        selectDetailTargets(
+            [createScope(1, { F01_SHARED_MUTABLE_STATE: { noul: 0.1 } })],
+            "all",
+        ),
+    ).toEqual({ targets: [], eligible: 0, omitted: 0 });
+    expect(selectDetailTargets([], 1)).toEqual({
+        targets: [],
+        eligible: 0,
+        omitted: 0,
+    });
 });
 
 test("programmatic numeric limits must be non-negative safe integers", () => {
-    for (const limit of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY, 9007199254740992]) {
-        expect(() => validateDetailLimit(limit)).toThrow("non-negative safe integer or all");
+    for (const limit of [
+        -1,
+        0.5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        9007199254740992,
+    ]) {
+        expect(() => validateDetailLimit(limit)).toThrow(
+            "non-negative safe integer or all",
+        );
     }
     expect(() => validateDetailLimit(9007199254740991)).not.toThrow();
 });

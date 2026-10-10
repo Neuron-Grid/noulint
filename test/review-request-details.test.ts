@@ -1,13 +1,20 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
-import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
-
 import { runReviewRequest } from "@/src/review/request.ts";
+import {
+    createReviewSourceSnapshot,
+    hashSnapshotValue,
+} from "@/src/review/snapshot.ts";
 import type {
+    ReviewDirectoryIdentity,
+    ReviewFileIdentity,
+} from "@/src/type/review/files.ts";
+import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+import type {
+    ReviewDetailLimit,
     ReviewFileContext,
     ReviewInput,
 } from "@/src/type/review/source.ts";
-import type { ReviewDetailLimit } from "@/src/type/review/source.ts";
+import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 type RequestState = {
     task: string;
@@ -38,7 +45,16 @@ type ConsoleOutput = {
 
 const API_KEY = "review-details-test-api-key";
 const API_URL = "https://api.typesafe.ai";
-const MODEL = "review-details-test-model";
+const MODEL = "jev-1.13.0";
+
+const rootDirectory: ReviewDirectoryIdentity = {
+    path: ".",
+    dev: "1",
+    ino: "1",
+    mode: "40755",
+    mtimeNs: "1",
+    ctimeNs: "1",
+};
 
 const sourceFile = (path: string, content: string): ReviewFileContext => ({
     path,
@@ -46,10 +62,25 @@ const sourceFile = (path: string, content: string): ReviewFileContext => ({
     truncated: false,
 });
 
+const createFileIdentity = (
+    index: number,
+    content: string,
+): ReviewFileIdentity => ({
+    kind: "filesystem",
+    dev: "1",
+    ino: String(index + 2),
+    mode: "100644",
+    size: String(new TextEncoder().encode(content).byteLength),
+    mtimeNs: "1",
+    ctimeNs: "1",
+    fileType: "file",
+    ancestors: [rootDirectory],
+});
+
 const createInput = (sourceContext: ReviewFileContext[]): ReviewInput => {
     const paths = sourceContext.map(({ path }) => path);
 
-    return {
+    const input: ReviewInput = {
         source: "project",
         labels: {
             change: "project",
@@ -65,6 +96,17 @@ const createInput = (sourceContext: ReviewFileContext[]): ReviewInput => {
         skippedGenerated: [],
         skippedUnsupported: [],
     };
+    input.snapshot = createReviewSourceSnapshot(input, {
+        expectedSources: paths,
+        files: sourceContext.map((file, index) => ({
+            path: file.path,
+            contentHash: hashSnapshotValue(file.content),
+            identity: createFileIdentity(index, file.content),
+        })),
+        exclusions: [],
+        directories: [rootDirectory],
+    });
+    return input;
 };
 
 const parseRequest = (init?: RequestInit) => {
@@ -72,10 +114,8 @@ const parseRequest = (init?: RequestInit) => {
     return request;
 };
 
-const recordingFetch = (
-    requests: RequestPayload[],
-    respond: RequestHandler,
-): Fetch =>
+const recordingFetch =
+    (requests: RequestPayload[], respond: RequestHandler): Fetch =>
     async (_input, init) => {
         const request = parseRequest(init);
         requests.push(request);
@@ -100,12 +140,6 @@ const detailResponse = (request: RequestPayload, probability: number) =>
         model: MODEL,
         usage: { input_tokens: 7, output_tokens: 3 },
     });
-
-const maxTokensResponse = () =>
-    Response.json(
-        { detail: { error_type: "max_tokens_exceeded", message: "too large" } },
-        { status: 400 },
-    );
 
 const errorResponse = (message: string) =>
     Response.json(
@@ -145,78 +179,51 @@ const runWithCapturedConsole = async (
     }
 };
 
-test("selects globally by raw probability across partitions and counts repeated rules separately", async () => {
+test("selects highest-probability detail targets while retaining complete project context", async () => {
     const files = [
         sourceFile("src/first/a.ts", "export const firstMarker = 1;\n"),
-        sourceFile("src/second/b.ts", "export const secondMarker = 2;\n"),
     ];
     const input = createInput(files);
     const requests: RequestPayload[] = [];
     const captured = await runWithCapturedConsole(
         input,
         2,
-        recordingFetch(requests, (request, requestIndex) => {
-            if (requestIndex === 0) return maxTokensResponse();
-            if (requestIndex === 1) {
-                return baselineResponse({
-                    F01_SHARED_MUTABLE_STATE: { noul: 0.8 },
-                    F02_MUTATION_SCOPE: { noul: 0.75 },
-                });
-            }
-            if (requestIndex === 2) {
-                return baselineResponse({
-                    F01_SHARED_MUTABLE_STATE: { noul: 0.85 },
-                    F03_EFFECT_SEPARATION: { noul: 0.5 },
-                });
-            }
-
-            return detailResponse(
-                request,
-                request.state.review_paths[0] === "src/second/b.ts" ? 0.95 : 0.2,
-            );
-        }),
+        recordingFetch(requests, (request, requestIndex) =>
+            requestIndex === 0
+                ? baselineResponse({
+                      F01_SHARED_MUTABLE_STATE: { noul: 0.85 },
+                      F02_MUTATION_SCOPE: { noul: 0.75 },
+                      F03_EFFECT_SEPARATION: { noul: 0.2 },
+                  })
+                : detailResponse(request, 0.95),
+        ),
     );
 
     expect(captured.outcome).toEqual({ status: "PASS", exitCode: 0 });
-    expect(requests).toHaveLength(5);
-    expect(requests.slice(1, 3).map(({ state }) => state.review_paths)).toEqual([
-        ["src/first/a.ts"],
-        ["src/second/b.ts"],
+    expect(requests).toHaveLength(2);
+    const baseline = requests[0];
+    const detail = requests[1];
+    if (!baseline || !detail)
+        throw new Error("Expected one baseline and one detail request.");
+    expect(baseline.state.review_paths).toEqual(["src/first/a.ts"]);
+    expect(baseline.state.project_source).toEqual(files);
+    expect(detail.state.review_paths).toEqual(["src/first/a.ts"]);
+    expect(detail.state.project_source).toEqual(files);
+    expect(Object.keys(detail.questions)).toEqual([
+        "F01_SHARED_MUTABLE_STATE:c1",
+        "F02_MUTATION_SCOPE:c1",
     ]);
-    expect(
-        requests.slice(3).map(({ state, questions }) => [
-            state.review_paths,
-            Object.keys(questions),
-        ]),
-    ).toEqual([
-        [["src/second/b.ts"], ["F01_SHARED_MUTABLE_STATE:c1"]],
-        [["src/first/a.ts"], ["F01_SHARED_MUTABLE_STATE:c1"]],
-    ]);
+    expect(detail.state).not.toHaveProperty("review_scope");
     expect(
         captured.output.all.filter((line) => line.startsWith("Original:")),
     ).toEqual([
         "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.850",
-        "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.800",
+        "Original: WARN F02_MUTATION_SCOPE; p=0.750",
     ]);
-    expect(
-        captured.output.log.filter((line) => line.startsWith("Scope:")),
-    ).toEqual([
-        "Scope: project (partition 2)",
-        "Scope: project (partition 1)",
-    ]);
-    expect(captured.output.log.filter((line) => line.startsWith("Question:"))).toEqual([
-        "Question: Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
-        "Question: Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
-    ]);
-    expect(captured.output.log).toContain("  Local result: BLOCK; p=0.950");
     expect(captured.output.log).toContain(
-        "Details: 2 selected / 4 eligible; 2 omitted by count.",
+        "Details: 2 selected / 2 eligible; 0 omitted by count.",
     );
-    expect(captured.output.log.slice(-3)).toEqual([
-        "Overall evaluation usage: known usage requests=4, known input=28, known output=12 tokens; unknown usage requests=0",
-        "Overall integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=1",
-        "Overall total provider usage: known usage requests=4, known input=28, known output=12 tokens; unknown usage requests=1",
-    ]);
+    expect(captured.output.all.join("\n")).not.toMatch(/partition/i);
     expect(captured.output.all.join("\n")).not.toContain("firstMarker");
     expect(captured.output.all.join("\n")).not.toContain("secondMarker");
 });
@@ -240,102 +247,66 @@ test("a selected detail failure does not refill the limit and hides the raw API 
         ),
     );
 
-    expect(captured.outcome).toEqual({
+    expect(captured.outcome).toMatchObject({
         status: "ERROR",
         exitCode: 2,
-        message: "Review request failed: Detail review request failed.",
+        message:
+            "Detail audit is incomplete; no certificate or normal verdict was published.",
     });
+    if (captured.outcome.status !== "ERROR")
+        throw new Error("Expected detail audit failure.");
+    expect(captured.outcome.usageAttempts).toHaveLength(2);
     expect(requests).toHaveLength(2);
     expect(Object.keys(requests[1]?.questions ?? {})).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
         "F02_MUTATION_SCOPE:c1",
     ]);
-    expect(captured.output.all.filter((line) => line.startsWith("Original:"))).toEqual([
-        "Original: BLOCK F01_SHARED_MUTABLE_STATE; p=0.950",
-        "Original: WARN F02_MUTATION_SCOPE; p=0.800",
-    ]);
-    expect(captured.output.log).toContain(
-        "Details: 2 selected / 3 eligible; 1 omitted by count.",
-    );
-    expect(captured.output.log.at(-1)).toBe(
-        "Overall total provider usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=1",
-    );
-    expect(captured.output.error).toContain(
-        "Local detail API failed; raw error details are omitted.",
+    expect(
+        captured.output.all.some(
+            (line) =>
+                line.startsWith("Original:") ||
+                line.startsWith("Question:") ||
+                line.startsWith("DETAIL "),
+        ),
+    ).toBe(false);
+    expect(captured.output.all.join("\n")).toContain(
+        "Overall total provider usage:",
     );
     expect(JSON.stringify(captured).includes(API_KEY)).toBe(false);
-    expect(captured.output.error).toContain(
-        "BLOCK     F01_SHARED_MUTABLE_STATE: 0.950",
+    expect(captured.output.all.join("\n")).not.toContain(
+        "BLOCK     F01_SHARED_MUTABLE_STATE",
     );
 });
 
-test("baseline partition errors dominate detail errors while successful scopes are detailed", async () => {
-    const files = [
-        sourceFile("src/fail/a.ts", "export const failedMarker = true;\n"),
-        sourceFile("src/block/b.ts", "export const blockedMarker = true;\n"),
-        sourceFile("src/warn/c.ts", "export const warnedMarker = true;\n"),
-    ];
-    const input = createInput(files);
-    const detailSecret = "raw-detail-error-secret";
+test("an incomplete baseline request makes no detail request and publishes no normal report", async () => {
+    const input = createInput([
+        sourceFile("src/work.ts", "export const workMarker = true;\n"),
+    ]);
     const requests: RequestPayload[] = [];
     const captured = await runWithCapturedConsole(
         input,
         "all",
-        recordingFetch(requests, (request, requestIndex) => {
-            if (requestIndex === 0) return maxTokensResponse();
-            const [path] = request.state.review_paths;
-            if (path === "src/fail/a.ts") {
-                return errorResponse(`baseline rejected with ${API_KEY}`);
-            }
-            if (path === "src/block/b.ts") {
-                if (requestIndex === 4) {
-                    return errorResponse(`detail rejected with ${detailSecret}`);
-                }
-                return baselineResponse({
-                    F01_SHARED_MUTABLE_STATE: { noul: 0.95 },
-                });
-            }
-            if (path === "src/warn/c.ts") {
-                if (requestIndex === 5) return detailResponse(request, 0.95);
-                return baselineResponse({
-                    F01_SHARED_MUTABLE_STATE: { noul: 0.8 },
-                });
-            }
-            throw new Error(`Unexpected review scope: ${path}`);
-        }),
+        recordingFetch(requests, () =>
+            errorResponse(`baseline rejected with ${API_KEY}`),
+        ),
     );
 
-    const summary =
-        "Partitioned project review: ERROR; 2 completed, 1 incomplete, 1 BLOCK partition(s).";
-    expect(captured.outcome).toEqual({
-        status: "ERROR",
-        exitCode: 2,
-        message: summary,
-    });
-    expect(requests).toHaveLength(6);
-    expect(requests.slice(1, 4).map(({ state }) => state.review_paths)).toEqual([
-        ["src/fail/a.ts"],
-        ["src/block/b.ts"],
-        ["src/warn/c.ts"],
-    ]);
+    expect(captured.outcome.status).toBe("ERROR");
+    expect(captured.outcome.exitCode).toBe(2);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.state.review_paths).toEqual(["src/work.ts"]);
     expect(
-        captured.output.log.filter((line) => line.startsWith("Scope:")),
-    ).toEqual([
-        "Scope: project (partition 2)",
-        "Scope: project (partition 3)",
-    ]);
-    expect(captured.output.all.filter((line) => line.startsWith("Original:"))).toEqual([
-        "Original: BLOCK F01_SHARED_MUTABLE_STATE; p=0.950",
-        "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.800",
-    ]);
-    expect(captured.output.log).toContain("  Local result: BLOCK; p=0.950");
-    expect(captured.output.all).toContain(summary);
-    expect(captured.output.all.indexOf(summary)).toBeLessThan(
-        captured.output.all.indexOf("DETAIL 1/2"),
+        captured.output.all.some(
+            (line) =>
+                line.startsWith("Original:") ||
+                line.startsWith("Question:") ||
+                line.startsWith("DETAIL "),
+        ),
+    ).toBe(false);
+    expect(JSON.stringify(captured).includes(API_KEY)).toBe(false);
+    expect(captured.output.all.join("\n")).not.toMatch(
+        /Partitioned project review/i,
     );
-    expect(captured.output.all.join("\n")).toContain("TypeSafe request failed (HTTP 400). Raw error details are omitted.");
-    expect(captured.output.all.join("\n")).not.toContain(API_KEY);
-    expect(captured.output.all.join("\n")).not.toContain(detailSecret);
 });
 
 test("all-PASS details print zero eligible judgments without an extra request", async () => {
@@ -385,8 +356,7 @@ test("direct request callers validate details before making an API call", async 
     expect(outcome).toEqual({
         status: "ERROR",
         exitCode: 2,
-        message:
-            "Review request failed: --details requires a non-negative safe integer or all.",
+        message: "--details requires a non-negative safe integer or all.",
     });
     expect(fetchCalls).toBe(0);
 });

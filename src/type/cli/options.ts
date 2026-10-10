@@ -10,6 +10,8 @@ export type CliOptions = {
     cwd: string;
     source: ReviewSourceName;
     details?: ReviewDetailLimit;
+    certificatePath?: string;
+    experimentalOptIn?: boolean;
 };
 
 export type CliParseResult =

@@ -1,18 +1,20 @@
-# 共通境界を先に作り、Clefを段階的に接続する
+# System One providerの実装状態と検証記録
 
-[概要](decision-providers.md)と[調査記録](decision-provider-research.md)を読んでから、下の進捗を確認してください。この文書は実装担当者向けの計画と進捗記録です。更新日: 2026-10-10。`599928e`と`405fe62`は過去の調査基準です。現行実装はNoulint側のSource / Rule / Evaluation / Aggregation検証を必須にします。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は撤回済みです。現行仕様は[Runtime audit integrity](decision-providers.md#runtime-audit-integrity)、最新のHosted検証と未完了事項は本書末尾を参照してください。過去の停止判断と試験結果は履歴として残します。
+この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-10。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。限定API conformanceとproduction CLI self-auditの結果を記録しました。test、typecheck、build、対象lintは成功していますが、full-treeに未変更fileのformat/import-order errorが残ります。self-auditはJevのadmission budgetでfail-closedし、Noulint coreのproduction readinessは未承認です。
 
-下の工程本文と日付別記録は当時の計画です。そこでいう契約保証や再開条件を、現行の必須要件として適用しないでください。現行の停止条件はNoulintの実行時完全性検証の失敗です。
+現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。source partitionやprovider fallbackで完全性不足を隠しません。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は現在の要件ではありません。
+
+下の初期工程と日付別記録は、その時点の計画・実装・実測を保存した履歴です。古い`jev-latest`、partition、Clef calibration、実API結果の記述を現行仕様へ適用しないでください。現行のpending項目は本書末尾を参照してください。
 
 ## 工程の依存関係
 
-| ID | 工程 | 依存 | 状態 |
+| ID | 工程 | 依存 | 現在の状態 |
 | --- | --- | --- | --- |
-| P0 | Clef仕様・対応範囲の確認 | なし | Hosted仕様と公開実装を確認。実測校正はquotaで停止し、必要なplateauは未確認 |
-| P1 | 共通契約・回答検証・TypeSafe移行 | なし。P0と調査を並行可能 | 実装済み。通常・分割・詳細を回帰試験 |
-| P2 | Clef RESTアダプター | P0、P1 | 実行時差分probe、成長・飽和校正、反復安定性、厳密schema/ID/model検証を実装。Hosted conformance未完了 |
-| P3 | CLI・公開API・分割と詳細の接続 | P1、P2 | snapshot/rule plan、評価・集約集合、詳細certificateを接続。未完了ならERROR、通常出力は保留 |
-| P4 | 回帰・文書・配布・品質の確認 | P3 | typecheck/build/Biomeは成功。回帰の最終件数、再度のTypeSafe自己監査、ClefのHosted conformanceは未完了。モデル品質は別問題 |
+| P0 | Capabilityとadmission予算 | なし | Catalogのローカル上限を実装。限定adapter API evidenceを記録。Hosted service limitの保証はない |
+| P1 | Canonical System One境界 | なし | provider、model、binding、strict response validationを実装。current regression suiteは435 passed、5 skipped、0 failed |
+| P2 | Provider adapter | P0、P1 | Jev `1.13.0`とClef/Clef-flash bindingを実装。Clefはopt-in。通常経路に校正probeなし。限定API conformanceを記録。full audit evidenceはpending |
+| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。source partition fallbackなし |
+| P4 | 検証と文書 | P3 | regression test、typecheck、build、対象lintは成功。full-tree format/import-orderに未変更fileのerrorあり。production CLI self-auditはJev予算でfail-closedし、core production readinessは未承認 |
 
 ```mermaid
 flowchart TD
@@ -27,7 +29,7 @@ flowchart TD
 
 ## P0: 応答形式と入力上限の方針を確定する
 
-以下は初期計画の履歴です。現在は正式なservice-side guaranteeや正確な事前予算を必須にせず、[実行時検証](decision-providers.md#runtime-audit-integrity)を適用します。
+以下は初期計画の履歴です。現在は正式なservice-side guaranteeや正確な事前予算を必須にせず、[実行時検証](decision-providers.md)を適用します。
 
 ### 作業
 
@@ -436,6 +438,8 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 
 ## 2026-10-09 Hosted calibration and validation status
 
+以下は旧Clef calibration evaluatorと旧CLI経路の時点別記録です。これらのHosted measurements、TypeSafe self-audit、offline checkは現在のSystem One provider bindingの検証結果ではありません。現在進行中のAPI verificationとは別の履歴です。
+
 ### Hosted calibration
 
 2026-10-09 JSTにsynthetic sourceとpaddingで校正しました。初回測定のUTC記録は2026-10-08 22:29から2026-10-09 00:05です。修正後のproduction evaluatorとCLIも2026-10-09 06時台UTCに追試しました。同日19時台UTC（2026-10-10 JST）にproduction evaluatorを`--cache`付きで再確認しましたが、両モデルとも最初の429で停止しました。成功したraw requestsには10.8から16.3秒を要したものがあり、Flashの長い要求は49秒かかりました。adapter timeoutは120秒です。repository sourceはClef calibrationへ送っていません。公式モデルページで確認したREST pathは`/client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef`と`/client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef-flash`です。完全な測定値は[research record](decision-provider-research.md#2026-10-09-hosted-calibration-and-current-verification-status)にあります。
@@ -457,9 +461,9 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 
 初回はTypeSafe CLIの`--project --details 3`を実行しました。36 HTTP requests、27 known usage responses（568,211 input、12,247 output tokens）、9 unknown `limit 400` responsesでした。18 partitionsが完了し、blocked 0、incomplete 0です。非PASS判定24件から詳細対象3件を選択しました。request/report orchestrationに関するUNCERTAIN指摘を確認しましたが、独立した設計欠陥は実証されませんでした。9件のunknown usageをCLIが誤って扱うbugは修正済みです。この実行はClef検証ではありません。最終コードでもUTC 06:22に再実行し、PASS（終了コード0）でした。18 partitions完了、未完了0、BLOCK 0、非PASS判定23件から詳細3件を評価しました。36 HTTP requests、27 known usage responses（587,891 input、12,331 output tokens）、9 unknown HTTP 400 responsesで、CLIの集計と独立したHTTP計測が一致しました。request/reportのUNCERTAIN指摘を精査しましたが、追加修正を要する設計欠陥は確認できませんでした。
 
-### Offline checks and remaining work
+### Historical offline checks
 
-| Check | Current result |
+| Check | Result recorded at that time |
 | --- | --- |
 | `bun --no-env-file test` | 336 passed, 5 skipped, 0 failed; 341 tests, 24 files, 5,730 assertions. Skips are Windows/PowerShell installer tests. |
 | `bun --no-env-file run typecheck` | Passed. |
@@ -470,11 +474,31 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 | Noulint / TypeSafe production self-audit | Final code passed with `--project --details 3`: exit code 0, 18 completed partitions, 0 incomplete, 0 BLOCK. This does not certify cross-partition relationships or Clef integrity. |
 | Clef production self-audit | Both models returned HTTP 413 on the first whole-repository request. Exit code 2; no partition request, ordinary verdict or certificate was published. Short synthetic calibration separately remains blocked by HTTP 429. |
 
-手動再現用の`scripts/verify-clef-hosted.ts`は実装済みです。`bun --env-file=".env" "scripts/verify-clef-hosted.ts" clef`（Flashでは`clef-flash`）はproduction evaluatorで合成入力を校正します。`--cache`は同じevaluatorで中サイズ入力を追加し、`--overflow`はnormal成功後にsynthetic overflowの拒否を確認します。最終追試は両モデルとも最初の429で停止しました。通常accept、cache再確認、実測飽和拒否をHosted検証済みとは扱いません。quota回復と適切な利用予算が必要ですが、repository全体の413は別の未達要因です。
+2026-10-09の`--cache`と`--overflow`測定は、旧Clef校正経路の履歴です。現在の`scripts/verify-clef-hosted.ts`は`not-proven-diagnostic`を出力する診断用scriptで、normal provider registry経路でもverified evidenceの生成器でもありません。過去の数値を現在のadapter検証に使いません。
 
-| 前回の残存リスク | 現在の判断 |
+| 当時の論点 | 当時の記録 |
 | --- | --- |
-| usage counter仮説 | 両モデルの複数長・反復・成長・413を実測。Flashの飽和候補は1点だけで、3点plateauとv2の正常acceptは未確認。未知・不安定・校正不能はERROR。 |
-| filesystem snapshot | 最初のHTTP前と全certificate公開前に完全な入力を再収集して照合。contentとmembershipの変化はERROR。atomic transactionやABA変更まで保証しない。 |
-| partition間の関係 | 内蔵ruleをfile-localとは扱わない。Clefの全体要求が上限を超えたら追加partitionを送らずERROR。TypeSafeの既存partitionレビューは継続するが、全体関係の完全性certificateとは呼ばない。 |
-| CLI usage表示 | evaluation・integrity/conformance・totalを分離し、既知tokensとusage不明の要求数を表示。失敗・retry・途中まで成功したbatchのusageも保持。請求額は未確認。 |
+| usage counter | 旧Clef calibration evaluatorで複数長・反復・成長・HTTP 413を観測。3点plateauは未確認。この観測を現在のnormal pathの証拠にしない。 |
+| filesystem snapshot | 当時の実装でHTTP前とcertificate公開前に入力を照合。atomic transactionや任意のABA変更までは保証しない。 |
+| partition間の関係 | 当時の旧CLIはpartitionを使っていた。現在のMECE経路はsource partition fallbackをしない。 |
+| CLI usage表示 | 当時のCLIでevaluation、integrity/conformance、totalを分けて表示した。これらのrequest値は請求額ではない。 |
+
+## Current implementation status (2026-10-10)
+
+現行コードはprovider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使います。TypeSafeの既定modelは`jev-1.13.0`で、eligibilityは`baseline`、manifest validationは`verified-adapter`です。certificate readinessはfull self-auditが必要なため`pending-evidence`のままで、production-readyではありません。ClefとClef-flashは`experimental-opt-in`で、CLIでは`--experimental-provider`が必要です。
+
+監査計画はsource snapshot、ruleとquestionのmanifest、AuditObligation、ContextPlan、provider request、evaluation、aggregation、certificateを結びます。既定の20 ruleはglobal scopeで、project全体またはdiff全体を必要とします。custom ruleはfileまたはrelation scopeを宣言できます。ContextPlanはrequired source、dependency relation、全byte範囲とcontent hashを固定します。question batchを分ける場合もsource contextは縮小しません。予算を超えたrequest、欠落source、snapshot mutation、responseやobligation集合の不一致は送信前または集約時にERRORとなり、source partitionやprovider fallbackで成功扱いしません。
+
+登録予算はprovider service limitではなくローカルadmission制限です。Jevは総input 48,000 UTF-8 bytes、stateと最長questionの合計24,000 bytes、body 1,048,576 bytesまでです。Clefは49,152 input bytes、Clef-flashは18,432 input bytesまでです。各値は登録windowから25%のmarginを引いています。2026-10-10のself-audit時点では、117 source files・1,263,567 source bytes（約1.3 MB）からminimum state/question 1,327,569 bytes、request body 1,327,640 bytesが必要と計測され、Jevの3つの上限を超えて送信前にERRORとなりました。このsource sizeは測定時の値で、documentation変更後は変わります。
+
+source snapshotはcollection中、最初のprovider request前、certificate公開前に照合します。filesystemとGit全体を同一時点に固定するtransactionではなく、任意のABA変更を排除する保証でもありません。CLIの`--certificate`はreal Git rootと既存parent directoryのrealpathを使って、解決後の出力先がrepository外にあることを検証します。新しいpathだけを受け付け、stage済みfileをlinkして公開した直後にsnapshotを再検証します。再検証失敗時はdestinationの`dev`と`ino`がstage済みfileと一致するときだけrollbackし、他者が置換したdestinationを削除しません。rollback errorは明示します。artifactが一時的に見えること、identity確認からunlinkまでの競合、rollback失敗後にartifactが残る可能性があり、強いatomicityは保証しません。link後のtemporary staging cleanupが失敗した場合は、公開済みcertificateを残してwarningと別statusを返します。path確認とpublicationはatomicなfilesystem audit transactionではなく、parent path競合も全て排除しません。usageはattempt metadataであり、input coverageの証明ではありません。finalization、usage集計overflow、certificate公開失敗でもattempt ledgerを保持し、安全に合計できない場合は不完全な合計を出しません。通常のprovider pathはusage plateau校正を呼ばず、追加calibration probeを送信しません。usage診断は`createClefUsageDiagnostics`と`createClefUsageDiagnosticsEvaluator`が`kind: "usage-diagnostic"`、`completeness: "not-proven"`として返し、normal `ReviewResult`やverified evidenceにはなりません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。
+
+| 現在の検証項目 | 状態 |
+| --- | --- |
+| Production adapter API conformance | `scripts/verify-system-one.ts`でretryなしの7 POSTを実施。既知usageはinput 1,391 / output 71、usage不明2件、診断1件はusage未記録。Jev adapter manifest validationは`verified-adapter`だが、certificate readinessはfull self-auditまで`pending-evidence`。詳細は[研究記録](decision-provider-research.md#2026-10-10-production-adapter-api-verification)。全体監査やproduction readinessの証明ではない。 |
+| Regression and check status | `bun --no-env-file run test`: 435 passed、5 skipped、0 failed（440 tests、29 files。skipはPowerShell/Windows依存）。typecheck/build成功、Linux ARM64 binaryの`--version`は`noulint 0.1.0`。Biome lint `src/scripts/test`: 102 files、0 errors。変更58 TypeScript filesのcheck: 0 errors（non-blocking warnings/infosあり）。全tree checkの40 formatter/import-order errorsは未変更31 filesのみで、JSON diagnosticsの`changedErrorFiles=[]`。一括修正していない。 |
+| Production CLI self-audit | exit 2。20 obligationsすべてERROR、questionsはgenerated-not-sent、HTTP requests 0、usage ledger `[]`、aggregation/certificate not-issued、出力fileなし。Jev budget超過によるfail-closed。詳しい実行時byte計測は[研究記録](decision-provider-research.md#2026-10-10-production-cli-self-audit)。 |
+| Current provider/model readiness | Jev manifest validationは`verified-adapter`、certificate readinessはfull self-auditまで`pending-evidence`。ClefとClef-flashはexperimental opt-in。 |
+| Core audit failures | 必須source、budget、response、snapshot、obligation、aggregationを確認できない場合はERROR。 |
+
+今回の限定API conformanceとproduction CLI self-auditの詳細は[研究記録](decision-provider-research.md#2026-10-10-production-adapter-api-verification)と[自己監査記録](decision-provider-research.md#2026-10-10-production-cli-self-audit)に記録しました。API verificationはretryなし7 POST、既知usage input 1,391 / output 71、unknown 2、diagnostic 1件は未記録です。CLI self-auditはexit 2、20 obligationsすべてERROR、questionsはgenerated-not-sent、HTTP 0、usage ledger `[]`、aggregation/certificate not-issuedで、出力fileはありませんでした。Jev manifest validationは`verified-adapter`ですがcertificate readinessは`pending-evidence`です。full self-auditは未達で、Noulint coreのproduction readinessは未承認です。残る条件はrule semanticsを保つ正当なcontext/dependency計画、または十分なconformant bindingです。暗黙のsource partitioningやbudget緩和は行いません。小規模CLI fixture用の`git init`は実行toolに拒否され未実施で、offline certificate testとは区別します。rootはdocumentation完了後に最終コード監査を再実行します。

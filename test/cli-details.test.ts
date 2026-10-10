@@ -1,24 +1,18 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { NoulQuestion } from "@/src/type/review/request.ts";
-
 import { main } from "@/src/cli/cli.ts";
-import { runReview } from "@/src/review/review.ts";
 import type { ReviewOutcome } from "@/src/review/review.ts";
+import { runReview } from "@/src/review/review.ts";
+import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type { ReviewFileContext } from "@/src/type/review/source.ts";
-import {
-    withoutApiCredentials,
-} from "@/test/cli-test-helpers.ts";
-import {
-    runGit,
-    withTemporaryRepository,
-} from "@/test/git-test-helpers.ts";
+import { withoutApiCredentials } from "@/test/cli-test-helpers.ts";
+import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
 const API_KEY = "cli-details-test-key";
 const API_URL = "https://api.typesafe.ai/v1/systemone";
-const MODEL = "cli-details-test-model";
+const MODEL = "jev-1.13.0";
 const PRIVATE_CODE = "DETAIL_PRIVATE_CODE_SENTINEL";
 const PRIVATE_STATE = "DETAIL_PRIVATE_STATE_SENTINEL";
 
@@ -87,9 +81,16 @@ const testEnvironment = (): NodeJS.ProcessEnv => ({
     TYPESAFE_API_KEY: API_KEY,
 });
 
-const argsFor = (cwd: string, ...options: string[]) => ["--cwd", cwd, ...options];
+const argsFor = (cwd: string, ...options: string[]) => [
+    "--cwd",
+    cwd,
+    ...options,
+];
 
-const changeTrackedFile = (cwd: string, content = "export const tracked = 2;\n") => {
+const changeTrackedFile = (
+    cwd: string,
+    content = "export const tracked = 2;\n",
+) => {
     writeFileSync(join(cwd, "tracked.ts"), content);
 };
 
@@ -98,13 +99,16 @@ const reviewResponse = (
     { baseline = {}, detail = 0.2 }: ResponseOptions = {},
 ) => {
     const answers = Object.fromEntries(
-        Object.keys(request.questions).map((id) => [
-            id,
-            {
-                type: "noul" as const,
-                noul: id.includes(":") ? detail : (baseline[id] ?? 0.2),
-            },
-        ] as const),
+        Object.keys(request.questions).map(
+            (id) =>
+                [
+                    id,
+                    {
+                        type: "noul" as const,
+                        noul: id.includes(":") ? detail : (baseline[id] ?? 0.2),
+                    },
+                ] as const,
+        ),
     );
 
     return Response.json({
@@ -211,7 +215,9 @@ const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
 
     expect(run.outcomes).toEqual([{ status: "BLOCK", exitCode: 1 }]);
     expect(run.requests).toHaveLength(2);
-    expect(run.requests.map(({ url, authorization }) => [url, authorization])).toEqual([
+    expect(
+        run.requests.map(({ url, authorization }) => [url, authorization]),
+    ).toEqual([
         [API_URL, `Bearer ${API_KEY}`],
         [API_URL, `Bearer ${API_KEY}`],
     ]);
@@ -223,9 +229,9 @@ const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
         "diff --git a/tracked.ts b/tracked.ts",
     );
     expect(Object.keys(detail.questions)).toEqual([
-        "F03_EFFECT_SEPARATION:c1",
         "F01_SHARED_MUTABLE_STATE:c1",
         "F02_MUTATION_SCOPE:c1",
+        "F03_EFFECT_SEPARATION:c1",
     ]);
     for (const [rule, question] of Object.entries(FULL_QUESTIONS)) {
         expect(questionInstructions(detail, `${rule}:c1`)).toContain(
@@ -233,17 +239,23 @@ const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
         );
     }
 
-    expect(run.output.all.filter((line) => line.startsWith("Original:"))).toEqual([
+    expect(
+        run.output.all.filter((line) => line.startsWith("Original:")),
+    ).toEqual([
         "Original: BLOCK F03_EFFECT_SEPARATION; p=0.950",
         "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.840",
         "Original: WARN F02_MUTATION_SCOPE; p=0.780",
     ]);
-    expect(run.output.log.filter((line) => line.startsWith("Question:"))).toEqual([
+    expect(
+        run.output.log.filter((line) => line.startsWith("Question:")),
+    ).toEqual([
         `Question: ${FULL_QUESTIONS.F03_EFFECT_SEPARATION}`,
         `Question: ${FULL_QUESTIONS.F01_SHARED_MUTABLE_STATE}`,
         `Question: ${FULL_QUESTIONS.F02_MUTATION_SCOPE}`,
     ]);
-    expect(run.output.log.filter((line) => line.startsWith("Related candidate:"))).toEqual([
+    expect(
+        run.output.log.filter((line) => line.startsWith("Related candidate:")),
+    ).toEqual([
         'Related candidate: "tracked.ts":1-1 (old index)',
         'Related candidate: "tracked.ts":1-1 (new working tree)',
         'Related candidate: "tracked.ts":1-1 (old index)',
@@ -251,13 +263,17 @@ const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
         'Related candidate: "tracked.ts":1-1 (old index)',
         'Related candidate: "tracked.ts":1-1 (new working tree)',
     ]);
-    expect(run.output.log.filter((line) => line.startsWith("  Local result:"))).toEqual([
+    expect(
+        run.output.log.filter((line) => line.startsWith("  Local result:")),
+    ).toEqual([
         "  Local result: WARN; p=0.840",
         "  Local result: WARN; p=0.840",
         "  Local result: WARN; p=0.840",
     ]);
     expect(run.output.all).toContain("PASS      F04_EFFECT_LOCALITY: 0.200");
-    expect(run.output.all.some((line) => line.includes("Original: PASS"))).toBe(false);
+    expect(run.output.all.some((line) => line.includes("Original: PASS"))).toBe(
+        false,
+    );
     expect(run.output.log).toContain(
         "Details: 3 selected / 3 eligible; 0 omitted by count.",
     );
@@ -296,9 +312,9 @@ test("a numeric limit selects only the highest judgment and counts omitted ones"
     expect(Object.keys(callAt(run, 1).payload.questions)).toEqual([
         "F03_EFFECT_SEPARATION:c1",
     ]);
-    expect(run.output.all.filter((line) => line.startsWith("Original:"))).toEqual([
-        "Original: BLOCK F03_EFFECT_SEPARATION; p=0.950",
-    ]);
+    expect(
+        run.output.all.filter((line) => line.startsWith("Original:")),
+    ).toEqual(["Original: BLOCK F03_EFFECT_SEPARATION; p=0.950"]);
     expect(run.output.log).toContain(
         "Details: 1 selected / 3 eligible; 2 omitted by count.",
     );
@@ -309,10 +325,7 @@ test("zero details preserves baseline output and request while local findings do
         changeTrackedFile(cwd);
         return captureMainScenarios(
             cwd,
-            [
-                { args: argsFor(cwd) },
-                { args: argsFor(cwd, "--details", "0") },
-            ],
+            [{ args: argsFor(cwd) }, { args: argsFor(cwd, "--details", "0") }],
             (request) =>
                 reviewResponse(request, {
                     baseline: { F01_SHARED_MUTABLE_STATE: 0.8 },
@@ -326,7 +339,9 @@ test("zero details preserves baseline output and request while local findings do
     ]);
     expect(run.requests).toHaveLength(2);
     expect(callAt(run, 0).body).toBe(callAt(run, 1).body);
-    expect(run.requests.map(({ url, authorization }) => [url, authorization])).toEqual([
+    expect(
+        run.requests.map(({ url, authorization }) => [url, authorization]),
+    ).toEqual([
         [API_URL, `Bearer ${API_KEY}`],
         [API_URL, `Bearer ${API_KEY}`],
     ]);
@@ -346,7 +361,7 @@ test("zero details preserves baseline output and request while local findings do
     expect(report).toEqual([]);
     expect(reports).toHaveLength(2);
     expect(reports[0]).toEqual(reports[1]);
-    expect(reports[0]).toContain("Model: cli-details-test-model");
+    expect(reports[0]).toContain("Model: jev-1.13.0");
     expect(reports[0]).toContain(
         "Evaluation usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=0",
     );
@@ -356,8 +371,12 @@ test("zero details preserves baseline output and request while local findings do
     expect(reports[0]).toContain(
         "Total provider usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=0",
     );
-    expect(run.output.all.some((line) => line.startsWith("DETAIL "))).toBe(false);
-    expect(run.output.all.some((line) => line.startsWith("Details:"))).toBe(false);
+    expect(run.output.all.some((line) => line.startsWith("DETAIL "))).toBe(
+        false,
+    );
+    expect(run.output.all.some((line) => line.startsWith("Details:"))).toBe(
+        false,
+    );
 });
 
 test("a local BLOCK does not turn a usual WARN into a failing gate", async () => {
@@ -416,9 +435,9 @@ test("a local PASS does not clear a usual BLOCK", async () => {
     expect(run.output.warn).toContain(
         "Location status: no related location was identified.",
     );
-    expect(run.output.log.some((line) => line.startsWith("  Local result:"))).toBe(
-        false,
-    );
+    expect(
+        run.output.log.some((line) => line.startsWith("  Local result:")),
+    ).toBe(false);
 });
 
 test("main rejects a few invalid detail forms before HTTP", async () => {
@@ -452,7 +471,7 @@ test("main rejects a few invalid detail forms before HTTP", async () => {
     expect(run.output.all).toEqual([]);
 });
 
-test("a detail API failure retains the normal report and question without leaking request data", async () => {
+test("a detail API failure publishes no normal report or certificate and hides request data", async () => {
     const run = await withTemporaryRepository((cwd) => {
         changeTrackedFile(cwd, `export const marker = "${PRIVATE_CODE}";\n`);
         return captureMainScenarios(
@@ -475,32 +494,31 @@ test("a detail API failure retains the normal report and question without leakin
         );
     });
 
-    expect(run.outcomes).toEqual([
+    const outcome = run.outcomes[0];
+    if (outcome?.status !== "ERROR")
+        throw new Error("Expected detail audit failure.");
+    expect(outcome.usageAttempts).toHaveLength(2);
+    expect(run.outcomes).toMatchObject([
         {
             status: "ERROR",
             exitCode: 2,
-            message: "Review request failed: Detail review request failed.",
+            message:
+                "Detail audit is incomplete; no certificate or normal verdict was published.",
         },
     ]);
     expect(run.requests).toHaveLength(2);
     expect(Object.keys(callAt(run, 1).payload.questions)).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
     ]);
-    expect(run.output.warn).toContain(
-        "WARN      F01_SHARED_MUTABLE_STATE: 0.800",
-    );
-    expect(run.output.all).toContain(
-        `Question: ${FULL_QUESTIONS.F01_SHARED_MUTABLE_STATE}`,
-    );
-    expect(run.output.error).toContain(
-        "Local detail API failed; raw error details are omitted.",
-    );
-    expect(run.output.log).toContain(
-        "Details: 1 selected / 1 eligible; 0 omitted by count.",
-    );
-    expect(run.output.log.at(-1)).toBe(
-        "Overall total provider usage: known usage requests=1, known input=7, known output=3 tokens; unknown usage requests=1",
-    );
+    expect(
+        run.output.all.some(
+            (line) =>
+                line.startsWith("Original:") ||
+                line.startsWith("Question:") ||
+                line.startsWith("DETAIL "),
+        ),
+    ).toBe(false);
+    expect(run.output.all).not.toContain("Audit integrity: verified");
     const displayed = `${JSON.stringify(run.outcomes)}\n${run.output.all.join("\n")}`;
     expect(displayed).not.toContain(API_KEY);
     expect(displayed).not.toContain(PRIVATE_CODE);
@@ -510,25 +528,27 @@ test("a detail API failure retains the normal report and question without leakin
 test("an incomplete normal response is ERROR and never starts details", async () => {
     const run = await withTemporaryRepository((cwd) => {
         changeTrackedFile(cwd);
-        return captureMainScenarios(cwd, [{ args: argsFor(cwd, "--details=all") }], () =>
-            Response.json({
-                answers: { F01_SHARED_MUTABLE_STATE: { type: "noul", noul: 0.1 } },
-                model: MODEL,
-                usage: { input_tokens: 7, output_tokens: 3 },
-            }),
+        return captureMainScenarios(
+            cwd,
+            [{ args: argsFor(cwd, "--details=all") }],
+            () =>
+                Response.json({
+                    answers: {
+                        F01_SHARED_MUTABLE_STATE: { type: "noul", noul: 0.1 },
+                    },
+                    model: MODEL,
+                    usage: { input_tokens: 7, output_tokens: 3 },
+                }),
         );
     });
-    expect(run.outcomes).toEqual([{
-        status: "ERROR",
-        exitCode: 2,
-        message: "Review request failed: Review response answer IDs do not match the request.",
-    }]);
+    expect(run.outcomes[0]?.status).toBe("ERROR");
+    expect(run.outcomes[0]?.exitCode).toBe(2);
     expect(run.requests).toHaveLength(1);
     expect(run.output.all.join("\n")).not.toContain("PASS");
     expect(run.output.all.join("\n")).not.toContain("DETAIL");
 });
 
-test("an unmatched detail response is an error and keeps the original question", async () => {
+test("an unmatched detail response is an error and publishes no normal report", async () => {
     const run = await withTemporaryRepository((cwd) => {
         changeTrackedFile(cwd);
         return captureMainScenarios(
@@ -538,7 +558,10 @@ test("an unmatched detail response is an error and keeps the original question",
                 Object.keys(request.questions).some((id) => id.includes(":"))
                     ? Response.json({
                           answers: {
-                              "F99_UNREQUESTED:c1": { type: "noul", noul: 0.61 },
+                              "F99_UNREQUESTED:c1": {
+                                  type: "noul",
+                                  noul: 0.61,
+                              },
                           },
                           model: MODEL,
                           usage: { input_tokens: 7, output_tokens: 3 },
@@ -549,26 +572,31 @@ test("an unmatched detail response is an error and keeps the original question",
         );
     });
 
-    expect(run.outcomes).toEqual([
+    const outcome = run.outcomes[0];
+    if (outcome?.status !== "ERROR")
+        throw new Error("Expected detail audit failure.");
+    expect(outcome.usageAttempts).toHaveLength(2);
+    expect(run.outcomes).toMatchObject([
         {
             status: "ERROR",
             exitCode: 2,
-            message: "Review request failed: Detail review request failed.",
+            message:
+                "Detail audit is incomplete; no certificate or normal verdict was published.",
         },
     ]);
     expect(run.requests).toHaveLength(2);
     expect(Object.keys(callAt(run, 1).payload.questions)).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
     ]);
-    expect(run.output.all).toContain(
-        "Original: WARN F01_SHARED_MUTABLE_STATE; p=0.800",
-    );
-    expect(run.output.all).toContain(
-        `Question: ${FULL_QUESTIONS.F01_SHARED_MUTABLE_STATE}`,
-    );
-    expect(run.output.error).toContain(
-        "Local detail API failed; raw error details are omitted.",
-    );
+    expect(
+        run.output.all.some(
+            (line) =>
+                line.startsWith("Original:") ||
+                line.startsWith("Question:") ||
+                line.startsWith("DETAIL "),
+        ),
+    ).toBe(false);
+    expect(run.output.all).not.toContain("Audit integrity: verified");
 });
 
 test("staged detail locations use HEAD and index snapshots, not later worktree content", async () => {
@@ -610,18 +638,18 @@ test("staged detail locations use HEAD and index snapshots, not later worktree c
     expect(baseline.state.source_context?.[0]?.content).not.toContain(
         "WORKTREE_SNAPSHOT_MARKER",
     );
-    expect(questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
-        '"tracked.ts" (old, lines 1-1)',
-    );
-    expect(questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
-        '"tracked.ts" (new, lines 1-2)',
-    );
-    expect(questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1")).toContain(
-        '+const indexSnapshot = "INDEX_SNAPSHOT_MARKER";',
-    );
-    expect(questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1")).not.toContain(
-        "WORKTREE_SNAPSHOT_MARKER",
-    );
+    expect(
+        questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain('"tracked.ts" (old, lines 1-1)');
+    expect(
+        questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain('"tracked.ts" (new, lines 1-2)');
+    expect(
+        questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain('+const indexSnapshot = "INDEX_SNAPSHOT_MARKER";');
+    expect(
+        questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).not.toContain("WORKTREE_SNAPSHOT_MARKER");
     expect(run.output.log).toContain(
         'Related candidate: "tracked.ts":1-1 (old HEAD)',
     );
@@ -631,9 +659,12 @@ test("staged detail locations use HEAD and index snapshots, not later worktree c
     expect(run.output.all.join("\n")).not.toContain("WORKTREE_SNAPSHOT_MARKER");
 });
 
-test("textconv-marked changes keep the normal gate and skip detail HTTP", async () => {
+test("textconv-marked changes retain detail evidence from the supplied source snapshot", async () => {
     const run = await withTemporaryRepository((cwd) => {
-        writeFileSync(join(cwd, ".gitattributes"), "tracked.ts diff=noulint-textconv\n");
+        writeFileSync(
+            join(cwd, ".gitattributes"),
+            "tracked.ts diff=noulint-textconv\n",
+        );
         runGit(cwd, ["add", ".gitattributes"]);
         runGit(cwd, ["config", "diff.noulint-textconv.textconv", "cat"]);
         changeTrackedFile(cwd);
@@ -649,16 +680,29 @@ test("textconv-marked changes keep the normal gate and skip detail HTTP", async 
     });
 
     expect(run.outcomes).toEqual([{ status: "PASS", exitCode: 0 }]);
-    expect(run.requests).toHaveLength(1);
-    expect(run.output.all).toContain(
-        `Question: ${FULL_QUESTIONS.F01_SHARED_MUTABLE_STATE}`,
+    expect(run.requests).toHaveLength(2);
+    const baseline = callAt(run, 0).payload;
+    const detail = callAt(run, 1).payload;
+    expect(baseline.state.review_source).toBe("diff");
+    expect(baseline.state.source_context?.[0]?.content).toBe(
+        "export const tracked = 2;\n",
     );
-    expect(run.output.warn).toContain(
-        "Location status: unsupported input; no related location was identified.",
+    expect(Object.keys(detail.questions)).toEqual([
+        "F01_SHARED_MUTABLE_STATE:c1",
+    ]);
+    expect(
+        questionInstructions(detail, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain(
+        `Original review question:\n${FULL_QUESTIONS.F01_SHARED_MUTABLE_STATE}`,
     );
-    expect(run.output.log.at(-1)).toBe(
+    expect(run.output.log).toContain(
         "Details: 1 selected / 1 eligible; 0 omitted by count.",
     );
+    expect(
+        run.output.all.filter((line) =>
+            line.startsWith("Audit integrity: verified;"),
+        ),
+    ).toHaveLength(2);
 });
 
 test("no targets and all-PASS reviews do not make extra requests", async () => {
@@ -695,7 +739,7 @@ test("no targets and all-PASS reviews do not make extra requests", async () => {
     );
 });
 
-test("project details exclude ignored and sensitive files from sent context and output", async () => {
+test("project audit explains exclusions without sending sensitive or ignored source", async () => {
     const run = await withTemporaryRepository((cwd) => {
         writeFileSync(join(cwd, ".gitignore"), "ignored.ts\n");
         writeFileSync(join(cwd, "ignored.ts"), "IGNORED_SOURCE_SENTINEL\n");
@@ -719,20 +763,20 @@ test("project details exclude ignored and sensitive files from sent context and 
         );
     });
 
-    expect(run.outcomes).toEqual([{ status: "PASS", exitCode: 0 }]);
+    expect(run.outcomes[0]?.status).toBe("PASS");
+    expect(run.outcomes[0]?.exitCode).toBe(0);
     expect(run.requests).toHaveLength(2);
-    for (const { payload } of run.requests) {
-        const state = payload.state;
-        expect(state.review_paths).not.toContain("ignored.ts");
-        expect(state.review_paths).not.toContain(".env");
-        expect(state.review_paths).not.toContain("secrets/token.ts");
-        const sentSource = JSON.stringify(
-            state.project_source ?? state.source_context ?? [],
-        );
-        expect(sentSource).not.toContain("IGNORED_SOURCE_SENTINEL");
-        expect(sentSource).not.toContain("SENSITIVE_ENV_SENTINEL");
-        expect(sentSource).not.toContain("SENSITIVE_PATH_SENTINEL");
-    }
+    expect(
+        run.output.all.some((line) =>
+            line.startsWith("Audit integrity: verified"),
+        ),
+    ).toBe(true);
+    const transmitted = JSON.stringify(
+        run.requests.map(({ payload }) => payload),
+    );
+    expect(transmitted).not.toContain("IGNORED_SOURCE_SENTINEL");
+    expect(transmitted).not.toContain("SENSITIVE_ENV_SENTINEL");
+    expect(transmitted).not.toContain("SENSITIVE_PATH_SENTINEL");
     const displayed = `${JSON.stringify(run.outcomes)}\n${run.output.all.join("\n")}`;
     expect(displayed).not.toContain("IGNORED_SOURCE_SENTINEL");
     expect(displayed).not.toContain("SENSITIVE_ENV_SENTINEL");

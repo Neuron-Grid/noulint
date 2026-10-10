@@ -24,20 +24,22 @@ Options:
   --details <N|all>  Show up to N non-PASS judgments, or all non-PASS
                      judgments (all excludes PASS). 0 disables extra
                      evaluation. N is a judgment count, not an API request cap.
+  --certificate <path>  Publish a new JSON certificate bundle outside the repository
+  --experimental-provider  Explicitly allow an experimental provider (not production-ready)
   -h, --help        Show this help
   --version         Show the Noulint version
 
-By default, use TYPESAFE_API_KEY with https://api.typesafe.ai (jev-latest).
+By default, use TYPESAFE_API_KEY with https://api.typesafe.ai (pinned jev-1.13.0).
 To change the endpoint, set NOULINT_API_URL (HTTPS base URL) and NOULINT_API_KEY.
 Custom endpoints must support the TypeSafe API; redirects are not followed.
 NOULINT_PROVIDER selects typesafe (default) or cloudflare; credentials never select it.
 Cloudflare uses CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and optional
 NOULINT_CLOUDFLARE_MODEL=clef|clef-flash (default clef). Do not combine it with
-NOULINT_API_URL or NOULINT_API_KEY. Clef uses multiple billable integrity probes.
-Usage reports separate evaluation and integrity/conformance requests and tokens,
-then show the total provider-reported usage. Unverified, saturated, or incomplete
-audits return ERROR, not a partial verdict.
-Integrity checks do not guarantee model accuracy or arbitrary server preprocessing.
+NOULINT_API_URL or NOULINT_API_KEY. Clef requires --experimental-provider.
+All providers use the same snapshot, rule/question, obligation, context, evaluation,
+aggregation, and certificate checks. Oversized contexts return ERROR before HTTP;
+there is no automatic source partitioning. Usage counters never prove input coverage.
+Certificates separate model accuracy, audit completeness, and provider readiness.
 Environment files are not loaded automatically. No automatic provider fallback.
 Review targets resolve to a Git root containing a .git directory or file.
 Git ignore rules apply to all diff and source content, including tracked files.
@@ -45,12 +47,13 @@ Sensitive paths, generated files, dependency metadata, and binaries are also
 excluded from source context, but can still appear in non-ignored diffs.
 `;
 
-
 type ParseState = {
     targetCwd?: string;
     source: ReviewSourceName;
     sourceSelected: boolean;
     details?: ReviewDetailLimit;
+    certificatePath?: string;
+    experimentalOptIn?: boolean;
 };
 
 type StateUpdate =
@@ -122,6 +125,12 @@ const completedOptions = (
         cwd: state.targetCwd ?? defaultCwd,
         source: state.source,
         ...(state.details === undefined ? {} : { details: state.details }),
+        ...(state.certificatePath === undefined
+            ? {}
+            : { certificatePath: state.certificatePath }),
+        ...(state.experimentalOptIn === undefined
+            ? {}
+            : { experimentalOptIn: state.experimentalOptIn }),
     },
 });
 
@@ -162,6 +171,33 @@ const parseRemaining = (
         return update.ok
             ? parseRemaining(args, index + 1, update.state, defaultCwd)
             : update;
+    }
+
+    if (argument === "--experimental-provider") {
+        if (state.experimentalOptIn !== undefined)
+            return failure("Specify --experimental-provider only once.");
+        return parseRemaining(
+            args,
+            index + 1,
+            { ...state, experimentalOptIn: true },
+            defaultCwd,
+        );
+    }
+
+    const inlineCertificate = optionValue(argument, "--certificate");
+    if (argument === "--certificate" || inlineCertificate !== undefined) {
+        if (state.certificatePath !== undefined)
+            return failure("Specify --certificate only once.");
+        const separate = argument === "--certificate";
+        const path = separate ? args[index + 1] : inlineCertificate;
+        if (!path || (separate && path.startsWith("-")))
+            return failure("--certificate requires a path.");
+        return parseRemaining(
+            args,
+            index + (separate ? 2 : 1),
+            { ...state, certificatePath: path },
+            defaultCwd,
+        );
     }
 
     const inlineDetails = optionValue(argument, "--details");

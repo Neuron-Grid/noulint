@@ -1,3 +1,5 @@
+import type { MeceCertificate } from "@/src/review/mece.ts";
+
 type ReviewAnswer = {
     noul: number;
 };
@@ -46,6 +48,8 @@ export type DecisionEvidence = {
 };
 
 export type ReviewResult = {
+    /** Constructed only after the provider-independent audit chain is complete. */
+    certificate?: MeceCertificate;
     evidence?: DecisionEvidence;
     requestEvidence?: readonly {
         questionIds: readonly string[];

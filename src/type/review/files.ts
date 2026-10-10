@@ -8,13 +8,58 @@ export type SourceContextLimits = {
     maxTotalBytes: number;
 };
 
+export type ReviewDirectoryIdentity = {
+    path: string;
+    dev: string;
+    ino: string;
+    mode: string;
+    mtimeNs: string;
+    ctimeNs: string;
+};
+
+export type ReviewFileVersionIdentity = {
+    dev: string;
+    ino: string;
+    mode: string;
+    size: string;
+    mtimeNs: string;
+    ctimeNs: string;
+};
+
+export type ReviewFileSystemIdentity = ReviewFileVersionIdentity & {
+    kind: "filesystem";
+    fileType: "file" | "symbolic-link" | "directory" | "other";
+    ancestors: readonly ReviewDirectoryIdentity[];
+};
+
+export type ReviewGitFileIdentity = {
+    kind: "git";
+    mode: string;
+    objectId: string;
+    stage: number;
+};
+
+export type ReviewFileIdentity =
+    | ReviewFileSystemIdentity
+    | ReviewGitFileIdentity;
+
+export type ReviewFileExclusion = {
+    path: string;
+    reason: "sensitive" | "generated" | "binary" | "unsupported" | "read-error";
+    detail?: string;
+    identity?: ReviewFileIdentity;
+    contentHash?: string;
+};
+
 export type ReviewableFile = {
     path: string;
     content: Buffer;
+    identity?: ReviewFileIdentity;
 };
 
 export type ReviewableFiles = {
     files: ReviewableFile[];
+    exclusions: ReviewFileExclusion[];
     skippedSensitive: string[];
     skippedGenerated: string[];
     skippedUnsupported: SkippedReviewFile[];
@@ -24,10 +69,18 @@ export type ReviewFileCollectionDependencies = {
     readFile: ReviewFileReader;
     isSensitivePath: (path: string) => boolean;
     isGeneratedPath: (path: string) => boolean;
+    captureIdentity?: (
+        path: string,
+        cwd: string,
+    ) => ReviewFileIdentity | undefined;
 };
 
 export type ReviewFileReadResult =
-    | { kind: "content"; content: Buffer }
+    | {
+          kind: "content";
+          content: Buffer;
+          identity?: ReviewFileIdentity;
+      }
     | {
           kind: "unsupported";
           reason: ReviewFileUnsupportedReason;
@@ -37,4 +90,5 @@ export type ReviewFileReadResult =
 export type ReviewFileReader = (
     path: string,
     cwd: string,
+    expectedIdentity?: ReviewFileIdentity,
 ) => ReviewFileReadResult;

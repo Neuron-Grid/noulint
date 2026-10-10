@@ -1,17 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
+import { createReviewRequest } from "@/src/review/client.ts";
+import { ProviderUsageError } from "@/src/review/decision.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
+import { PROJECT_QUESTIONS, QUESTIONS } from "@/src/review/rules.ts";
+import type { ReviewInput } from "@/src/review/source.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
-
-import { createReviewRequest } from "@/src/review/client.ts";
-import { InputLimitError, ProviderUsageError, RequestBodyLimitError } from "@/src/review/decision.ts";
-import { createClefTestTransport } from "./clef-test-helpers.ts";
-import { parseClefResponse } from "@/src/review/providers/clef-integrity.ts";
-import {
-    PROJECT_QUESTIONS,
-    QUESTIONS,
-} from "@/src/review/rules.ts";
-import { runReviewRequest } from "@/src/review/request.ts";
-import type { ReviewInput } from "@/src/review/source.ts";
 
 const labels = {
     change: "git diff",
@@ -22,7 +16,7 @@ const labels = {
 
 const response = {
     answers: completeReviewAnswers(),
-    model: "mock-model",
+    model: "jev-1.13.0",
     usage: { input_tokens: 1, output_tokens: 1 },
 };
 
@@ -44,47 +38,110 @@ type RequestPayload = {
 };
 
 for (const scenario of [
-    { status: 413, code: 5021, errorClass: InputLimitError },
-    { status: 413, code: 3006, errorClass: RequestBodyLimitError },
-    { status: 503, code: 1000, errorClass: ProviderUsageError },
+    { status: 413, code: 5021 },
+    { status: 413, code: 3006 },
+    { status: 503, code: 1000 },
 ]) {
-    test(`failed second Clef question batch preserves first-batch usage (${scenario.status}/${scenario.code})`, async () => {
-        const transport = createClefTestTransport();
+    test(`failed second CLEF capability batch preserves first-batch usage (${scenario.status}/${scenario.code})`, async () => {
         const known: Array<{ inputTokens: number; outputTokens: number }> = [];
+        const questionBatchSizes: number[] = [];
         const request = createReviewRequest({
             provider: {
                 name: "cloudflare",
                 accountId: "0123456789abcdef0123456789abcdef",
                 apiToken: "batch-usage-fixture-token",
             },
-            fetch: async (url, init) => {
-                const body: { questions: Record<string, NoulQuestion> } = JSON.parse(String(init?.body));
-                if (Object.keys(body.questions).length === 1) {
-                    return Response.json({ errors: [{ code: scenario.code }] }, { status: scenario.status });
+            experimentalOptIn: true,
+            fetch: async (_url, init) => {
+                const body: {
+                    model: string;
+                    questions: Record<string, NoulQuestion>;
+                } = JSON.parse(String(init?.body));
+                const questionIds = Object.keys(body.questions);
+                questionBatchSizes.push(questionIds.length);
+                if (questionBatchSizes.length === 2) {
+                    return Response.json(
+                        { errors: [{ code: scenario.code }] },
+                        { status: scenario.status },
+                    );
                 }
-                const response = await transport.fetch(url, init);
-                const observed = parseClefResponse(await response.clone().text(), "clef", Object.keys(body.questions));
-                known.push({ inputTokens: observed.usage.input_tokens, outputTokens: observed.usage.output_tokens });
-                return response;
+                const inputTokens = 100 + JSON.stringify(body.questions).length;
+                const answers = Object.fromEntries(
+                    questionIds.map((id) => [id, { type: "noul", noul: 0.25 }]),
+                );
+                known.push({ inputTokens, outputTokens: 1 });
+                return Response.json({
+                    success: true,
+                    errors: [],
+                    messages: [],
+                    result: {
+                        model: body.model,
+                        answers,
+                        usage: { input_tokens: inputTokens, output_tokens: 1 },
+                    },
+                });
             },
         });
         const input: ReviewInput = {
-            source: "project", labels, diff: "", changedPaths: ["file.ts"], reviewablePaths: ["file.ts"],
-            sourceContext: [{ path: "file.ts", content: "export const n = 1;\n", truncated: false }],
-            skippedSensitive: [], skippedGenerated: [], skippedUnsupported: [],
+            source: "project",
+            labels,
+            diff: "",
+            changedPaths: ["file.ts"],
+            reviewablePaths: ["file.ts"],
+            sourceContext: [
+                {
+                    path: "file.ts",
+                    content: "export const n = 1;\n",
+                    truncated: false,
+                },
+            ],
+            skippedSensitive: [],
+            skippedGenerated: [],
+            skippedUnsupported: [],
         };
-        const questions = Object.fromEntries(Array.from({ length: 65 }, (_, index) => [
-            `rule-${index}`, { type: "noul" as const, instructions: "Does the code violate the rule?" },
-        ]));
+        const questions = Object.fromEntries(
+            Array.from({ length: 65 }, (_, index) => [
+                `rule-${index}`,
+                {
+                    type: "noul" as const,
+                    instructions: "Does the code violate the rule?",
+                },
+            ]),
+        );
         let failure: unknown;
-        try { await request(input, { partitioned: false }, { questionOverride: questions }); }
-        catch (error) { failure = error; }
-        expect(failure).toBeInstanceOf(scenario.errorClass);
-        if (!(failure instanceof ProviderUsageError)) throw new Error("Expected sanitized provider usage failure.");
-        expect(known.length).toBeGreaterThan(1);
-        expect(failure.usage.filter((entry) => !("status" in entry)).map(({ inputTokens, outputTokens }) => ({ inputTokens, outputTokens }))).toEqual(known);
-        expect(failure.usage.at(-1)).toEqual({ stage: "actual-1", kind: "integrity", status: scenario.status });
-        expect(failure.usage.every((entry) => entry.kind === "integrity")).toBe(true);
+        try {
+            await request(
+                input,
+                { partitioned: false },
+                { questionOverride: questions },
+            );
+        } catch (error) {
+            failure = error;
+        }
+        expect(failure).toBeInstanceOf(ProviderUsageError);
+        if (!(failure instanceof ProviderUsageError))
+            throw new Error("Expected a sanitized MECE provider failure.");
+        expect(
+            questionBatchSizes.toSorted((left, right) => left - right),
+        ).toEqual([1, 64]);
+        expect(known).toHaveLength(1);
+        expect(
+            failure.usage
+                .filter((entry) => !("status" in entry))
+                .map(({ inputTokens, outputTokens }) => ({
+                    inputTokens,
+                    outputTokens,
+                })),
+        ).toEqual(known);
+        expect(failure.usage.at(-1)).toEqual({
+            stage: "attempt-2",
+            kind: "integrity",
+            status: scenario.status,
+        });
+        expect(failure.usage.map(({ kind }) => kind)).toEqual([
+            "evaluation",
+            "integrity",
+        ]);
     });
 }
 
@@ -122,9 +179,14 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
     ): Promise<Response> => {
         const request: RequestPayload = JSON.parse(String(init?.body));
         requests.push(request);
-        return Response.json(requests.length === 3
-            ? { ...response, answers: { DETAIL_OVERRIDE: { type: "noul", noul: 0.2 } } }
-            : response);
+        return Response.json(
+            requests.length === 3
+                ? {
+                      ...response,
+                      answers: { DETAIL_OVERRIDE: { type: "noul", noul: 0.2 } },
+                  }
+                : response,
+        );
     };
     const diff = "diff --git a/file.ts b/file.ts\n@@ -1 +1 @@\n-old\n+new\n";
     const diffInput: ReviewInput = {
@@ -156,16 +218,20 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
     };
 
     try {
-        expect(await runReviewRequest({
-            input: diffInput,
-            apiKey: "test-api-key",
-            fetch,
-        })).toEqual({ status: "PASS", exitCode: 0 });
-        expect(await runReviewRequest({
-            input: projectInput,
-            apiKey: "test-api-key",
-            fetch,
-        })).toEqual({ status: "PASS", exitCode: 0 });
+        expect(
+            await runReviewRequest({
+                input: diffInput,
+                apiKey: "test-api-key",
+                fetch,
+            }),
+        ).toEqual({ status: "PASS", exitCode: 0 });
+        expect(
+            await runReviewRequest({
+                input: projectInput,
+                apiKey: "test-api-key",
+                fetch,
+            }),
+        ).toEqual({ status: "PASS", exitCode: 0 });
 
         const detailQuestion = {
             DETAIL_OVERRIDE: {
@@ -180,22 +246,23 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
         });
         const detailResult = await request(
             projectInput,
-            { partitioned: true },
+            { partitioned: false },
             {
                 questionOverride: detailQuestion,
                 detailFocusPolicy: focusPolicy,
             },
         );
 
-        expect(detailResult).toEqual({
+        expect(detailResult).toMatchObject({
             answers: { DETAIL_OVERRIDE: { noul: 0.2 } },
-            model: "mock-model",
+            model: "jev-1.13.0",
             usage: { input_tokens: 1, output_tokens: 1 },
             usageBreakdown: {
                 evaluation: { requests: 1, input_tokens: 1, output_tokens: 1 },
                 integrity: { requests: 0, input_tokens: 0, output_tokens: 0 },
             },
         });
+        expect(detailResult.certificate?.integrity.status).toBe("verified");
 
         const diffRequest = requests[0];
         const projectRequest = requests[1];
@@ -204,10 +271,12 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
         expect(projectRequest).toBeDefined();
         expect(detailRequest).toBeDefined();
         if (!diffRequest || !projectRequest || !detailRequest) {
-            throw new Error("Expected all three review requests to be captured.");
+            throw new Error(
+                "Expected all three review requests to be captured.",
+            );
         }
 
-        expect(diffRequest.model).toBe("jev-latest");
+        expect(diffRequest.model).toBe("jev-1.13.0");
         expect(diffRequest.state).toEqual({
             task: "Review only the supplied git diff code change against the supplied Functional and SOLID design questions.",
             evaluation_policy: [
@@ -223,13 +292,15 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
             source_context: diffInput.sourceContext,
         });
         expect(diffRequest.questions).toEqual(QUESTIONS);
-        expect(diffRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions).toBe(
+        expect(
+            diffRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions,
+        ).toBe(
             "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
         );
         expect(diffRequest.state).not.toHaveProperty("review_scope");
         expect(diffRequest.state).not.toHaveProperty("project_source");
 
-        expect(projectRequest.model).toBe("jev-latest");
+        expect(projectRequest.model).toBe("jev-1.13.0");
         expect(projectRequest.state).toEqual({
             task: "Review the supplied project source against the supplied Functional and SOLID design questions.",
             evaluation_policy: [
@@ -244,7 +315,9 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
             project_source: projectInput.sourceContext,
         });
         expect(projectRequest.questions).toEqual(PROJECT_QUESTIONS);
-        expect(projectRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions).toBe(
+        expect(
+            projectRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions,
+        ).toBe(
             "Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
         );
         expect(projectRequest.state).not.toHaveProperty("git_diff");
@@ -252,8 +325,13 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
 
         expect(detailRequest.questions).toEqual(detailQuestion);
         expect(detailRequest.state.review_source).toBe("project");
-        expect(detailRequest.state.review_paths).toEqual(["file.ts", "other.ts"]);
-        expect(detailRequest.state.project_source).toEqual(projectInput.sourceContext);
+        expect(detailRequest.state.review_paths).toEqual([
+            "file.ts",
+            "other.ts",
+        ]);
+        expect(detailRequest.state.project_source).toEqual(
+            projectInput.sourceContext,
+        );
         expect(detailRequest.state.evaluation_policy).toContain(focusPolicy);
         expect(detailRequest.state.evaluation_policy).toContain(
             "Evaluate only the location candidate named in each detail question; use the supplied project source as full context, not as additional candidate locations.",

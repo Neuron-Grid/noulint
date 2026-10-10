@@ -1,8 +1,8 @@
-# 両サービスの回答は共有できるが、HTTPと入力上限は別に扱う
+# System One providerの調査根拠とreadiness
 
-現行方針は[Current decision: runtime integrity](#current-decision-runtime-integrity)です。Cloudflareによる正式な完全性保証は不要ですが、Noulint自身のSource / Rule / Evaluation / Aggregation検証は必須です。検証不能ならERRORにします。正式保証待ちの旧停止条件と、警告のみで続行する中間方針はどちらも撤回されました。2026-10-09のHosted校正では必要なplateauを確認できず、日次quotaで終了しました。通常accept、cache再確認、飽和拒否はHostedで未検証です。過去の日付付き記録は当時の調査結果として読み、現行状態は本書末尾を参照してください。
+現在の判断は[Current decision: runtime integrity](#current-decision-runtime-integrity)です。providerやmodelが監査完全性を定義することはありません。Noulint coreがsource、rule、question、obligation、context、evaluation、aggregation、certificateを検証し、不完全または不明ならERRORにします。production adapterの限定API conformance evidenceを[2026-10-10の記録](#2026-10-10-production-adapter-api-verification)へ追加しました。これは全体監査やproduction readinessの証拠ではありません。現在のJev bindingはbaseline eligibility、Cloudflareの2 modelはexperimental opt-inです。現行仕様は本書末尾と[provider設計](decision-providers.md)を参照してください。
 
-状態: 調査・実装判断の履歴。初回調査日: 2026-10-07、最新追記日: 2026-10-10。初回のコード参照基準は`599928e`の未コミット作業ツリーで、`405fe62`の再調査も日付付き履歴です。現行仕様は概要の冒頭、最新結果は本書末尾を参照してください。設計の概要は[decision-providers.md](decision-providers.md)、実装と検証の状態は[実装計画](decision-provider-implementation-plan.md)を参照してください。
+この文書には2026-10-07からの設計・調査履歴を残しています。初回のコード参照基準は`599928e`の未コミット作業ツリーで、`405fe62`と2026-10-09のHosted測定は以前の実装に対する時点別記録です。これらの過去の測定値を、現在のadapterのproduction evidenceとして扱わないでください。実装計画と時点別の検証は[実装計画](decision-provider-implementation-plan.md)を参照してください。
 
 ## 2026-10-07の調査方法と限界
 
@@ -311,39 +311,45 @@ CLI・公開API・無対象・分割・詳細の回帰を追加し、HTTP境界�
 
 ### Previous assumption
 
-当初はHosted RESTのreject on overflow、確実な切り詰め通知、または正確な入力予算の契約を必須としました。その後、完全性未検証を警告して続行する中間方針を採用しました。いずれも現在の要件ではありません。
+初期設計ではHosted RESTのreject-on-overflow、切り詰め通知、または正確な入力予算の契約を受け入れ条件にしました。その後、一時的に完全性の不明を警告として続行する案もありました。どちらも現在の仕様ではありません。
 
-### Current decision and reason for change
+### Evidence that changed the decision
 
-Cloudflareを信頼境界の外側に置き、Noulintが監査義務を定義・検査・追跡します。正式保証は待ちませんが、不完全な入力を推測で正常扱いすることも認めません。実装は[現行設計](decision-providers.md#runtime-audit-integrity)を参照してください。完全性とモデルの判断精度は別の問題です。
+2026-10-08に公式ClefとClef Flashのmodel page、Hosted REST schema、revisionを固定した公開実装を照合しました。schemaは長いstateを切り詰めると説明しますが、usageの計数位置、切り詰め方向、全入力の受理を保証していません。公開`encode_record`は質問とsystem文を先に用意し、残りへstateを入れます。公開`systemone`実装のusageは切り詰め後の入力列を数えます。これはHostedが同じ実装、tokenizer、上限を使う証拠ではありません。
 
-### Primary evidence
+2026-10-08の短い実API試験と2026-10-09の旧校正測定はRESTの応答形式や当時のusage挙動の記録です。通常入力のcoverageを証明せず、現在のadapterのproduction readinessも証明しません。測定の時刻、入力、未達条件は[履歴記録](#2026-10-09-hosted-calibration-and-current-verification-status)を参照してください。
 
-2026-10-08に公式Clef / Clef Flashモデルページ、両Hosted REST schema、上記revisionの公開実装を再確認しました。schemaは依然として`Long text state is truncated to fit the model's token limit.`と記載し、`usage.input_tokens`の計数位置や切り詰め方向を契約として定義していません。
+### Current decision
 
-公開`encode_record`は質問ID・instructions・criteriaとsystem/prefix/suffixを先に構築し、その予約量を引いた残りへ`state_ids[: max_length - fixed_length]`を収めます。stateの先頭を残し、末尾を切る実装です。`systemone`の`len(encoded.input_ids)`は切り詰め後の全入力列を数えます。このコードは動作仮説の根拠であって、Hostedが同一実装・tokenizer・上限を使う保証ではありません。65,536、16,384、262,144の各値から安全なstate budgetを導いていません。
+Noulint coreがproviderに依存せず監査完全性を定義します。providerはcanonical requestを処理するadapterです。Noulintは正式なCloudflare保証やusage counterだけを根拠にせず、sourceからcertificateまでのplanned/evaluated/aggregated obligationを決定的に照合します。確認できない監査はERRORにし、警告だけで通常判定へ進めません。
 
-### Implemented checks
+通常経路のCloudflare adapterは差分校正probeを送信しません。`createClefUsageDiagnostics`と`createClefUsageDiagnosticsEvaluator`は`kind: "usage-diagnostic"`、`completeness: "not-proven"`の診断結果を返し、通常の`ReviewResult`やverified evidenceではありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。これらは通常のprovider registry経路ではありません。usageはattemptと費用追跡のaudit metadataで、model-visible coverageの証明ではありません。完全性とmodel judgmentのaccuracyは別々に扱います。
 
-同一質問集合で空baseline、actual、actual＋十分大きいsuffixを比較します。単なる`U1 > U0`、`U2 > U1`だけでなく、段階増加paddingによる成長と3段階plateau、反復の安定性、probe-onlyとの差分整合、ceiling未満の余裕を要求します。微小probeを避け、最低増分32 tokens、境界差分3 tokens以内を採用しました。末尾probeの回答は捨てるため、probeの内容で通常判断の意味を変えません。
+### Current checks
 
-毎評価でbaselineとactualを前後測定し、校正cache利用時も長い2段階のpaddingでceilingを再確認します。usageがpre-truncation countで増え続ける場合は校正失敗です。HTTP 413だけでpost-truncation countと判定しません。snapshot/rule manifest、質問batch、回答ID、評価済み・集約済みobligationもそれぞれ集合照合します。独立した合成カウンターfixtureで成功と失敗を分けて試験し、過去の小入力実測fixtureを成功conformance fixtureへ転用していません。
+- Source: 完全な収集snapshot、path membership、除外理由、content hash、filesystemまたはGit identityを固定し、送信前とcertificate公開前に照合する。
+- Rule and question: source modeに対応するrule/question ID、version、definition hash、question hashを評価前に固定する。
+- Obligation and context: global、file、relation scopeからexpected obligationsを生成し、requiredSources、dependency relation、全byte範囲、content hashをContextPlanへ記録する。
+- Evaluation: requestとbindingをhashで結び、answer ID、型、model、数値、usageを検証する。provider errorや部分応答を成功として扱わない。
+- Aggregation and certificate: planned、evaluated、aggregated、request evidenceの集合を照合し、全obligationが完了した場合だけ検証済みcertificateを作る。certificateはlink後にもsnapshotを再検証する。失敗時のrollbackはdestinationの`dev`と`ino`がstage済みfileと一致する場合だけ行い、競合置換を削除しない。link後にartifactが一時的に見えること、identity確認とunlinkの間の競合、rollback errorやartifact残留の可能性があり、強いatomicity保証はない。
+
+不足source、context予算超過、unsupported capability、response不正、重複または未知ID、snapshot変化、evaluationやaggregationの欠落はERRORです。source partitionや別providerへのfallbackで完全性不足を隠しません。
 
 ### Residual risks
 
-実測で検証する仮説は「usageが有効入力を数え、同一質問集合の安定した上限で飽和する」です。このモデル下の長さ制限による欠落は検出対象ですが、任意の隠れた内容依存前処理、質問書換え、偽のusageや検査間だけ変わるroutingまでは証明できません。モデル誤判定、file partitionをまたぐ関係、同時刻のfilesystem snapshotも別の問題です。
-
-2026-10-09に新しいdifferential校正を無害な合成入力で試しました。小入力の成長と中サイズの増分は整合しましたが、必要なplateauを確認する前に日次quotaで停止しました。通常accept、cache再確認、saturation rejectionをHostedで通せた結果はありません。2026-10-08の237/244-token診断はREST契約確認であり、新方式のconformance成功ではありません。追加probeは課金・待ち時間・rate limitへ影響します。現在のCLIはevaluation・integrity/conformance・totalを分離し、usageを取得できない要求もunknownとして表示します。詳細は[2026-10-09の校正記録](#2026-10-09-hosted-calibration-and-current-verification-status)を参照してください。
+ローカルbyte coverageとrequest hashは、Cloudflareが全入力を内部で利用したことの暗号学的証明ではありません。providerの隠れた前処理や誤ったusage報告をNoulintが完全に検出することはできません。filesystemの再収集は単一transactionではなく、任意のABA変更を防ぐ保証でもありません。ContextPlanのbyte coverageはモデル判断の正しさを保証しません。
 
 ### Revisit conditions
 
-schema、model alias、tokenizer、usageまたはrouting挙動の変更、誤受理や校正不能の報告が再調査条件です。旧「Cloudflareの正式保証が得られなければ実装不可」へ戻さず、一次資料・failure fixture・限定した無害な実API試験で仮説を再検証してください。reject-on-overflow等が提供されれば簡素化を検討しますが、現行検証を黙って弱めません。
+canonical protocol、provider behavior、model binding、capability budget、snapshotまたはcertificate形式が変わった場合に再調査します。新しいproduction API結果は、実際に走らせたbindingと経路、usage、failed request、自己監査のevidenceを区別して記録します。古い校正結果やoffline fixtureを新しい成功証拠へ読み替えません。
 
 ## 2026-10-09 Hosted calibration and current verification status
 
-### Test scope and endpoints
+### Historical test scope and endpoints
 
-初回測定は2026-10-09 JST、最終確認は2026-10-10 JSTです。UTCでは初回が2026-10-08 22:29から2026-10-09 00:05、修正後のproduction evaluatorとCLIの追試が2026-10-09 06時台です。約13時間後の同日19時台にも、両モデルのproduction evaluatorを`--cache`付きで再確認しました。成功したraw requestsには10.8から16.3秒を要したものがあり、長いFlash要求は49秒かかりました。このためadapter timeoutは120秒です。実際のアカウントplan、残りNeurons、請求額は確認できていません。校正には短い合成sourceとsynthetic paddingを使い、repository sourceは使っていません。
+この節は旧`createClefEvaluator`校正経路で行った時点別の測定記録です。現在のprovider registry経路ではこの校正helperを使いません。数値は当時のHosted挙動の履歴として保持し、現在のadapterのconformanceやreadinessの根拠には使いません。
+
+初回測定は2026-10-09 JST、最終確認は2026-10-10 JSTです。UTCでは初回が2026-10-08 22:29から2026-10-09 00:05、修正後の旧evaluatorとCLIの追試が2026-10-09 06時台です。約13時間後の同日19時台にも、両modelを`--cache`付きで再確認しました。成功したraw requestsには10.8から16.3秒を要したものがあり、長いFlash要求は49秒かかりました。当時のadapter timeoutは120秒でした。実際のアカウントplan、残りNeurons、請求額は確認できていません。校正には短い合成sourceとsynthetic paddingを使い、repository sourceは使っていません。
 
 両モデルページで次の公式REST pathを確認しました。
 
@@ -395,6 +401,51 @@ ASCII alphabet paddingでも両モデルは同じusageを返しました。
 
 初回はTypeSafeのproduction CLIを`--project --details 3`で実行しました。36 HTTP requestsのうち27件はusage既知で、入力568,211、出力12,247 tokensでした。9件は`limit 400`でusage不明でした。18 partitionが完了し、blockedとincompleteは各0件です。非PASS判定24件から詳細対象3件を選択しました。report/request orchestrationに関するUNCERTAIN指摘を実装と照合しましたが、独立した設計欠陥は実証されませんでした。これはモデルによる判定であり、監査完全性の不備とは区別します。9件のunknown usageをCLIが誤って扱うbugは修正済みです。
 
-最終コードでUTC 06:22に同じproduction CLI経路を再実行し、PASS（終了コード0）でした。18 partitions完了、未完了0、BLOCK 0、非PASS判定23件から詳細3件を評価しました。36 HTTP requestsのうち27件はusage既知で、入力587,891、出力12,331 tokens、9件のHTTP 400はusage不明です。CLIの集計は独立したHTTP計測と一致し、unknown 9件も表示されました。`request.ts`の監査進行と`report.ts`の表示構築に対するUNCERTAINを再確認しましたが、独立した設計欠陥は確認できず、判定を変えるためだけの修正はしていません。TypeSafeの2回分の合計は72 requests、既知入力1,156,102・出力24,578 tokens、usage不明18 requestsです。
+最終コードでUTC 06:22に同じ当時のproduction CLI経路を再実行し、PASS（終了コード0）でした。18 partitions完了、未完了0、BLOCK 0、非PASS判定23件から詳細3件を評価しました。36 HTTP requestsのうち27件はusage既知で、入力587,891、出力12,331 tokens、9件のHTTP 400はusage不明です。CLIの集計は独立したHTTP計測と一致し、unknown 9件も表示されました。`request.ts`の監査進行と`report.ts`の表示構築に対するUNCERTAINを再確認しましたが、独立した設計欠陥は確認できず、判定を変えるためだけの修正はしていません。TypeSafeの2回分の合計は72 requests、既知入力1,156,102・出力24,578 tokens、usage不明18 requestsです。この結果は以前のCLI経路の履歴であり、現在のpinned Jev System One bindingの自己監査結果ではありません。
 
-このTypeSafe実行はClefの完全性確認ではなく、Clef形式のcertificateも発行しません。ClefとClef-flashのproduction CLIによるrepository自己監査はUTC 06:16に各1回実行し、どちらも最初の全体要求がHTTP 413で拒否されました。追加partition要求は送らず、`cross-partition semantic coverage is unverifiable`のERROR（終了コード2）で停止しました。通常判定もcertificateも生成していません。quota回復だけでは全体入力の上限とファイル間関係の問題は解消しません。最終検証は[実装計画](decision-provider-implementation-plan.md#2026-10-09-hosted-calibration-and-validation-status)を参照してください。
+このTypeSafe実行はClefの完全性確認ではなく、Clef形式のcertificateも発行しません。旧Clef CLI経路によるrepository自己監査はUTC 06:16に各modelで1回実行し、どちらも最初の全体要求がHTTP 413で拒否されました。追加partition要求は送らず、ERROR（終了コード2）で停止しました。通常判定もcertificateも生成していません。この記録は現在のSystem One adapterを検証した結果ではありません。以前の最終検証内容は[実装計画](decision-provider-implementation-plan.md#2026-10-09-hosted-calibration-and-validation-status)に残しています。
+
+## Current implementation status (2026-10-10)
+
+現在の実装は、provider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使います。TypeSafeの既定bindingは`jev-1.13.0`です。Jevは`baseline` eligibilityで、manifest validationは`verified-adapter`です。certificate readinessはfull self-auditが必要なため`pending-evidence`のままで、production-readyではありません。ClefとClef-flashは`experimental-opt-in`で、Hosted input coverageは証明されていません。
+
+Capability catalogのbyte予算は、サービス保証ではなく送信前admission用の保守的な上限です。Jevは総input 48,000 bytes、stateと最長questionの合計24,000 bytes、request body 1,048,576 bytesを上限にします。Clefは49,152 input bytes、Clef-flashは18,432 input bytesです。各値は登録context windowから25%のmarginを差し引いています。2026-10-10のself-audit時点では、117 source files・1,263,567 source bytes（約1.3 MB）から、minimum state/question 1,327,569 bytes、request body 1,327,640 bytesが必要と計測しました。Jevの3つの上限を超えたため、source partitionを行わず送信前にERRORとなりました。これらの総量は測定時のsource inventoryに対する値で、documentation更新後は変わります。
+
+通常のproduction provider registry経路はusage plateau校正を呼ばず、calibration probeを送りません。`createClefUsageDiagnostics`と`createClefUsageDiagnosticsEvaluator`は`not-proven` usage diagnosticのみを返し、normal review resultやverified evidenceを返しません。`scripts/verify-clef-hosted.ts`は`not-proven-diagnostic`を出力します。request/response、source snapshot、rule/question、obligation、ContextPlan、evaluation、aggregation、certificateは各providerで共通のMECE検証を通します。ContextPlanが必要とするsourceの欠落、budget超過、provider response不正、snapshot変更、義務集合の不一致はfail-closedです。Usage counterは入力全体の到達を証明しません。
+
+## 2026-10-10 production-adapter API verification
+
+`scripts/verify-system-one.ts`からproduction provider adapterを直接呼び、retryを0回に設定して7 POSTを実行しました。これは制御したSystem One adapter conformance確認で、CLIによるrepository全体の監査やNoulint self-auditではありません。個々の実行時刻は記録されていません。秘密情報、raw response、repository sourceは記録していません。
+
+| Binding / case | POST | 結果 | HTTP status | Usage input / output |
+| --- | ---: | --- | ---: | ---: |
+| Jev: Noul、Choice、Scoreの3 questionsとUTF-8 state | 1 | adapter evaluation成功 | 記録なし | 425 / 71 |
+| Jev: invalid auth | 1 | 認証拒否を確認 | 401 | 不明 |
+| Jev: `questions: []`のinvalid-wire request | 1 | 期待したwire拒否を確認 | 422 | 不明 |
+| Clef: score正規化を追加する前のrequest | 1 | HTTP成功後、score整合性検証で失敗 | 200 | 322 / 0 |
+| Clef: score差の診断request | 1 | `score` 1.819、weighted score 1.8191、差 -0.0001を観測 | 200 | 記録なし |
+| Clef: adapter正規化後のrequest | 1 | Score 1.8191で成功 | 記録なし | 322 / 0 |
+| Clef-flash: valid request | 1 | adapter evaluation成功 | 記録なし | 322 / 0 |
+| **合計** | **7** | retryなし |  | **既知: 1,391 / 71** |
+
+合計7 POSTのうち、usage既知は4件、usage不明は2件、diagnostic requestのusageは未記録です。未記録のdiagnostic usageをunknown usage値や推定値として合計していません。成功したJev/Clef/Clef-flash requestが示すのはこの小さな入力でのadapter応答です。Hosted input全体のcoverage、model judgment accuracy、CLIのMECE全工程は証明しません。
+
+Clef adapterは、この観測に対応するためClef bindingのScore回答だけを限定正規化します。probabilityから計算したweighted scoreとの差が0.0005以下であり、reported scoreがweighted scoreの小数第3位丸めと完全一致する場合だけ、weighted scoreを正規response validationへ渡します。今回の`1.819`対`1.8191`はこの条件に一致しました。Clef-flash、他provider、他の応答検証条件は変更しません。
+
+回帰testは`bun --no-env-file run test`で435 passed、5 skipped、0 failed、計440 tests・29 filesでした。skipはPowerShell/Windows環境が必要なtestです。typecheckとbuildは成功し、Linux ARM64 binaryの`--version`は`noulint 0.1.0`を表示しました。Biome lintの`src/scripts/test`は102 files・0 errorsで、変更58 TypeScript filesのcheckも0 errorsでした（non-blocking warningsとinfosあり）。全tree checkの40 errorsは未変更31 filesのformat/import-order診断で、JSON diagnosticsでは`changedErrorFiles=[]`です。一括修正は行っていません。小規模CLI fixture用の`git init`は実行toolに拒否されて未実施で、回避実行はしていません。
+
+## 2026-10-10 production CLI self-audit
+
+production CLIを次の経路で実行しました。
+
+```sh
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "src/cli/cli.ts" --project --certificate "/tmp/noulint-system-one-self-audit-2026-10-10.json"
+```
+
+結果はexit code `2`です。20 obligationsすべてが`ERROR`となり、全questionsは`generated-not-sent`でした。HTTP requestは0件、usage attempt ledgerは`[]`です。aggregationとcertificateは`not-issued`で、確認時に出力pathのfileはありませんでした。原因はbody limit、input byte budget、state plus longest question budgetを超えたことです。これはproviderからの拒否ではなく、送信前admissionによるfail-closedです。
+
+self-audit時点のlocal planは117 source files、1,263,567 source bytes（約1.3 MB）でした。minimum state plus questionは1,327,569 bytes、request bodyは1,327,640 bytesと計測されました。Jevの上限はstate plus longest question 24,000 bytes、total input 48,000 bytes、body 1,048,576 bytesです。documentation更新でsource inventoryのbyte数は変わるため、記載値はこの実行時点の測定値です。
+
+この結果はcoreが不完全な監査をPASSやcertificateにしなかったことを示します。一方、full Noulint self-auditの完了やsuccess certificate発行は達成していません。Noulint coreのproduction readinessは未承認です。Jev manifest validationは`verified-adapter`ですがcertificate readinessは`pending-evidence`のままで、ClefとClef-flashはexperimental opt-inです。オフラインのcertificate testは、このproduction CLI self-auditとは別の検証です。fixture用`git init`も実行toolに拒否され未実施です。
+
+残る完了条件は、ruleの意味を保ったままglobal ruleに必要なcontextを小さくする正当なcontext/dependency planを定義するか、必要なcontextを受け入れられる十分なconformant bindingを用意することです。暗黙のsource partitioningや予算緩和では回避しません。rootはdocumentation完了後、現行作業ツリーに対する最終コード監査を再実行して確認します。

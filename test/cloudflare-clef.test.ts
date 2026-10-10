@@ -5,7 +5,10 @@ import {
     ProviderUsageError,
     RequestBodyLimitError,
 } from "@/src/review/decision.ts";
-import { createClefEvaluator, createClefProbe } from "@/src/review/providers/cloudflare-clef.ts";
+import {
+    createClefProbe,
+    createClefUsageDiagnostics,
+} from "@/src/review/providers/cloudflare-clef.ts";
 import type { ClefModel } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 
@@ -30,24 +33,48 @@ const result = {
 const envelope = { success: true, errors: [], messages: [], result };
 
 const withResponse = (fetch: Fetch, model: ClefModel = "clef") =>
-    createClefEvaluator({ accountId, apiToken, model, fetch });
+    createClefUsageDiagnostics({ accountId, apiToken, model, fetch });
 
 for (const model of ["clef", "clef-flash"] as const) {
     test(`${model} uses the catalog URL, short body model and collision-free wire IDs`, async () => {
-        const transport = createClefTestTransport({ answerById: { q0: 1, q1: 0 } });
-        const evaluate = createClefEvaluator({ accountId, apiToken, model, fetch: transport.fetch });
+        const transport = createClefTestTransport({
+            answerById: { q0: 1, q1: 0 },
+        });
+        const evaluate = createClefUsageDiagnostics({
+            accountId,
+            apiToken,
+            model,
+            fetch: transport.fetch,
+        });
         const response = await evaluate(input);
-        expect(response.model).toBe(model);
-        expect(response.answers).toEqual({ "RULE:c1": { noul: 1 }, "RULE.c1": { noul: 0 } });
-        expect(response.evidence.integrityStatus).toBe("verified");
-        expect(transport.requests.filter(({ body }) => body.state === input.state)).toHaveLength(3);
-        expect(transport.requests[0]?.url).toBe(`https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run/@cf/cloudflare/${model}`);
+        expect(response.kind).toBe("usage-diagnostic");
+        expect(response.completeness).toBe("not-proven");
+        expect(response.observedResult.model).toBe(model);
+        expect(response.observedResult.answers).toEqual({
+            "RULE:c1": { noul: 1 },
+            "RULE.c1": { noul: 0 },
+        });
+        expect(response).not.toHaveProperty("model");
+        expect(response).not.toHaveProperty("answers");
+        expect(response).not.toHaveProperty("usage");
+        expect(response).not.toHaveProperty("evidence");
+        expect(response).not.toHaveProperty("integrityStatus");
+        expect(
+            transport.requests.filter(({ body }) => body.state === input.state),
+        ).toHaveLength(3);
+        expect(transport.requests[0]?.url).toBe(
+            `https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/run/@cf/cloudflare/${model}`,
+        );
         const init = transport.requests[0]?.init;
         expect(init?.method).toBe("POST");
         expect(init?.redirect).toBe("error");
         expect(init?.signal).toBeInstanceOf(AbortSignal);
-        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer clef-fixture-token");
-        expect(new Headers(init?.headers).get("content-type")).toBe("application/json");
+        expect(new Headers(init?.headers).get("authorization")).toBe(
+            "Bearer clef-fixture-token",
+        );
+        expect(new Headers(init?.headers).get("content-type")).toBe(
+            "application/json",
+        );
         expect(transport.requests[0]?.body).toEqual({
             model,
             state: "The sky is blue.",
@@ -80,18 +107,27 @@ for (const { model, body, answers } of observedResponses) {
             accountId,
             apiToken,
             model,
-            fetch: async () => new Response(body, {
-                status: 200,
-                headers: { "content-type": "application/json" },
-            }),
+            fetch: async () =>
+                new Response(body, {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                }),
         });
-        expect(await probe({
-            state: "The sky is blue. The grass is green.",
-            questions: {
-                "sky:blue": { type: "noul", instructions: "Is the sky described as blue?" },
-                "sky.blue": { type: "noul", instructions: "Is the sky described as red?" },
-            },
-        })).toEqual({
+        expect(
+            await probe({
+                state: "The sky is blue. The grass is green.",
+                questions: {
+                    "sky:blue": {
+                        type: "noul",
+                        instructions: "Is the sky described as blue?",
+                    },
+                    "sky.blue": {
+                        type: "noul",
+                        instructions: "Is the sky described as red?",
+                    },
+                },
+            }),
+        ).toEqual({
             model,
             answers,
             usage: { input_tokens: 237, output_tokens: 0 },
@@ -109,25 +145,36 @@ const badEnvelopes = [
 for (const [index, body] of badEnvelopes.entries()) {
     test(`Clef rejects invalid success envelope ${index} without exposing the body`, async () => {
         const probe = withResponse(async () => Response.json(body));
-        await expect(probe(input)).rejects.toThrow("Cloudflare returned an invalid success envelope.");
+        await expect(probe(input)).rejects.toThrow(
+            "Cloudflare returned an invalid success envelope.",
+        );
     });
 }
 
 test("Clef rejects invalid UTF-8 in success and error bodies without exposing raw content", async () => {
     const invalidUtf8MessagesBody = new Uint8Array([
-        ...new TextEncoder().encode(`{"success":true,"errors":[],"messages":["${apiToken} `),
+        ...new TextEncoder().encode(
+            `{"success":true,"errors":[],"messages":["${apiToken} `,
+        ),
         0xff,
-        ...new TextEncoder().encode(` PRIVATE_CODE"],"result":${JSON.stringify(result)}}`),
+        ...new TextEncoder().encode(
+            ` PRIVATE_CODE"],"result":${JSON.stringify(result)}}`,
+        ),
     ]);
 
     for (const status of [200, 503]) {
         const probe = createClefProbe({
             accountId,
             apiToken,
-            fetch: async () => new Response(invalidUtf8MessagesBody.slice(), { status }),
+            fetch: async () =>
+                new Response(invalidUtf8MessagesBody.slice(), { status }),
         });
         let failure: unknown;
-        try { await probe(input); } catch (error) { failure = error; }
+        try {
+            await probe(input);
+        } catch (error) {
+            failure = error;
+        }
         expect(failure).toBeInstanceOf(Error);
         const message = failure instanceof Error ? failure.message : "";
         expect(message).toContain("Cloudflare response was not valid UTF-8");
@@ -145,19 +192,73 @@ test("Clef accepts a valid Unicode replacement character in messages", async () 
     });
     const resultWithReplacement = await probe(input);
 
-    expect(resultWithReplacement.answers).toEqual({ "RULE:c1": { noul: 1 }, "RULE.c1": { noul: 0 } });
+    expect(resultWithReplacement.answers).toEqual({
+        "RULE:c1": { noul: 1 },
+        "RULE.c1": { noul: 0 },
+    });
 });
 
 const badResults: Array<{ name: string; payload: unknown; message: string }> = [
-    { name: "missing result", payload: undefined, message: "invalid success envelope" },
-    { name: "missing ID", payload: { ...result, answers: { q0: { type: "noul", noul: 1 } } }, message: "IDs do not match" },
-    { name: "unexpected ID", payload: { ...result, answers: { ...result.answers, q2: { type: "noul", noul: 0 } } }, message: "IDs do not match" },
-    { name: "internal ID on wire", payload: { ...result, answers: { "RULE:c1": { type: "noul", noul: 1 }, "RULE.c1": { type: "noul", noul: 0 } } }, message: "IDs do not match" },
-    { name: "wrong type", payload: { ...result, answers: { ...result.answers, q0: { type: "score", noul: 1 } } }, message: "invalid Noul answer" },
-    { name: "missing type", payload: { ...result, answers: { ...result.answers, q0: { noul: 1 } } }, message: "invalid Noul answer" },
-    { name: "out-of-range probability", payload: { ...result, answers: { ...result.answers, q0: { type: "noul", noul: -0.01 } } }, message: "invalid Noul probability" },
-    { name: "missing model", payload: { ...result, model: undefined }, message: "invalid result schema" },
-    { name: "missing usage", payload: { ...result, usage: undefined }, message: "invalid result schema" },
+    {
+        name: "missing result",
+        payload: undefined,
+        message: "invalid success envelope",
+    },
+    {
+        name: "missing ID",
+        payload: { ...result, answers: { q0: { type: "noul", noul: 1 } } },
+        message: "IDs do not match",
+    },
+    {
+        name: "unexpected ID",
+        payload: {
+            ...result,
+            answers: { ...result.answers, q2: { type: "noul", noul: 0 } },
+        },
+        message: "IDs do not match",
+    },
+    {
+        name: "internal ID on wire",
+        payload: {
+            ...result,
+            answers: {
+                "RULE:c1": { type: "noul", noul: 1 },
+                "RULE.c1": { type: "noul", noul: 0 },
+            },
+        },
+        message: "IDs do not match",
+    },
+    {
+        name: "wrong type",
+        payload: {
+            ...result,
+            answers: { ...result.answers, q0: { type: "score", noul: 1 } },
+        },
+        message: "invalid Noul answer",
+    },
+    {
+        name: "missing type",
+        payload: { ...result, answers: { ...result.answers, q0: { noul: 1 } } },
+        message: "invalid Noul answer",
+    },
+    {
+        name: "out-of-range probability",
+        payload: {
+            ...result,
+            answers: { ...result.answers, q0: { type: "noul", noul: -0.01 } },
+        },
+        message: "invalid Noul probability",
+    },
+    {
+        name: "missing model",
+        payload: { ...result, model: undefined },
+        message: "invalid result schema",
+    },
+    {
+        name: "missing usage",
+        payload: { ...result, usage: undefined },
+        message: "invalid result schema",
+    },
 ];
 for (const { name, payload, message } of badResults) {
     test(`Clef rejects ${name} rather than filling a result`, async () => {
@@ -186,14 +287,26 @@ for (const scenario of [
         let requests = 0;
         const probe = withResponse(async () => {
             requests += 1;
-            return Response.json({
-                success: false,
-                errors: [{ code: scenario.code, message: `${apiToken} PRIVATE_CODE max_tokens_exceeded` }],
-                result,
-            }, { status: scenario.status, headers: { "retry-after": "0" } });
+            return Response.json(
+                {
+                    success: false,
+                    errors: [
+                        {
+                            code: scenario.code,
+                            message: `${apiToken} PRIVATE_CODE max_tokens_exceeded`,
+                        },
+                    ],
+                    result,
+                },
+                { status: scenario.status, headers: { "retry-after": "0" } },
+            );
         });
         let failure: unknown;
-        try { await probe(input); } catch (error) { failure = error; }
+        try {
+            await probe(input);
+        } catch (error) {
+            failure = error;
+        }
         expect(failure).toBeInstanceOf(Error);
         expect(failure).toBeInstanceOf(ProviderUsageError);
         expect(failure instanceof InputLimitError).toBe(
@@ -203,7 +316,9 @@ for (const scenario of [
             scenario.status === 413 && scenario.code !== 5021,
         );
         if (failure instanceof ProviderUsageError) {
-            expect(failure.usage).toEqual([{ stage: "actual-1", status: scenario.status }]);
+            expect(failure.usage).toEqual([
+                { stage: "actual-1", status: scenario.status },
+            ]);
         }
         const message = failure instanceof Error ? failure.message : "";
         expect(message).toContain(scenario.message);
@@ -213,36 +328,54 @@ for (const scenario of [
     });
 }
 
-test("Clef keeps an actual HTTP 413/code 5021 failure retryable as an input limit", async () => {
+test("Clef keeps actual HTTP 413 as an input limit without disabling later diagnostics", async () => {
     const transport = createClefTestTransport({ ceiling: 4096 });
     let requests = 0;
     const fetch: Fetch = async (url, init) => {
         requests += 1;
         if (requests === 1) {
-            return Response.json({
-                success: false,
-                errors: [{ code: 5021, message: "context estimate exceeded" }],
-                messages: [],
-            }, { status: 413 });
+            return Response.json(
+                {
+                    success: false,
+                    errors: [
+                        { code: 5021, message: "context estimate exceeded" },
+                    ],
+                    messages: [],
+                },
+                { status: 413 },
+            );
         }
         return transport.fetch(url, init);
     };
-    const evaluate = createClefEvaluator({ accountId, apiToken, fetch });
+    const evaluate = createClefUsageDiagnostics({ accountId, apiToken, fetch });
     let failure: unknown;
-    try { await evaluate(input); } catch (error) { failure = error; }
+    try {
+        await evaluate(input);
+    } catch (error) {
+        failure = error;
+    }
 
     expect(failure).toBeInstanceOf(InputLimitError);
     expect(failure).toBeInstanceOf(ProviderUsageError);
     if (failure instanceof ProviderUsageError) {
         expect(failure.usage).toEqual([{ stage: "actual-1", status: 413 }]);
     }
-    expect((await evaluate(input)).evidence.integrityStatus).toBe("verified");
+    const diagnostic = await evaluate(input);
+    expect(diagnostic.kind).toBe("usage-diagnostic");
+    expect(diagnostic.completeness).toBe("not-proven");
+    expect(diagnostic.observedResult.answers).toEqual({
+        "RULE:c1": { noul: 0.25 },
+        "RULE.c1": { noul: 0.25 },
+    });
     expect(requests).toBeGreaterThan(1);
 });
 
 for (const [body, message] of [
     ['{"private":"clef-fixture-token"', "invalid JSON"],
-    [JSON.stringify(envelope).replace('"noul":1', '"noul":1e400'), "invalid JSON"],
+    [
+        JSON.stringify(envelope).replace('"noul":1', '"noul":1e400'),
+        "invalid JSON",
+    ],
 ] as const) {
     test(`Clef rejects raw ${message}`, async () => {
         const probe = withResponse(async () => new Response(body));
@@ -252,10 +385,17 @@ for (const [body, message] of [
 
 test("Clef sanitizes transport and interrupted-body failures without retrying", async () => {
     const transports: Fetch[] = [
-        async () => { throw new Error(`${apiToken} PRIVATE_CODE`); },
-        async () => new Response(new ReadableStream({
-            start(controller) { controller.error(new Error(`${apiToken} PRIVATE_CODE`)); },
-        })),
+        async () => {
+            throw new Error(`${apiToken} PRIVATE_CODE`);
+        },
+        async () =>
+            new Response(
+                new ReadableStream({
+                    start(controller) {
+                        controller.error(new Error(`${apiToken} PRIVATE_CODE`));
+                    },
+                }),
+            ),
     ];
     for (const transport of transports) {
         let requests = 0;
@@ -264,7 +404,11 @@ test("Clef sanitizes transport and interrupted-body failures without retrying", 
             return transport(url, init);
         });
         let failure: unknown;
-        try { await probe(input); } catch (error) { failure = error; }
+        try {
+            await probe(input);
+        } catch (error) {
+            failure = error;
+        }
         expect(failure).toBeInstanceOf(ProviderUsageError);
         if (failure instanceof ProviderUsageError) {
             expect(failure.message).toBe(
@@ -278,45 +422,85 @@ test("Clef sanitizes transport and interrupted-body failures without retrying", 
 
 test("Clef rejects empty/excess questions and keeps the smaller diagnostic body cap", async () => {
     let requests = 0;
-    const fetch: Fetch = async () => { requests += 1; return Response.json(envelope); };
+    const fetch: Fetch = async () => {
+        requests += 1;
+        return Response.json(envelope);
+    };
     for (const model of ["clef", "clef-flash"] as const) {
         const evaluate = withResponse(fetch, model);
         for (const count of [0, 65]) {
-            const questions = Object.fromEntries(Array.from({ length: count }, (_, index) => [
-                `rule:${index}`, { type: "noul" as const, instructions: "Is it blue?" },
-            ]));
-            await expect(evaluate({ state: "Blue", questions })).rejects.toThrow("between 1 and 64");
+            const questions = Object.fromEntries(
+                Array.from({ length: count }, (_, index) => [
+                    `rule:${index}`,
+                    { type: "noul" as const, instructions: "Is it blue?" },
+                ]),
+            );
+            await expect(
+                evaluate({ state: "Blue", questions }),
+            ).rejects.toThrow("between 1 and 64");
         }
         const probe = createClefProbe({ accountId, apiToken, model, fetch });
-        await expect(probe({ ...input, state: "あ".repeat(6000) })).rejects.toThrow("16 KiB probe limit");
+        await expect(
+            probe({ ...input, state: "あ".repeat(6000) }),
+        ).rejects.toThrow("16 KiB probe limit");
     }
     expect(requests).toBe(0);
 });
 
 for (const model of ["clef", "clef-flash"] as const) {
     test(`${model} sends structured review state above the diagnostic cap without local truncation`, async () => {
-        const state = { source: "あ".repeat(6000), end: "source-end", nested: { enabled: true } };
+        const state = {
+            source: "あ".repeat(6000),
+            end: "source-end",
+            nested: { enabled: true },
+        };
         const serializedState = `{"end":"source-end","nested":{"enabled":true},"source":"${state.source}"}`;
         const transport = createClefTestTransport();
-        const evaluate = createClefEvaluator({ accountId, apiToken, model, fetch: transport.fetch });
+        const evaluate = createClefUsageDiagnostics({
+            accountId,
+            apiToken,
+            model,
+            fetch: transport.fetch,
+        });
         const response = await evaluate({ ...input, state });
-        expect(response.model).toBe(model);
-        expect(response.answers).toEqual({ "RULE:c1": { noul: 0.25 }, "RULE.c1": { noul: 0.25 } });
-        expect(transport.requests.filter(({ body }) => body.state === serializedState)).toHaveLength(3);
+        expect(response.kind).toBe("usage-diagnostic");
+        expect(response.completeness).toBe("not-proven");
+        expect(response.observedResult.model).toBe(model);
+        expect(response.observedResult.answers).toEqual({
+            "RULE:c1": { noul: 0.25 },
+            "RULE.c1": { noul: 0.25 },
+        });
+        expect(
+            transport.requests.filter(
+                ({ body }) => body.state === serializedState,
+            ),
+        ).toHaveLength(3);
         expect(transport.requests[0]?.body.state).toBe(serializedState);
     });
 }
 
 test("Clef rejects an oversized UTF-8 review body, including question content, before HTTP", async () => {
     let requests = 0;
-    const evaluate = withResponse(async () => { requests += 1; return Response.json(envelope); });
+    const evaluate = withResponse(async () => {
+        requests += 1;
+        return Response.json(envelope);
+    });
     const oversized = "あ".repeat(4_544_000);
     for (const request of [
         { ...input, state: oversized },
-        { state: "Blue", questions: { rule: { type: "noul" as const, instructions: oversized } } },
+        {
+            state: "Blue",
+            questions: {
+                rule: { type: "noul" as const, instructions: oversized },
+            },
+        },
     ]) {
         let failure: unknown;
-        try { await evaluate(request); } catch (error) { failure = error; }
+        try {
+            await evaluate(request);
+        } catch (error) {
+            failure = error;
+        }
         expect(failure).toBeInstanceOf(RequestBodyLimitError);
         expect(failure).not.toBeInstanceOf(InputLimitError);
         expect(failure instanceof Error ? failure.message : "").toBe(
@@ -327,16 +511,24 @@ test("Clef rejects an oversized UTF-8 review body, including question content, b
 });
 
 test("Clef accepts 64 questions without changing their internal IDs", async () => {
-    const questions = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [
-        `rule:${index}`, { type: "noul" as const, instructions: "Blue?" },
-    ]));
+    const questions = Object.fromEntries(
+        Array.from({ length: 64 }, (_, index) => [
+            `rule:${index}`,
+            { type: "noul" as const, instructions: "Blue?" },
+        ]),
+    );
     const transport = createClefTestTransport();
-    const evaluate = createClefEvaluator({ accountId, apiToken, fetch: transport.fetch });
+    const evaluate = createClefUsageDiagnostics({
+        accountId,
+        apiToken,
+        fetch: transport.fetch,
+    });
     const response = await evaluate({ state: "Blue", questions });
-    expect(Object.keys(response.answers)).toHaveLength(64);
-    expect(response.answers["rule:0"]).toEqual({ noul: 0.25 });
-    expect(response.answers["rule:63"]).toEqual({ noul: 0.25 });
-    expect(response.answers).not.toHaveProperty("q0");
+    expect(Object.keys(response.observedResult.answers)).toHaveLength(64);
+    expect(response.observedResult.answers["rule:0"]).toEqual({ noul: 0.25 });
+    expect(response.observedResult.answers["rule:63"]).toEqual({ noul: 0.25 });
+    expect(response.observedResult.answers).not.toHaveProperty("q0");
+    expect(response.completeness).toBe("not-proven");
 });
 
 test("Clef deadline covers a stalled response body and aborts the request", async () => {
@@ -346,21 +538,33 @@ test("Clef deadline covers a stalled response body and aborts the request", asyn
     const probe = withResponse(async (_url, init) => {
         requests += 1;
         signal = init?.signal;
-        return new Response(new ReadableStream({
-            start(controller) { closeStream = () => controller.close(); },
-        }));
+        return new Response(
+            new ReadableStream({
+                start(controller) {
+                    closeStream = () => controller.close();
+                },
+            }),
+        );
     });
     const originalSetTimeout = globalThis.setTimeout;
     const acceleratedSetTimeout = Object.assign(
         (...args: Parameters<typeof globalThis.setTimeout>) => {
             const [callback, delay, ...timerArgs] = args;
-            return originalSetTimeout(callback, delay === 120_000 ? 1 : delay, ...timerArgs);
+            return originalSetTimeout(
+                callback,
+                delay === 120_000 ? 1 : delay,
+                ...timerArgs,
+            );
         },
         { __promisify__: originalSetTimeout.__promisify__ },
     );
-    const timeout = spyOn(globalThis, "setTimeout").mockImplementation(acceleratedSetTimeout);
+    const timeout = spyOn(globalThis, "setTimeout").mockImplementation(
+        acceleratedSetTimeout,
+    );
     try {
-        await expect(probe(input)).rejects.toThrow("Cloudflare request timed out.");
+        await expect(probe(input)).rejects.toThrow(
+            "Cloudflare request timed out.",
+        );
         expect(timeout).toHaveBeenCalledWith(expect.any(Function), 120_000);
         expect(signal?.aborted).toBe(true);
         expect(requests).toBe(1);

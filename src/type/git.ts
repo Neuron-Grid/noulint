@@ -4,10 +4,18 @@ export type GitRunner = (
     input?: Buffer,
 ) => Buffer;
 
+export type GitIgnorePolicy = {
+    path: string;
+    source: string;
+    line: number;
+    pattern: string;
+};
+
 export type SourcePaths = {
     changedPaths: string[];
     contextPaths: string[];
     ignoredPaths: string[];
+    expectedPaths?: string[];
 };
 
 export type DirectoryStats = {

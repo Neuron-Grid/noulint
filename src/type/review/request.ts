@@ -1,5 +1,5 @@
-import type { ReviewResult } from "@/src/type/review/response.ts";
 import type { ReviewConnectionOptions } from "@/src/type/api/config.ts";
+import type { ReviewResult } from "@/src/type/review/response.ts";
 import type {
     ReviewDetailLimit,
     ReviewInput,
@@ -13,9 +13,15 @@ export type NoulQuestion = {
     criteria?: { true: string; false: string };
 };
 
-type JsonValue = string | number | boolean | null | JsonValue[] | {
-    [key: string]: JsonValue;
-};
+type JsonValue =
+    | string
+    | number
+    | boolean
+    | null
+    | JsonValue[]
+    | {
+          [key: string]: JsonValue;
+      };
 
 export type DecisionInput = {
     state: string | { [key: string]: JsonValue };
@@ -24,7 +30,10 @@ export type DecisionInput = {
 
 export type EvaluateDecision = (input: DecisionInput) => Promise<ReviewResult>;
 
-export type ReviewClientOptions = ReviewConnectionOptions & { fetch?: Fetch };
+export type ReviewClientOptions = ReviewConnectionOptions & {
+    fetch?: Fetch;
+    experimentalOptIn?: boolean;
+};
 
 export type TypeSafeClientOptions = {
     apiKey: string;

@@ -1,9 +1,10 @@
 import { InputLimitError } from "../src/review/decision.ts";
-import { createClefEvaluator } from "../src/review/providers/cloudflare-clef.ts";
 import { parseClefResponse } from "../src/review/providers/clef-integrity.ts";
+import { createClefUsageDiagnostics } from "../src/review/providers/cloudflare-clef.ts";
 import type { Fetch } from "../src/type/review/request.ts";
 
-// Manual, billable conformance test. Never loaded by the offline test suite.
+// Historical, manually invoked, billable usage-counter diagnostic only. It does not prove coverage;
+// use scripts/verify-system-one.ts for regular provider conformance checks.
 const [model, extra] = process.argv.slice(2);
 if (
     (model !== "clef" && model !== "clef-flash") ||
@@ -51,7 +52,7 @@ const measuredFetch: Fetch = async (url, init) => {
     );
     return response;
 };
-const evaluate = createClefEvaluator({
+const evaluate = createClefUsageDiagnostics({
     accountId,
     apiToken,
     model,
@@ -65,55 +66,60 @@ const questions = {
     },
 };
 const source = "export const add = (a: number, b: number) => a + b;\n";
-try {
-    const result = await evaluate({ state: source, questions });
+const printDiagnostic = (
+    caseName: string,
+    diagnostic: Awaited<ReturnType<typeof evaluate>>,
+) => {
     console.log(
         JSON.stringify({
             model,
-            case: "normal",
-            outcome: "accepted",
-            evidence: result.evidence,
+            case: caseName,
+            outcome: "not-proven-diagnostic",
+            kind: diagnostic.kind,
+            completeness: diagnostic.completeness,
+            hashes: diagnostic.telemetry.hashes,
+            observedCounterPlateau: diagnostic.telemetry.observedCounterPlateau,
+            usage: diagnostic.telemetry.usage,
         }),
     );
+};
+try {
+    const result = await evaluate({ state: source, questions });
+    printDiagnostic("normal", result);
     if (extra === "--cache") {
         const cached = await evaluate({ state: source.repeat(80), questions });
-        console.log(
-            JSON.stringify({
-                model,
-                case: "cached-medium",
-                outcome: "accepted",
-                evidence: cached.evidence,
-            }),
-        );
+        printDiagnostic("cached-medium", cached);
     }
     if (extra === "--overflow") {
-        // Synthetic only. This deliberately reaches an observed Hosted admission limit.
-        let rejected = false;
+        // This only checks whether this exact actual-input request receives HTTP 413.
+        let rejectedByHttp413 = false;
         try {
             await evaluate({ state: "0 ".repeat(262144), questions });
         } catch (error) {
             if (!(error instanceof InputLimitError)) throw error;
-            rejected = true;
+            rejectedByHttp413 = true;
             console.log(
                 JSON.stringify({
                     model,
-                    case: "overflow",
-                    outcome: "rejected-as-required",
+                    case: "large-actual-input",
+                    outcome: "http-413-observed",
                 }),
             );
         }
-        if (!rejected)
+        if (!rejectedByHttp413)
             throw new Error(
-                "Overflow was unexpectedly accepted; investigate before using this provider.",
+                "The large diagnostic input did not receive HTTP 413; no context limit was established.",
             );
     }
 } catch (error) {
     console.error(
         JSON.stringify({
             model,
-            outcome: "rejected",
-            reason:
-                error instanceof Error ? error.message : "Conformance failed.",
+            outcome: "not-proven-diagnostic-failed",
+            failure:
+                error instanceof InputLimitError
+                    ? "actual-http-413"
+                    : "diagnostic-failure",
         }),
     );
     process.exitCode = 2;

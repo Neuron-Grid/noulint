@@ -1,16 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 
-import {
-    analyzeReviewResult,
-    type ReviewRow,
-} from "@/src/review/analysis.ts";
-import {
-    reviewUsageForObservations,
-    totalReviewUsage,
-} from "@/src/review/usage.ts";
+import { analyzeReviewResult, type ReviewRow } from "@/src/review/analysis.ts";
 import {
     buildDetailReport,
-    buildPartitionReport,
     buildReviewReport,
     type ReviewReportLine,
 } from "@/src/review/report.ts";
@@ -21,6 +13,10 @@ import {
     type ReviewOutput,
     type ReviewResult,
 } from "@/src/review/result.ts";
+import {
+    reviewUsageForObservations,
+    totalReviewUsage,
+} from "@/src/review/usage.ts";
 import type {
     ReviewDetailResult,
     ReviewDetailSelection,
@@ -76,15 +72,18 @@ const EXPECTED_LINES = [
     { channel: "log", message: "Model: test-model" },
     {
         channel: "log",
-        message: "Evaluation usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
+        message:
+            "Evaluation usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
     },
     {
         channel: "log",
-        message: "Integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=0",
+        message:
+            "Integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=0",
     },
     {
         channel: "log",
-        message: "Total provider usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
+        message:
+            "Total provider usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
     },
 ] satisfies ReviewReportLine[];
 
@@ -149,21 +148,22 @@ const createDetailResult = (
         status = "located",
         unsupported = false,
     }: DetailResultOptions = {},
-) => ({
-    target: {
-        scope: {
-            ...DETAIL_SCOPE,
-            index,
-            input: { ...DETAIL_SCOPE.input, source },
-            partitioned,
+) =>
+    ({
+        target: {
+            scope: {
+                ...DETAIL_SCOPE,
+                index,
+                input: { ...DETAIL_SCOPE.input, source },
+                partitioned,
+            },
+            row,
         },
-        row,
-    },
-    question: DETAIL_QUESTION,
-    locations,
-    status,
-    unsupported,
-}) satisfies ReviewDetailResult;
+        question: DETAIL_QUESTION,
+        locations,
+        status,
+        unsupported,
+    }) satisfies ReviewDetailResult;
 
 const PROJECT_LOCAL_RESULTS = [
     {
@@ -171,7 +171,7 @@ const PROJECT_LOCAL_RESULTS = [
             id: "project-candidate",
             locations: [
                 {
-                    path: "src/odd\"name.ts",
+                    path: 'src/odd"name.ts',
                     side: "project",
                     startLine: 4,
                     endLine: 8,
@@ -309,8 +309,6 @@ const DETAIL_RESULTS = [
         locations: WORKING_TREE_LOCAL_RESULTS,
     }),
     createDetailResult("staged", {
-        index: 2,
-        partitioned: true,
         row: {
             rule: "STAGED_RULE",
             probability: 0.8,
@@ -359,31 +357,51 @@ const EXPECTED_DETAIL_LINES = [
     },
     {
         channel: "log",
-        message:
-            'Related candidate: "src/odd\\"name.ts":4-8 (project source)',
+        message: 'Related candidate: "src/odd\\"name.ts":4-8 (project source)',
     },
-    { channel: "log", message: "Related candidate: \"src/second.ts\":10-12 (project source)" },
+    {
+        channel: "log",
+        message: 'Related candidate: "src/second.ts":10-12 (project source)',
+    },
     { channel: "log", message: "  Local result: BLOCK; p=0.950" },
     { channel: "log", message: "DETAIL 2/7" },
     { channel: "error", message: "Original: BLOCK DIFF_RULE; p=0.950" },
     { channel: "log", message: "Scope: diff" },
     { channel: "log", message: `Question: ${DETAIL_QUESTION}` },
-    { channel: "log", message: "Related candidate: \"src/diff.ts\":3-4 (old index)" },
-    { channel: "log", message: "Related candidate: \"src/diff.ts\":3-5 (new working tree)" },
+    {
+        channel: "log",
+        message: 'Related candidate: "src/diff.ts":3-4 (old index)',
+    },
+    {
+        channel: "log",
+        message: 'Related candidate: "src/diff.ts":3-5 (new working tree)',
+    },
     { channel: "log", message: "  Local result: WARN; p=0.840" },
     { channel: "log", message: "DETAIL 3/7" },
-    { channel: "warn", message: "Original: UNCERTAIN WORKING_TREE_RULE; p=0.500" },
+    {
+        channel: "warn",
+        message: "Original: UNCERTAIN WORKING_TREE_RULE; p=0.500",
+    },
     { channel: "log", message: "Scope: working-tree" },
     { channel: "log", message: `Question: ${DETAIL_QUESTION}` },
-    { channel: "log", message: "Related candidate: \"src/working-tree.ts\":6-9 (new working tree)" },
+    {
+        channel: "log",
+        message:
+            'Related candidate: "src/working-tree.ts":6-9 (new working tree)',
+    },
     { channel: "log", message: "  Local result: UNCERTAIN; p=0.550" },
     { channel: "log", message: "DETAIL 4/7" },
     { channel: "warn", message: "Original: WARN STAGED_RULE; p=0.800" },
-    { channel: "log", message: "Scope: staged (partition 2)" },
-    { channel: "warn", message: "Warning: Relationships across partitions are omitted." },
+    { channel: "log", message: "Scope: staged" },
     { channel: "log", message: `Question: ${DETAIL_QUESTION}` },
-    { channel: "log", message: "Related candidate: \"src/staged.ts\":12-13 (old HEAD)" },
-    { channel: "log", message: "Related candidate: \"src/staged.ts\":12-14 (new index)" },
+    {
+        channel: "log",
+        message: 'Related candidate: "src/staged.ts":12-13 (old HEAD)',
+    },
+    {
+        channel: "log",
+        message: 'Related candidate: "src/staged.ts":12-14 (new index)',
+    },
     { channel: "log", message: "  Local result: BLOCK; p=0.980" },
     { channel: "log", message: "DETAIL 5/7" },
     { channel: "error", message: "Original: BLOCK UNSUPPORTED_RULE; p=0.900" },
@@ -483,24 +501,37 @@ test("review report separates adopted evaluation usage from integrity evidence",
         { channel: "log", message: "Model: test-model" },
         {
             channel: "log",
-            message: "Evaluation usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
+            message:
+                "Evaluation usage: known usage requests=1, known input=10, known output=20 tokens; unknown usage requests=0",
         },
         {
             channel: "log",
-            message: "Integrity/conformance usage: known usage requests=3, known input=22, known output=40 tokens; unknown usage requests=1",
+            message:
+                "Integrity/conformance usage: known usage requests=3, known input=22, known output=40 tokens; unknown usage requests=1",
         },
         {
             channel: "log",
-            message: "Total provider usage: known usage requests=4, known input=32, known output=60 tokens; unknown usage requests=1",
+            message:
+                "Total provider usage: known usage requests=4, known input=32, known output=60 tokens; unknown usage requests=1",
         },
     ]);
 });
 
 test("rejected actual-1 usage is integrity and unknown usage stays out of token sums", () => {
-    expect(reviewUsageForObservations([
-        { stage: "actual-1", kind: "evaluation", inputTokens: 10, outputTokens: 2 },
-        { stage: "actual-1", kind: "evaluation", status: 413 },
-    ], { rejected: true })).toEqual({
+    expect(
+        reviewUsageForObservations(
+            [
+                {
+                    stage: "actual-1",
+                    kind: "evaluation",
+                    inputTokens: 10,
+                    outputTokens: 2,
+                },
+                { stage: "actual-1", kind: "evaluation", status: 413 },
+            ],
+            { rejected: true },
+        ),
+    ).toEqual({
         evaluation: { requests: 0, input_tokens: 0, output_tokens: 0 },
         integrity: {
             requests: 1,
@@ -512,20 +543,22 @@ test("rejected actual-1 usage is integrity and unknown usage stays out of token 
 });
 
 test("unknown usage request totals reject unsafe sums", () => {
-    expect(() => totalReviewUsage({
-        evaluation: {
-            requests: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            unknownUsageRequests: Number.MAX_SAFE_INTEGER,
-        },
-        integrity: {
-            requests: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            unknownUsageRequests: 1,
-        },
-    })).toThrow(/safe integer range/);
+    expect(() =>
+        totalReviewUsage({
+            evaluation: {
+                requests: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                unknownUsageRequests: Number.MAX_SAFE_INTEGER,
+            },
+            integrity: {
+                requests: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                unknownUsageRequests: 1,
+            },
+        }),
+    ).toThrow(/safe integer range/);
 });
 
 test("printReviewResult writes through its single-operation output", () => {
@@ -537,37 +570,6 @@ test("printReviewResult writes through its single-operation output", () => {
         exitCode: 1,
     });
     expect(writtenLines).toEqual(EXPECTED_LINES);
-});
-
-test("partition reports keep ERROR above BLOCK without averaging outcomes", () => {
-    const cases = [
-        {
-            counts: { completed: 2, incomplete: 0, blocked: 0 },
-            outcome: { status: "PASS", exitCode: 0 },
-            summary: "Partitioned project review: PASS; 2 completed, 0 incomplete, 0 BLOCK partition(s).",
-        },
-        {
-            counts: { completed: 2, incomplete: 0, blocked: 1 },
-            outcome: { status: "BLOCK", exitCode: 1 },
-            summary: "Partitioned project review: BLOCK; 2 completed, 0 incomplete, 1 BLOCK partition(s).",
-        },
-        {
-            counts: { completed: 2, incomplete: 1, blocked: 1 },
-            outcome: {
-                status: "ERROR",
-                exitCode: 2,
-                message: "Partitioned project review: ERROR; 2 completed, 1 incomplete, 1 BLOCK partition(s).",
-            },
-            summary: "Partitioned project review: ERROR; 2 completed, 1 incomplete, 1 BLOCK partition(s).",
-        },
-    ] as const;
-
-    for (const { counts, outcome, summary } of cases) {
-        expect(buildPartitionReport(counts)).toEqual({
-            lines: [{ channel: "log", message: summary }],
-            outcome,
-        });
-    }
 });
 
 test("review outcome passes when no rule blocks", () => {

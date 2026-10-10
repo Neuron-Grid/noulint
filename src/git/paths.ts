@@ -1,4 +1,8 @@
-import type { GitRunner, SourcePaths } from "@/src/type/git.ts";
+import type {
+    GitIgnorePolicy,
+    GitRunner,
+    SourcePaths,
+} from "@/src/type/git.ts";
 
 export type { SourcePaths } from "@/src/type/git.ts";
 
@@ -35,6 +39,59 @@ export const collectIgnoredPaths = (
     }
 };
 
+export const collectIgnoredPathPolicies = (
+    paths: readonly string[],
+    cwd: string,
+    runGit: GitRunner,
+) => {
+    if (paths.length === 0) {
+        return [];
+    }
+
+    let output: Buffer;
+    try {
+        output = runGit(
+            ["check-ignore", "--no-index", "--verbose", "-z", "--stdin"],
+            cwd,
+            Buffer.from(`${paths.join("\0")}\0`),
+        );
+    } catch (error) {
+        if (error instanceof Error && "status" in error && error.status === 1) {
+            return [];
+        }
+        throw error;
+    }
+
+    const fields = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        .decode(output)
+        .split("\0");
+    if (fields.at(-1) === "") {
+        fields.pop();
+    }
+    if (fields.length % 4 !== 0) {
+        throw new Error("Git returned malformed ignore policy metadata.");
+    }
+
+    const policies: GitIgnorePolicy[] = [];
+    for (let index = 0; index < fields.length; index += 4) {
+        const source = fields[index];
+        const line = Number(fields[index + 1]);
+        const pattern = fields[index + 2];
+        const path = fields[index + 3];
+        if (
+            source === undefined ||
+            !Number.isSafeInteger(line) ||
+            line < 1 ||
+            pattern === undefined ||
+            path === undefined
+        ) {
+            throw new Error("Git returned malformed ignore policy metadata.");
+        }
+        policies.push({ source, line, pattern, path });
+    }
+    return policies;
+};
+
 export const collectDiffPaths = (
     cwd: string,
     cached: boolean,
@@ -61,38 +118,40 @@ export const collectDiffPaths = (
         "--no-textconv",
     ];
 
+    const changedPaths = parseGitPaths(
+        runGit([...baseArgs, "--name-only", "-z", "--", ...exclusions], cwd),
+    );
+    const contextPaths = parseGitPaths(
+        runGit(
+            [
+                ...baseArgs,
+                "--name-only",
+                "--diff-filter=ACM",
+                "-z",
+                "--",
+                ...exclusions,
+            ],
+            cwd,
+        ),
+    );
+
     return {
-        changedPaths: parseGitPaths(
-            runGit(
-                [...baseArgs, "--name-only", "-z", "--", ...exclusions],
-                cwd,
-            ),
-        ),
-        contextPaths: parseGitPaths(
-            runGit(
-                [
-                    ...baseArgs,
-                    "--name-only",
-                    "--diff-filter=ACM",
-                    "-z",
-                    "--",
-                    ...exclusions,
-                ],
-                cwd,
-            ),
-        ),
+        changedPaths,
+        contextPaths,
         ignoredPaths,
+        expectedPaths: [...new Set([...ignoredPaths, ...changedPaths])],
     };
 };
 
 export const collectProjectPaths = (
     cwd: string,
     runGit: GitRunner,
+    includeIgnored = false,
 ): SourcePaths => {
     const deletedPaths = new Set(
         parseGitPaths(runGit(["ls-files", "--deleted", "-z"], cwd)),
     );
-    const paths = [
+    const expectedPaths = [
         ...new Set(
             parseGitPaths(
                 runGit(
@@ -100,7 +159,7 @@ export const collectProjectPaths = (
                         "ls-files",
                         "--cached",
                         "--others",
-                        "--exclude-standard",
+                        ...(includeIgnored ? [] : ["--exclude-standard"]),
                         "-z",
                     ],
                     cwd,
@@ -108,10 +167,14 @@ export const collectProjectPaths = (
             ).filter((path) => !deletedPaths.has(path)),
         ),
     ];
+    const ignoredPaths = collectIgnoredPaths(expectedPaths, cwd, runGit);
+    const ignored = new Set(ignoredPaths);
+    const paths = expectedPaths.filter((path) => !ignored.has(path));
 
     return {
         changedPaths: paths,
         contextPaths: paths,
-        ignoredPaths: [],
+        ignoredPaths,
+        expectedPaths,
     };
 };

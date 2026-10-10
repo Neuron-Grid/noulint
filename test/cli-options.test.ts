@@ -142,8 +142,9 @@ test("help describes detail limits and provider usage reporting", () => {
     expect(HELP).toContain("all excludes PASS");
     expect(HELP).toContain("0 disables extra");
     expect(HELP).toContain("N is a judgment count, not an API request cap.");
-    expect(HELP).toContain("evaluation and integrity/conformance requests and tokens");
-    expect(HELP).toContain("total provider-reported usage");
+    expect(HELP).toContain("--certificate <path>");
+    expect(HELP).toContain("Usage counters never prove input coverage.");
+    expect(HELP).toContain("--experimental-provider");
 });
 
 test("rejects missing detail values without consuming following options", () => {
