@@ -383,7 +383,7 @@ production adapterを使った限定API conformance確認を[証跡](docs/decisi
 
 2026-10-10のproduction CLI self-auditはexit code `2`でfail-closedしました。20件すべての監査義務が`ERROR`となり、questionは生成されましたが送信されていません。HTTP requestは0件で、aggregationとcertificateは発行されず、確認した出力先にもfileはありません。原因はJevのローカルbyte予算超過で、provider responseの失敗ではありません。full self-auditとsuccess certificateは未達のため、Noulint coreはproduction-readyと承認されていません。入力サイズの測定値、上限、残る完了条件は[自己監査記録](docs/decision-provider-research.md#2026-10-10-production-cli-self-audit)を参照してください。Cloudflare両modelはexperimentalのままです。
 
-回帰testは435 passed、platform依存の5件をskip、0 failed（29 files、計440 tests）でした。typecheckとLinux ARM64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。対象Biome lintと変更fileのTypeScript checkは0 errorsです。全treeのformat/import-order checkには未変更31 filesの40 errorsが残り、変更fileのerrorはありません。過去のHosted測定は今回のAPI runと分けて扱ってください。現在の契約は[保守担当者向け文書](docs/decision-providers.md)を参照してください。
+回帰testは435 passed、platform依存の5件をskip、0 failed（29 files、計440 tests）でした。typecheckとLinux ARM64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。対象Biome lintと変更fileのTypeScript checkは0 errorsです。module分割後の全treeのformat/import-order checkには未変更30 filesの39 errorsが残り、変更33 TypeScript filesのerrorはありません。過去のHosted測定は今回のAPI runと分けて扱ってください。現在の契約は[保守担当者向け文書](docs/decision-providers.md)を参照してください。
 
 ## 単体実行ファイルをビルドする
 

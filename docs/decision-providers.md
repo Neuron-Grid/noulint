@@ -14,7 +14,7 @@
 
 ## 現在の検証状況
 
-回帰testは435 passed、5 skipped、0 failed（440 tests、29 files）です。skipはPowerShell/Windows依存です。typecheckとLinux ARM64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。Biome lint `src/scripts/test`は102 files・0 errors、変更58 TypeScript filesのcheckは0 errorsです。full-treeの40 format/import-order errorsは未変更31 filesだけで、changed error filesはありません。詳細は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
+回帰testは435 passed、5 skipped、0 failed（440 tests、29 files）です。skipはPowerShell/Windows依存です。typecheckとLinux ARM64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。module分割後のBiome lint `src/scripts/test`は127 files・0 errors、変更33 TypeScript filesのcheckは0 errorsです。full-treeの39 format/import-order errorsは未変更30 filesだけで、changed error filesはありません。詳細は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
 
 ## 正規のSystem One境界
 
@@ -43,7 +43,7 @@ filesystem
 
 1. `src/type/review/system-one.ts`でprovider/model IDとcanonical型を確認します。provider、model、provider/model bindingは別identityです。
 2. `src/review/providers/system-one-catalog.ts`にprovider/model definition、binding、capability、limits、usage semantics、conformance mode、readinessを登録します。`src/review/provider-registry.ts`にadapter factoryとselectionを接続します。
-3. `src/review/providers/<adapter>.ts`で`SystemOneProvider`を実装します。共通のstrict request/response validationとhashingは`src/review/providers/system-one-core.ts`、bounded HTTP transportが必要なら`src/review/providers/system-one-http.ts`を使います。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`、CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
+3. `src/review/providers/<adapter>.ts`で`SystemOneProvider`を実装します。共通のstrict request/response validationは`src/review/providers/system-one-contract.ts`、hashing・immutable value・共通errorは`src/review/providers/system-one-foundation.ts`、bounded HTTP transportが必要なら`src/review/providers/system-one-http.ts`を使います。`system-one-core.ts`は既存のnamed exportを維持する互換窓口です。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`、CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
 4. `test/system-one.test.ts`の`providerCases`へ追加し、共有adapter contract testsを通します。transportのtimeout、response limit、retry policyは`test/system-one-http.test.ts`、provider選択・設定は`test/provider-selection.test.ts`でも確認します。
 5. `scripts/verify-system-one.ts`で承認された実API conformanceを確認し、実結果を研究記録とreadinessへ反映します。offline fixtureはHosted evidenceの代わりになりません。adapter検証だけでfull self-auditやproduction readinessを宣言しません。
 
@@ -71,7 +71,7 @@ provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、
 
 ## MECEの正式定義
 
-MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。実装箇所は`src/review/source.ts`の`collectReviewInput`と、`src/review/mece.ts`の`buildSourceManifest`、`createObligationSpecs`、`assertPlanIntegrity`、`createMeceCertificate`、`verifyMeceCertificate`です。
+MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。収集入口は`src/review/source.ts`の`collectReviewInput`です。MECEの内部実装は`src/review/mece/`にあり、`source-manifest.ts`がsource manifest、`rule-manifest.ts`がrule/question定義、`obligations.ts`が義務と必須source、`plan.ts`がContextPlanとrequestの計画、`plan-integrity.ts`が計画の再検証を担当します。`evaluation.ts`と`evaluation-evidence.ts`が評価と証跡検証、`failure-report.ts`が未完了の証跡、`certificate.ts`が集約・certificate生成と検証を担当します。`src/review/mece.ts`は検証済みplanの作成入口と既存のnamed exportを維持します。抽出moduleは内部実装であり、package entrypointの公開APIは`src/index.ts`のままです。
 
 ### Audit universe
 
@@ -129,7 +129,7 @@ Capabilityにあるusageはprovider報告値です。usage増加はmodel-visible
 
 ## Snapshotとcertificate
 
-CLIは完全なsource contextを収集し、path、content hash、filesystemまたはGit identity、expected source set、exclusionsをsnapshot manifestへ記録します。除外一覧はローカルのsnapshot evidenceであり、provider payloadには別途含めません。Git ignore、sensitive path、generated path、unsupported sourceなどの除外を明示します。ruleが必要とするsourceを利用できなければfail-closedにします。差分本文にも機密情報が含まれる可能性があるため、除外はsecret scanの代わりではありません。
+CLIは`source.ts`を入口に、`source-git.ts`でGit index/diff I/O、`source-inventory.ts`でsource inventoryとcollection stability、`snapshot.ts`でimmutable snapshotを扱います。完全なsource contextを収集し、path、content hash、filesystemまたはGit identity、expected source set、exclusionsをsnapshot manifestへ記録します。除外一覧はローカルのsnapshot evidenceであり、provider payloadには別途含めません。Git ignore、sensitive path、generated path、unsupported sourceなどの除外を明示します。ruleが必要とするsourceを利用できなければfail-closedにします。差分本文にも機密情報が含まれる可能性があるため、除外はsecret scanの代わりではありません。
 
 filesystem identityはbigintの`lstat`値から取得し、`dev`、`ino`、`mode`、`size`、`mtimeNs`、`ctimeNs`を文字列としてsnapshotへ保存します。directory identityには`dev`、`ino`、`mode`、`mtimeNs`、`ctimeNs`を記録し、Git source identityには`mode`、object ID、stageを使います。
 
@@ -166,6 +166,6 @@ Clef bindingだけが、scoreの`score`値とprobability distributionから計�
 }
 ```
 
-この結果は通常の`ReviewResult`でも、完全性がverifiedされた監査証跡でもありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。いずれも通常のprovider registry評価経路ではなく、通常評価に校正probeを追加しません。
+診断transportは`cloudflare-clef-diagnostics.ts`、入力準備は`clef-input.ts`、応答検証は`clef-response.ts`、usage校正は`clef-usage-calibration.ts`、診断の実行制御は`clef-integrity.ts`にあります。この結果は通常の`ReviewResult`でも、完全性がverifiedされた監査証跡でもありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。いずれも通常のprovider registry評価経路ではなく、通常評価に校正probeを追加しません。
 
 過去の仮定、観測根拠、現在の判断は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)にあります。今回の限定API conformance結果とproduction CLI self-auditは[研究記録](decision-provider-research.md#2026-10-10-production-adapter-api-verification)および[実装計画](decision-provider-implementation-plan.md)に記録しました。
