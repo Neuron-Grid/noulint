@@ -1,11 +1,11 @@
 import {
-    RELEASE_ARTIFACTS,
-    RELEASE_TARGETS,
     findReleaseArtifactByHost,
     findReleaseArtifactByTarget,
+    RELEASE_ARTIFACTS,
+    RELEASE_TARGETS,
     type ReleaseArtifact,
     type ReleaseTarget,
-} from "@/scripts/release-artifacts.ts";
+} from "@/scripts/release/artifacts.ts";
 
 export type ReleaseArtifactSelection =
     | { ok: true; artifacts: readonly ReleaseArtifact[] }

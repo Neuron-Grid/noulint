@@ -5,8 +5,8 @@ import {
     readWorkingTreeFile,
 } from "@/src/review/files.ts";
 import { isGeneratedPath, isSensitivePath } from "@/src/review/path-policy.ts";
+import { captureRootDirectoryIdentity } from "@/src/review/snapshot/filesystem.ts";
 import {
-    captureRootDirectoryIdentity,
     createReviewSourceSnapshot,
     freezeReviewInput,
     hashSnapshotValue,

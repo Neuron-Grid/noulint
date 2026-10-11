@@ -54,16 +54,13 @@ export const findReleaseArtifactByHost = (
     arch: string,
 ): ReleaseArtifact | undefined =>
     RELEASE_ARTIFACTS.find(
-        (artifact) =>
-            artifact.platform === platform && artifact.arch === arch,
+        (artifact) => artifact.platform === platform && artifact.arch === arch,
     );
 
 export const findReleaseArtifactByOutputName = (
     outputName: string,
 ): ReleaseArtifact | undefined =>
-    RELEASE_ARTIFACTS.find(
-        (artifact) => artifact.outputName === outputName,
-    );
+    RELEASE_ARTIFACTS.find((artifact) => artifact.outputName === outputName);
 
 export const releaseArtifactPath = (
     directory: string,

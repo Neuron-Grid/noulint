@@ -5,7 +5,7 @@ import {
     collectProjectPaths,
 } from "@/src/git/repository.ts";
 import type { collectReviewableFiles } from "@/src/review/files.ts";
-import { capturePathIdentity } from "@/src/review/snapshot.ts";
+import { capturePathIdentity } from "@/src/review/snapshot/filesystem.ts";
 import type {
     GitIndexSnapshot,
     ReadDiffOptions,

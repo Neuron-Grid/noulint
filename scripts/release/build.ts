@@ -1,7 +1,7 @@
 import {
-    releaseArtifactPath,
     type ReleaseArtifact,
-} from "@/scripts/release-artifacts.ts";
+    releaseArtifactPath,
+} from "@/scripts/release/artifacts.ts";
 
 export type ReleaseBuildSpawnRequest = {
     readonly cmd: string[];
@@ -10,9 +10,9 @@ export type ReleaseBuildSpawnRequest = {
     readonly stdout: "inherit";
 };
 
-export type ReleaseBuildSpawner = (
-    request: ReleaseBuildSpawnRequest,
-) => { readonly exitCode: number };
+export type ReleaseBuildSpawner = (request: ReleaseBuildSpawnRequest) => {
+    readonly exitCode: number;
+};
 
 export type ReleaseBuildExecution = {
     readonly runtimePath: string;

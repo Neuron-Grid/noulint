@@ -1,10 +1,8 @@
 import { isAbsolute, resolve } from "node:path";
 
 import { runGit } from "@/src/git/repository.ts";
-import {
-    captureAbsoluteFileVersion,
-    hashSnapshotValue,
-} from "@/src/review/snapshot.ts";
+import { captureAbsoluteFileVersion } from "@/src/review/snapshot/filesystem.ts";
+import { hashSnapshotValue } from "@/src/review/snapshot.ts";
 import type {
     ReviewFileIdentity,
     ReviewFileReader,

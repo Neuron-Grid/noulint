@@ -3,16 +3,16 @@ import { resolve } from "node:path";
 import {
     RELEASE_ARTIFACTS,
     RELEASE_DIRECTORY,
-} from "@/scripts/release-artifacts.ts";
-import {
-    ensureReleaseOutputDirectory,
-    removeStaleReleaseOutputs,
-} from "@/scripts/release-build-filesystem.ts";
+} from "@/scripts/release/artifacts.ts";
 import {
     executeReleaseBuild,
     type ReleaseBuildExecution,
-} from "@/scripts/release-build.ts";
-import { selectRequestedReleaseArtifacts } from "@/scripts/release-target-selection.ts";
+} from "@/scripts/release/build.ts";
+import {
+    ensureReleaseOutputDirectory,
+    removeStaleReleaseOutputs,
+} from "@/scripts/release/build-filesystem.ts";
+import { selectRequestedReleaseArtifacts } from "@/scripts/release/target-selection.ts";
 
 type BuildRuntime = Omit<ReleaseBuildExecution, "outputDirectory"> & {
     readonly args: readonly string[];

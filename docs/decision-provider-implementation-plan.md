@@ -407,7 +407,7 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 ### 採用した境界
 
 - `audit.ts`: UTF-8 byte範囲、immutable snapshot、rule manifest、scope/rule義務を固定。評価・集約・request evidenceの集合一致と集約結果を検証する。
-- `clef-integrity.ts`とREST adapter: 同一質問集合で成長・plateau・差分・前後反復を確認する。schema/model/ID/usage不正はfail-closed。失敗したHTTPの再試行や他providerへのfallbackはしない。
+- `clef/integrity.ts`とREST adapter: 同一質問集合で成長・plateau・差分・前後反復を確認する。schema/model/ID/usage不正はfail-closed。失敗したHTTPの再試行や他providerへのfallbackはしない。
 - `client.ts`と`request.ts`: 質問batchの網羅、要求fingerprintとの証跡照合、全leafの完了を検証する。正常出力はcertificate作成まで保留する。
 - `details.ts`: 選択された全候補質問を事前計画し、位置への集約まで別certificateで追跡する。
 - source収集: Clefだけcontext上限による省略を止め、厳密UTF-8と変換なしdiffを使用する。TypeSafeの既存挙動は維持する。

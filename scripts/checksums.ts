@@ -1,14 +1,14 @@
 import { resolve } from "node:path";
 
-import { RELEASE_DIRECTORY } from "@/scripts/release-artifacts.ts";
+import { RELEASE_DIRECTORY } from "@/scripts/release/artifacts.ts";
 import {
-    releaseChecksumFilesystem,
     type ReleaseChecksumFilesystem,
-} from "@/scripts/release-checksum-filesystem.ts";
+    releaseChecksumFilesystem,
+} from "@/scripts/release/checksum-filesystem.ts";
 import {
     calculateReleaseArtifactChecksums,
     createReleaseChecksumOutputs,
-} from "@/scripts/release-checksums.ts";
+} from "@/scripts/release/checksums.ts";
 
 /** Writes release checksums using an explicit working directory and filesystem. */
 export const main = (cwd: string, filesystem: ReleaseChecksumFilesystem) => {

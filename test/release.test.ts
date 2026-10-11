@@ -3,8 +3,8 @@ import {
     existsSync,
     mkdirSync,
     mkdtempSync,
-    readFileSync,
     readdirSync,
+    readFileSync,
     rmSync,
     writeFileSync,
 } from "node:fs";
@@ -16,20 +16,20 @@ import { main as checksumsMain } from "@/scripts/checksums.ts";
 import {
     RELEASE_ARTIFACTS,
     releaseArtifactPath,
-} from "@/scripts/release-artifacts.ts";
-import { removeStaleReleaseOutputs } from "@/scripts/release-build-filesystem.ts";
+} from "@/scripts/release/artifacts.ts";
 import {
     executeReleaseBuild,
     type ReleaseBuildSpawnRequest,
-} from "@/scripts/release-build.ts";
-import { releaseChecksumFilesystem } from "@/scripts/release-checksum-filesystem.ts";
+} from "@/scripts/release/build.ts";
+import { removeStaleReleaseOutputs } from "@/scripts/release/build-filesystem.ts";
+import { releaseChecksumFilesystem } from "@/scripts/release/checksum-filesystem.ts";
 import {
     calculateReleaseArtifactChecksums,
     createReleaseChecksumOutputs,
     formatReleaseArtifactChecksum,
     type ReleaseChecksumOutput,
-} from "@/scripts/release-checksums.ts";
-import { selectRequestedReleaseArtifacts } from "@/scripts/release-target-selection.ts";
+} from "@/scripts/release/checksums.ts";
+import { selectRequestedReleaseArtifacts } from "@/scripts/release/target-selection.ts";
 
 function withTempDirectory(prefix: string, run: (directory: string) => void) {
     const directory = mkdtempSync(join(tmpdir(), prefix));
@@ -42,7 +42,9 @@ function withTempDirectory(prefix: string, run: (directory: string) => void) {
 }
 
 test("release targets select four supported platforms, including native Linux AArch64", () => {
-    expect(RELEASE_ARTIFACTS.map(({ target, outputName }) => [target, outputName])).toEqual([
+    expect(
+        RELEASE_ARTIFACTS.map(({ target, outputName }) => [target, outputName]),
+    ).toEqual([
         ["bun-darwin-arm64", "noulint-darwin-arm64"],
         ["bun-linux-arm64", "noulint-linux-arm64"],
         ["bun-linux-x64", "noulint-linux-x64"],
@@ -121,7 +123,10 @@ test("Linux AArch64 builds use the existing isolated Bun compile flags", () => {
 test("release entrypoints can be imported without process or filesystem effects", () => {
     withTempDirectory("noulint-release-import-", (cwd) => {
         const code = ["build.ts", "checksums.ts"]
-            .map((name) => `import ${JSON.stringify(join(import.meta.dir, "..", "scripts", name))};`)
+            .map(
+                (name) =>
+                    `import ${JSON.stringify(join(import.meta.dir, "..", "scripts", name))};`,
+            )
             .join("\n");
         const result = Bun.spawnSync(
             [process.execPath, "--no-env-file", "-e", code],
@@ -163,16 +168,20 @@ test("build entrypoint uses the supplied working directory, host, and runtime", 
 
 test("build entrypoint rejects invalid targets before creating output files", () => {
     withTempDirectory("noulint-invalid-build-", (cwd) => {
-        expect(() => buildMain({
-            args: ["invalid-target"],
-            platform: "linux",
-            arch: "arm64",
-            cwd,
-            runtimePath: "/fixture-bun",
-            spawnSync: () => {
-                throw new Error("Invalid builds must not spawn a compiler.");
-            },
-        })).toThrow("Unknown target: invalid-target.");
+        expect(() =>
+            buildMain({
+                args: ["invalid-target"],
+                platform: "linux",
+                arch: "arm64",
+                cwd,
+                runtimePath: "/fixture-bun",
+                spawnSync: () => {
+                    throw new Error(
+                        "Invalid builds must not spawn a compiler.",
+                    );
+                },
+            }),
+        ).toThrow("Unknown target: invalid-target.");
         expect(readdirSync(cwd)).toEqual([]);
     });
 });
@@ -202,7 +211,10 @@ test("checksum entrypoint uses the supplied filesystem and working directory", (
         const checksumLine =
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  noulint-darwin-arm64\n";
         expect(written).toEqual([
-            { path: join(directory, "noulint-darwin-arm64.sha256"), contents: checksumLine },
+            {
+                path: join(directory, "noulint-darwin-arm64.sha256"),
+                contents: checksumLine,
+            },
             { path: join(directory, "SHA256SUMS"), contents: checksumLine },
         ]);
     });
@@ -239,9 +251,7 @@ test("build cleanup removes stale current and retired outputs but preserves unre
         for (const name of names) {
             expect(existsSync(join(directory, name))).toBe(false);
         }
-        expect(readFileSync(join(directory, "keep.txt"), "utf8")).toBe(
-            "stale",
-        );
+        expect(readFileSync(join(directory, "keep.txt"), "utf8")).toBe("stale");
     });
 });
 
@@ -255,7 +265,8 @@ test("checksums produce four sidecars and a manifest from final artifact bytes",
         }
         writeFileSync(join(directory, "noulint-darwin-x64"), "retired");
 
-        const files = releaseChecksumFilesystem.discoverArtifactFiles(directory);
+        const files =
+            releaseChecksumFilesystem.discoverArtifactFiles(directory);
         expect(files.map(({ artifact }) => artifact.outputName)).toEqual(
             RELEASE_ARTIFACTS.map(({ outputName }) => outputName),
         );
@@ -263,8 +274,9 @@ test("checksums produce four sidecars and a manifest from final artifact bytes",
             releaseChecksumFilesystem.readArtifactContents(files),
         );
         expect(
-            checksums.find(({ artifact }) => artifact.target === "bun-linux-arm64")
-                ?.sha256,
+            checksums.find(
+                ({ artifact }) => artifact.target === "bun-linux-arm64",
+            )?.sha256,
         ).toBe(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         );
@@ -306,7 +318,10 @@ test("checksum entrypoint reads and writes dist under its working directory", ()
         const checksumLine =
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  noulint-darwin-arm64\n";
         expect(
-            readFileSync(join(directory, "noulint-darwin-arm64.sha256"), "utf8"),
+            readFileSync(
+                join(directory, "noulint-darwin-arm64.sha256"),
+                "utf8",
+            ),
         ).toBe(checksumLine);
         expect(readFileSync(join(directory, "SHA256SUMS"), "utf8")).toBe(
             checksumLine,

@@ -2,11 +2,11 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+    type ReleaseArtifact,
     releaseArtifactChecksumPath,
     releaseArtifactPath,
     releaseChecksumManifestPath,
-    type ReleaseArtifact,
-} from "@/scripts/release-artifacts.ts";
+} from "@/scripts/release/artifacts.ts";
 
 export const ensureReleaseOutputDirectory = (directory: string): void => {
     mkdirSync(directory, { recursive: true });

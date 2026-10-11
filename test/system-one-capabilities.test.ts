@@ -1,0 +1,303 @@
+import { expect, test } from "bun:test";
+
+import {
+    getModelCapabilities,
+    summarizeSystemOneUsage,
+} from "@/src/review/capabilities.ts";
+import {
+    resolveSystemOneBinding,
+    resolveSystemOneSelection,
+    SYSTEM_ONE_MODEL_DEFINITIONS,
+    SYSTEM_ONE_PROVIDER_DEFINITIONS,
+    SYSTEM_ONE_PROVIDER_MODEL_BINDINGS,
+} from "@/src/review/provider-registry.ts";
+import {
+    SystemOneInputLimitError,
+    SystemOneReadinessError,
+    validateSystemOneRequest,
+} from "@/src/review/providers/system-one/core.ts";
+import type {
+    SystemOneEvaluationContext,
+    SystemOneProviderModelBinding,
+    SystemOneRequest,
+    SystemOneUsageAttempt,
+} from "@/src/type/review/system-one.ts";
+import {
+    captureFetch,
+    contextFor,
+    providerCases,
+    request,
+    successResponse,
+} from "@/test/system-one-test-helpers.ts";
+
+test("experimental Cloudflare evaluation requires an explicit opt-in before HTTP", async () => {
+    const providerCase = providerCases[1];
+    if (providerCase === undefined)
+        throw new Error("Missing Cloudflare provider fixture.");
+    const transport = captureFetch(() => successResponse(providerCase));
+    const provider = providerCase.createProvider(transport.fetch);
+
+    await expect(
+        provider.evaluate(request, contextFor(providerCase, false)),
+    ).rejects.toBeInstanceOf(SystemOneReadinessError);
+    expect(transport.requests).toHaveLength(0);
+});
+
+test("local input budgets reject oversized data before HTTP and expose the documented model limits", async () => {
+    const jev = getModelCapabilities("jev");
+    const clef = getModelCapabilities("clef");
+    const flash = getModelCapabilities("clef-flash");
+    expect(jev.contextWindowTokens).toBe(64_000);
+    if (jev.modelId !== "jev")
+        throw new Error(
+            "Jev capability registration returned a different model.",
+        );
+    expect(jev.readiness).toEqual({
+        eligibility: "baseline",
+        validation: "verified-adapter",
+        reason: "Pinned small-input API conformance is verified; full-repository self-audit evidence is still required.",
+    });
+    expect(jev.supportedQuestionTypes).toEqual(["noul", "choice", "score"]);
+    expect(jev.maxStatePlusLongestQuestionTokens).toBe(32_000);
+    expect(jev.maxInputBytes).toBe(48_000);
+    expect(clef.contextWindowTokens).toBe(65_536);
+    expect(clef.maxQuestions).toBe(64);
+    expect(clef.maxBodyBytes).toBe(13 * 1024 * 1024);
+    expect(flash.contextWindowTokens).toBe(24_576);
+    expect(flash.maxInputBytes).toBe(18_432);
+    expect(flash.maxQuestions).toBe(64);
+    expect(clef.usage.interpretation).toBe("reported-counter-not-coverage");
+    expect(getModelCapabilities("jev", "typesafe").providerVersion).toBe(
+        "api-v1",
+    );
+    expect(getModelCapabilities("clef", "cloudflare").modelVersion).toBe(
+        "unversioned",
+    );
+
+    for (const providerCase of providerCases) {
+        const transport = captureFetch(() => successResponse(providerCase));
+        const provider = providerCase.createProvider(transport.fetch);
+        const oversized: SystemOneRequest = {
+            ...request,
+            state: "x".repeat(50_000),
+        };
+
+        await expect(
+            provider.evaluate(oversized, contextFor(providerCase)),
+        ).rejects.toBeInstanceOf(SystemOneInputLimitError);
+        expect(transport.requests).toHaveLength(0);
+    }
+});
+
+test("provider-model bindings fail closed for a mismatched capability request", async () => {
+    const providerCase = providerCases[0];
+    if (providerCase === undefined)
+        throw new Error("Missing Jev provider fixture.");
+    const provider = providerCase.createProvider(async () =>
+        successResponse(providerCase),
+    );
+
+    await expect(provider.getCapabilities("clef")).rejects.toThrow(
+        "requested System One model",
+    );
+});
+
+test("selection API exposes the chosen provider, model, binding, and capability profile", () => {
+    const selection = resolveSystemOneSelection({
+        provider: { name: "typesafe", apiKey: "typesafe-test-key" },
+        fetch: async () => new Response("unused"),
+    });
+
+    expect(selection.providerId).toBe("typesafe");
+    expect(selection.modelId).toBe("jev");
+    expect(selection.modelDefinition).toEqual({
+        modelId: "jev",
+        modelFamily: "system-one",
+        modelVersion: "1.13.0",
+    });
+    expect(selection.binding.requestModel).toBe("jev-1.13.0");
+    expect(selection.capabilities).toBe(selection.binding.capabilities);
+    expect(selection.provider.providerId).toBe("typesafe");
+});
+
+test("model identity stays independent from providers and resolves alternate bindings by provider", () => {
+    const jevBinding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS.find(
+        ({ modelId }) => modelId === "jev",
+    );
+    if (jevBinding === undefined)
+        throw new Error("Missing Jev binding fixture.");
+    const alternateBinding: SystemOneProviderModelBinding = {
+        ...jevBinding,
+        providerId: "cloudflare",
+        requestModel: "jev-cloudflare-test",
+        responseModel: "jev-cloudflare-test",
+        catalogModel: "@cf/test/jev",
+        capabilities: {
+            ...jevBinding.capabilities,
+            providerId: "cloudflare",
+            providerVersion:
+                SYSTEM_ONE_PROVIDER_DEFINITIONS.cloudflare.providerVersion,
+        },
+    };
+
+    const resolved = resolveSystemOneBinding("jev", {
+        providerId: "cloudflare",
+        bindings: [alternateBinding],
+    });
+
+    expect(Object.keys(SYSTEM_ONE_MODEL_DEFINITIONS.jev)).toEqual([
+        "modelId",
+        "modelFamily",
+        "modelVersion",
+    ]);
+    expect(resolved.providerId).toBe("cloudflare");
+    expect(resolved.requestModel).toBe("jev-cloudflare-test");
+    expect(resolved.capabilities.providerId).toBe("cloudflare");
+});
+
+test("provider registry rejects a binding whose capability identity disagrees", () => {
+    const jevBinding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS.find(
+        ({ modelId }) => modelId === "jev",
+    );
+    if (jevBinding === undefined)
+        throw new Error("Missing Jev binding fixture.");
+    const mismatchedBinding: SystemOneProviderModelBinding = {
+        ...jevBinding,
+        capabilities: { ...jevBinding.capabilities, modelId: "clef" },
+    };
+
+    expect(() =>
+        resolveSystemOneBinding("jev", { bindings: [mismatchedBinding] }),
+    ).toThrow("do not match");
+});
+
+test("request validation rejects question types outside the selected capability profile", () => {
+    const providerCase = providerCases[0];
+    if (providerCase === undefined)
+        throw new Error("Missing Jev provider fixture.");
+    const jev = getModelCapabilities("jev");
+    const restrictedCapabilities = {
+        ...jev,
+        supportedQuestionTypes: ["noul"] as const,
+    };
+
+    expect(() =>
+        validateSystemOneRequest(
+            request,
+            restrictedCapabilities,
+            contextFor(providerCase),
+        ),
+    ).toThrow("unsupported question type");
+});
+
+test("request validation requires context plan identities in audit metadata", async () => {
+    const providerCase = providerCases[0];
+    if (providerCase === undefined)
+        throw new Error("Missing Jev provider fixture.");
+    const transport = captureFetch(() => successResponse(providerCase));
+    const provider = providerCase.createProvider(transport.fetch);
+    const context = contextFor(providerCase);
+    const audit = context.audit;
+    if (audit === undefined) throw new Error("Missing audit identity fixture.");
+    const invalidContext: SystemOneEvaluationContext = {
+        ...context,
+        audit: { ...audit, contextPlanIds: [] },
+    };
+
+    await expect(provider.evaluate(request, invalidContext)).rejects.toThrow(
+        "audit context is incomplete",
+    );
+    expect(transport.requests).toHaveLength(0);
+});
+
+test("usage summary preserves attempts and totals independently by reported unit", () => {
+    const attempts: SystemOneUsageAttempt[] = [
+        {
+            phase: "evaluation",
+            attempt: 1,
+            retry: false,
+            outcome: "succeeded",
+            httpStatus: 200,
+            usage: { unit: "tokens", input: 17, output: 5 },
+        },
+        {
+            phase: "evaluation",
+            attempt: 2,
+            retry: true,
+            outcome: "failed",
+            httpStatus: 429,
+            usage: { unit: "credits", input: 3, output: 1 },
+        },
+        {
+            phase: "conformance",
+            attempt: 1,
+            retry: false,
+            outcome: "unknown",
+            httpStatus: 0,
+            usage: { unit: "unknown" },
+        },
+        {
+            phase: "conformance",
+            attempt: 1,
+            retry: false,
+            outcome: "succeeded",
+            httpStatus: 200,
+            usage: { unit: "__proto__", input: 2, output: 4 },
+        },
+    ];
+
+    expect(summarizeSystemOneUsage(attempts)).toEqual({
+        evaluationAttempts: 2,
+        conformanceAttempts: 2,
+        retryAttempts: 1,
+        failedAttempts: 1,
+        unknownAttempts: 1,
+        unknownUsageAttempts: 1,
+        totalsByUnit: Object.fromEntries([
+            ["tokens", { input: 17, output: 5 }],
+            ["credits", { input: 3, output: 1 }],
+            ["__proto__", { input: 2, output: 4 }],
+        ]),
+        totalsByPhase: {
+            evaluation: Object.fromEntries([
+                ["tokens", { input: 17, output: 5 }],
+                ["credits", { input: 3, output: 1 }],
+            ]),
+            conformance: Object.fromEntries([
+                ["__proto__", { input: 2, output: 4 }],
+            ]),
+        },
+        retryUsageByUnit: { credits: { input: 3, output: 1 } },
+        failedUsageByUnit: { credits: { input: 3, output: 1 } },
+    });
+});
+
+test("usage summary rejects nonfinite and negative counts and unit-total overflow", () => {
+    const usageAttempt = (input: number, output: number, attempt = 1) =>
+        ({
+            phase: "evaluation",
+            attempt,
+            retry: attempt > 1,
+            outcome: "succeeded",
+            httpStatus: 200,
+            usage: { unit: "tokens", input, output },
+        }) satisfies SystemOneUsageAttempt;
+    const invalidCounts = [
+        [usageAttempt(-1, 0)],
+        [usageAttempt(Number.NaN, 0)],
+        [usageAttempt(0, Number.POSITIVE_INFINITY)],
+    ];
+    const overflowingTotal = [
+        usageAttempt(Number.MAX_SAFE_INTEGER, 0),
+        usageAttempt(1, 0, 2),
+    ];
+
+    for (const attempts of invalidCounts) {
+        expect(() => summarizeSystemOneUsage(attempts)).toThrow(
+            "finite and nonnegative",
+        );
+    }
+    expect(() => summarizeSystemOneUsage(overflowingTotal)).toThrow(
+        "overflowed its safe numeric range",
+    );
+});

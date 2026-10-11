@@ -3,12 +3,12 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import {
     findReleaseArtifactByOutputName,
     releaseArtifactPath,
-} from "@/scripts/release-artifacts.ts";
+} from "@/scripts/release/artifacts.ts";
 import type {
     ReleaseArtifactContents,
     ReleaseArtifactFile,
     ReleaseChecksumOutput,
-} from "@/scripts/release-checksums.ts";
+} from "@/scripts/release/checksums.ts";
 
 export type ReleaseChecksumFilesystem = {
     readonly discoverArtifactFiles: (

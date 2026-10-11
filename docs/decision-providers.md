@@ -14,7 +14,7 @@
 
 ## 現在の検証状況
 
-回帰testは435 passed、5 skipped、0 failed（440 tests、29 files）です。skipはPowerShell/Windows依存です。typecheckとLinux ARM64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。module分割後のBiome lint `src/scripts/test`は127 files・0 errors、変更33 TypeScript filesのcheckは0 errorsです。full-treeの39 format/import-order errorsは未変更30 filesだけで、changed error filesはありません。詳細は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
+責務別module分割後の回帰testは437 passed、5 skipped、0 failed（442 tests、36 files）です。skipはPowerShell/Windows依存です。typecheckとLinux ARM64 buildは成功し、binaryの`--version`と`--help`も確認しました。Biome lint `src/scripts/test`は144 files・0 errors、HEADから変更された41 TypeScript filesのcheckも0 errorsです（作業開始時からの変更を含みます）。`src/scripts/test`全体のcheckでは、未変更22 filesに29件のformat/import-order errorが残り、changed error filesはありません。過去の検証記録は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
 
 ## 正規のSystem One境界
 
@@ -43,9 +43,9 @@ filesystem
 
 1. `src/type/review/system-one.ts`でprovider/model IDとcanonical型を確認します。provider、model、provider/model bindingは別identityです。
 2. `src/review/providers/system-one/catalog.ts`にprovider/model definition、binding、capability、limits、usage semantics、conformance mode、readinessを登録します。`src/review/provider-registry.ts`にadapter factoryとselectionを接続します。
-3. `src/review/providers/<adapter>.ts`で`SystemOneProvider`を実装します。共通のstrict request/response validationは`src/review/providers/system-one/contract.ts`、hashing・immutable value・共通errorは`src/review/providers/system-one/foundation.ts`、bounded HTTP transportが必要なら`src/review/providers/system-one/http.ts`を使います。`system-one/core.ts`は既存のnamed exportを維持する互換窓口です。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`、CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
-4. `test/system-one.test.ts`の`providerCases`へ追加し、共有adapter contract testsを通します。transportのtimeout、response limit、retry policyは`test/system-one-http.test.ts`、provider選択・設定は`test/provider-selection.test.ts`でも確認します。
-5. `scripts/verify-system-one.ts`で承認された実API conformanceを確認し、実結果を研究記録とreadinessへ反映します。offline fixtureはHosted evidenceの代わりになりません。adapter検証だけでfull self-auditやproduction readinessを宣言しません。
+3. `src/review/providers/<adapter>.ts`で`SystemOneProvider`を実装します。共通のstrict request/response validationは`src/review/providers/system-one/contract.ts`、hashing・immutable value・共通errorは`src/review/providers/system-one/foundation.ts`、bounded HTTP transportが必要なら`src/review/providers/system-one/http.ts`を使います。`system-one/core.ts`は既存のnamed exportを維持する互換窓口です。`typesafe.ts`がcanonical Jev adapter、`typesafe/decision.ts`が旧SDK evaluator、`typesafe/input-limit.ts`が両経路の上限エラー判定を担当します。`cloudflare-clef.ts`のHTTP実行と`cloudflare-clef/response.ts`の応答正規化を分離し、provider固有の補正はこのadapter内に留めます。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`、CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
+4. `test/system-one-test-helpers.ts`の`providerCases`へ追加し、`test/system-one.test.ts`の共有adapter contract testsを通します。attempt/retryは`test/system-one-transport.test.ts`、binding/capabilityは`test/system-one-capabilities.test.ts`、bounded HTTPは`test/system-one-http.test.ts`で確認します。設定選択、CLI設定、監査フローはそれぞれ`test/provider-selection.test.ts`、`test/provider-cli-config.test.ts`、`test/provider-audit-flow.test.ts`で確認します。
+5. `scripts/verify-system-one.ts`で承認された実API conformanceを確認し、実結果を研究記録とreadinessへ反映します。診断用の回答集計とサイズ制限付きJSON読取は`scripts/system-one-verification/diagnostics.ts`が担当します。offline fixtureはHosted evidenceの代わりになりません。adapter検証だけでfull self-auditやproduction readinessを宣言しません。
 
 provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、certificateの意味を変更しません。
 
@@ -71,7 +71,7 @@ provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、
 
 ## MECEの正式定義
 
-MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。収集入口は`src/review/source.ts`の`collectReviewInput`です。MECEの内部実装は`src/review/mece/`にあり、`source-manifest.ts`がsource manifest、`rule-manifest.ts`がrule/question定義、`obligations.ts`が義務と必須source、`plan.ts`がContextPlanとrequestの計画、`plan-integrity.ts`が計画の再検証を担当します。`evaluation.ts`と`evaluation-evidence.ts`が評価と証跡検証、`failure-report.ts`が未完了の証跡、`certificate.ts`が集約・certificate生成と検証を担当します。`src/review/mece.ts`は検証済みplanの作成入口と既存のnamed exportを維持します。抽出moduleは内部実装であり、package entrypointの公開APIは`src/index.ts`のままです。
+MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。収集入口は`src/review/source.ts`の`collectReviewInput`です。MECEの内部実装は`src/review/mece/`にあり、`source-manifest.ts`がsource manifest、`rule-manifest.ts`がrule/question定義、`obligations.ts`が義務と必須source、`plan.ts`がContextPlanとrequestの計画、`plan-integrity.ts`が計画全体とrequestの再検証、`context-plan-integrity.ts`が個々のContextPlanのidentity・source/chunk coverage・capability検証を担当します。`evaluation.ts`と`evaluation-evidence.ts`が評価と証跡検証、`failure-report.ts`が未完了の証跡、`certificate.ts`が集約・certificate生成と検証を担当します。`src/review/mece.ts`は検証済みplanの作成入口と既存のnamed exportを維持します。抽出moduleは内部実装であり、package entrypointの公開APIは`src/index.ts`のままです。
 
 ### Audit universe
 
@@ -129,7 +129,7 @@ Capabilityにあるusageはprovider報告値です。usage増加はmodel-visible
 
 ## Snapshotとcertificate
 
-CLIは`source.ts`を入口に、`source/git.ts`でGit index/diff I/O、`source/inventory.ts`でsource inventoryとcollection stability、`snapshot.ts`でimmutable snapshotを扱います。完全なsource contextを収集し、path、content hash、filesystemまたはGit identity、expected source set、exclusionsをsnapshot manifestへ記録します。除外一覧はローカルのsnapshot evidenceであり、provider payloadには別途含めません。Git ignore、sensitive path、generated path、unsupported sourceなどの除外を明示します。ruleが必要とするsourceを利用できなければfail-closedにします。差分本文にも機密情報が含まれる可能性があるため、除外はsecret scanの代わりではありません。
+CLIは`source.ts`を入口に、`source/git.ts`でGit index/diff I/O、`source/inventory.ts`でsource inventoryとcollection stability、`snapshot/filesystem.ts`でfilesystem identity取得とno-follow読取、`snapshot.ts`でimmutable snapshotの生成・照合を扱います。完全なsource contextを収集し、path、content hash、filesystemまたはGit identity、expected source set、exclusionsをsnapshot manifestへ記録します。除外一覧はローカルのsnapshot evidenceであり、provider payloadには別途含めません。Git ignore、sensitive path、generated path、unsupported sourceなどの除外を明示します。ruleが必要とするsourceを利用できなければfail-closedにします。差分本文にも機密情報が含まれる可能性があるため、除外はsecret scanの代わりではありません。
 
 filesystem identityはbigintの`lstat`値から取得し、`dev`、`ino`、`mode`、`size`、`mtimeNs`、`ctimeNs`を文字列としてsnapshotへ保存します。directory identityには`dev`、`ino`、`mode`、`mtimeNs`、`ctimeNs`を記録し、Git source identityには`mode`、object ID、stageを使います。
 

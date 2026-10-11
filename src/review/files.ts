@@ -1,6 +1,6 @@
 export { buildSourceContext } from "@/src/review/context.ts";
-export { collectReviewableFiles } from "@/src/review/file-collection.ts";
-export { readWorkingTreeFile } from "@/src/review/file-reader.ts";
+export { collectReviewableFiles } from "@/src/review/files/collection.ts";
+export { readWorkingTreeFile } from "@/src/review/files/reader.ts";
 export type {
     ReviewableFile,
     ReviewableFiles,
