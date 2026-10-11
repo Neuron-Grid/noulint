@@ -4,6 +4,7 @@ import type { ContextPlan } from "@/src/review/context-plan.ts";
 import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
 import { assertContextPlansIntegrity } from "./context-plan-integrity.ts";
 import { exactSet, sortedUnique } from "./identifiers.ts";
+import { assignedPartitionIds } from "./partition-plan.ts";
 import { assertPartitionPlansIntegrity } from "./partition-plan-integrity.ts";
 import type { MecePlan, MecePlannedRequest } from "./plan.ts";
 
@@ -281,7 +282,11 @@ export const assertPlanIntegrity = (plan: MecePlan) => {
             );
         }
         exactSet(
-            partitionPlan.obligationIds,
+            partitionPlan.obligationIds.filter((obligationId) =>
+                assignedPartitionIds(partitionPlan, obligationId).includes(
+                    partitionId,
+                ),
+            ),
             asked,
             "partition request obligation IDs",
         );

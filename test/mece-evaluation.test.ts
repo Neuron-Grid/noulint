@@ -340,7 +340,13 @@ test("certificate binds its aggregation and verifies tampering beyond the certif
     ).toBe(false);
     const tamperedReadinessBody = {
         ...body,
-        readiness: { ...body.readiness, status: "ready" as const },
+        readiness: {
+            ...body.readiness,
+            status:
+                body.readiness.status === "ready"
+                    ? ("pending-evidence" as const)
+                    : ("ready" as const),
+        },
     };
     expect(
         verifyMeceCertificate(plan, {

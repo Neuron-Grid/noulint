@@ -43,6 +43,11 @@ export type TypeSafeClientOptions = {
 
 export type ReviewRequestModifiers = {
     questionOverride?: Record<string, NoulQuestion>;
+    /** Source locations of override questions, used to choose their context partitions. */
+    questionAnchors?: Record<
+        string,
+        readonly { path: string; startLine: number; endLine: number }[]
+    >;
     detailFocusPolicy?: string;
 };
 

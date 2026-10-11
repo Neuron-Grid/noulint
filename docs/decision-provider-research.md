@@ -521,4 +521,32 @@ UNCERTAINのdecisive partitionは、主に既存の`source-manifest.ts`、`sourc
 
 certificate bundleは12.7 MBです。内訳はsnapshot manifestが5.8 MB、partition単位のevaluation証跡が3.1 MB、partition planが0.17 MBでした。readinessは`pending-evidence`のままです。この作業だけを理由にJevやNoulint coreのreadinessを変更していません。readinessの昇格は別の判断です。
 
-この記録とREADME・関連文書の結果欄は、self-audit後に追記しました。certificateのsnapshotは、この追記前の作業ツリーに対応します。
+この記録とREADME・関連文書の結果欄は、self-audit後に追記しました。certificateのsnapshotは、この追記前の作業ツリーに対応します。この不一致への対応は[後続の判断](#2026-10-11-follow-up-partition-limits)を参照してください。
+
+## 2026-10-11 follow-up: partition limits
+
+初回のpartition導入後に残った4つの制約を、次のように扱いました。1と3は利用者が方針を選びました。
+
+### 1. partition間の関係
+
+- 以前の前提: partition間の関係は評価せず、certificateの`partition-local`で範囲を宣言するだけでした。
+- 根拠: 当時のHEAD（`93f2a54`）での計測では、TypeScriptのimport依存568件のうち525件（92%）が別々のpartitionにありました。そのうち178組は、2 fileを合わせると1 partition（約18 KB）に収まりません。
+- 判断（利用者の選択）: import依存でfileをgroupingし、残る分断をcertificateに全件記録します。分断した組を追加評価する案は採りませんでした。request数がおよそ倍になるためです。収まらない組をERRORにすると、このrepositoryのself-auditは成功できなくなります。
+- 結果（計画時の計測）: 570件中462件が分断、partitionは102でした（groupingなしでは103）。依存graphが密で、多くのfileから使われるmoduleがあるため、groupingで減らせる分断は一部です。分断はcertificateとCLI出力で件数と組が分かります。
+
+### 2. `--details`
+
+- 以前の前提: 詳細評価はpartitionしないため、全文が予算を超えるprojectでは詳細監査がERRORになりました。
+- 判断: 詳細質問は親ruleのpolicyを継承し、候補の現在の行範囲をanchorとして持ちます。各質問は、その行を含むpartitionだけで評価します。全partitionで評価するとrequest数がpartition数倍になり、候補と無関係なcontextでの判定が混ざるためです。anchorを含むpartitionがない候補（削除行のみなど）は、安全側として全partitionで評価します。
+
+### 3. readiness
+
+- 以前の前提: full-repository self-auditの証跡がないため、Jevは`verified-adapter`、certificate readinessは`pending-evidence`でした。
+- 根拠: 同日07:43のproduction CLI self-auditが成功し、独立した検証scriptでも確認しました。
+- 判断（利用者の選択）: Jevのvalidationを`self-audited`に昇格しました（certificate readinessは`ready`）。Noulint coreの本番承認は別の判断で、変更していません。Clef/Clef-flashはexperimentalのままです。
+
+### 4. certificateと記録したtreeの不一致
+
+- 以前の前提: self-audit結果を同じtreeのdocumentationへ追記していたため、certificateのsnapshotは記録後のtreeと一致しませんでした。
+- 根拠: tree内の文書が、そのtree自身の監査結果を含むことはできません。追記すると監査対象が変わります。
+- 判断: `scripts/verify-certificate.ts`を追加しました。公開済みbundleを、監査coreに依存しない独立実装で、任意のcheckoutと照合します。変更されたsource fileはpath付きで報告し、`--replan`ではplan hashの再現も確認します。監査結果は、監査したcommitの後の別の変更で記録します。どのtreeに対するcertificateかは、この検証scriptで誰でも確認できます。

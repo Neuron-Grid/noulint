@@ -1,6 +1,11 @@
 import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import type { ContextPlan } from "@/src/review/context-plan.ts";
+import {
+    DEPENDENCY_EXTRACTION_METHOD,
+    extractSourceDependencies,
+    type SourceDependency,
+} from "@/src/review/dependencies.ts";
 import { physicalLines } from "@/src/review/lines.ts";
 import {
     type CoverageSource,
@@ -12,7 +17,12 @@ import {
     verifyPartitionCoverage,
 } from "@/src/review/partition.ts";
 import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
-import type { AuditContextPolicy } from "@/src/review/rules.ts";
+import {
+    type AuditContextAnchor,
+    type AuditContextPolicy,
+    type AuditRuleDefinition,
+    contextPolicyFor,
+} from "@/src/review/rules.ts";
 import { buildReviewState } from "@/src/review/state.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
@@ -57,6 +67,26 @@ export type ContextPartition = {
     stateHash: string;
 };
 
+/**
+ * Static module dependencies between the plan's files. `colocated` means some
+ * partition holds chunks of both files; split dependencies are not evaluated together.
+ */
+export type ContextDependencyCoverage = {
+    method: typeof DEPENDENCY_EXTRACTION_METHOD;
+    edges: readonly { from: string; to: string; colocated: boolean }[];
+    splitCount: number;
+};
+
+export type ContextPartitionAssignment = {
+    obligationId: string;
+    partitionIds: readonly string[];
+};
+
+type RuleContext = Pick<
+    AuditRuleDefinition,
+    "contextPolicy" | "contextAnchors"
+>;
+
 export type ContextPartitionCoverage = {
     sourceId: string;
     mode: "partitioned" | "pinned";
@@ -80,6 +110,9 @@ export type ContextPartitionPlan = {
     obligationIds: readonly string[];
     sizingQuestionIds: readonly string[];
     coverage: readonly ContextPartitionCoverage[];
+    dependencies: ContextDependencyCoverage;
+    /** Anchored obligations and the partitions holding their anchors; others use every partition. */
+    assignments: readonly ContextPartitionAssignment[];
     partitions: readonly ContextPartition[];
     admitted: boolean;
     reasons: readonly string[];
@@ -179,6 +212,99 @@ const chunkFromSlice = (slice: SourceSlice): ContextPartitionChunk => ({
     endLine: slice.endLine,
     contentHash: hash(slice.content),
 });
+
+/**
+ * Assigns each anchored obligation to the partitions whose chunks contain an
+ * anchored line. If no partition holds an anchor (for example, a deleted file
+ * visible only in a pinned diff), the obligation is asked in every partition.
+ */
+export const assignmentsFor = (
+    contexts: readonly Pick<ContextPlan, "obligationId" | "ruleId">[],
+    partitions: readonly Pick<ContextPartition, "id" | "chunks">[],
+    ruleFor: (ruleId: string) => RuleContext,
+): ContextPartitionAssignment[] =>
+    contexts
+        .flatMap(({ obligationId, ruleId }) => {
+            const anchors: readonly AuditContextAnchor[] =
+                ruleFor(ruleId).contextAnchors ?? [];
+            if (anchors.length === 0) return [];
+            const holding = partitions
+                .filter(({ chunks }) =>
+                    anchors.some((anchor) =>
+                        chunks.some(
+                            (chunk) =>
+                                chunk.path === anchor.path &&
+                                chunk.byteLength > 0 &&
+                                chunk.startLine <= anchor.endLine &&
+                                anchor.startLine <= chunk.endLine,
+                        ),
+                    ),
+                )
+                .map(({ id }) => id);
+            return [
+                {
+                    obligationId,
+                    partitionIds:
+                        holding.length > 0
+                            ? holding
+                            : partitions.map(({ id }) => id),
+                },
+            ];
+        })
+        .toSorted((left, right) =>
+            compareStrings(left.obligationId, right.obligationId),
+        );
+
+/** The partitions in which one obligation is asked. */
+export const assignedPartitionIds = (
+    partitionPlan: Pick<ContextPartitionPlan, "assignments" | "partitions">,
+    obligationId: string,
+) =>
+    partitionPlan.assignments.find(
+        (assignment) => assignment.obligationId === obligationId,
+    )?.partitionIds ?? partitionPlan.partitions.map(({ id }) => id);
+
+/** Restricts snapshot dependencies to the files a plan delivers. */
+export const dependenciesWithin = (
+    dependencies: readonly SourceDependency[],
+    sourceIds: readonly string[],
+) =>
+    dependencies.filter(
+        ({ from, to }) =>
+            sourceIds.includes(`file:${from}`) &&
+            sourceIds.includes(`file:${to}`),
+    );
+
+/** Marks each dependency as co-located when one partition holds chunks of both files. */
+export const dependencyCoverageFor = (
+    dependencies: readonly SourceDependency[],
+    partitions: readonly { chunks: readonly { path: string | null }[] }[],
+): ContextDependencyCoverage => {
+    const partitionsOf = (path: string) =>
+        partitions.flatMap(({ chunks }, index) =>
+            chunks.some((chunk) => chunk.path === path) ? [index] : [],
+        );
+    const edges = dependencies.map(({ from, to }) => {
+        const withFrom = new Set(partitionsOf(from));
+        return {
+            from,
+            to,
+            colocated: partitionsOf(to).some((index) => withFrom.has(index)),
+        };
+    });
+    return {
+        method: DEPENDENCY_EXTRACTION_METHOD,
+        edges,
+        splitCount: edges.filter(({ colocated }) => !colocated).length,
+    };
+};
+
+const sortSlices = (slices: readonly SourceSlice[]) =>
+    slices.toSorted(
+        (left, right) =>
+            compareStrings(left.sourceId, right.sourceId) ||
+            left.startByte - right.startByte,
+    );
 
 export const sortChunks = (chunks: readonly ContextPartitionChunk[]) =>
     chunks.toSorted(
@@ -375,6 +501,8 @@ const wholeContextPlan = (
     reasons: readonly string[],
     sourceManifest: SourceManifest,
     contents: ReadonlyMap<string, string>,
+    dependencies: readonly SourceDependency[],
+    ruleFor: (ruleId: string) => RuleContext,
 ): PlannedContextPartitions => {
     const { first, obligationIds, contextPlanIds } =
         contextPlanIdentity(contexts);
@@ -387,6 +515,12 @@ const wholeContextPlan = (
         coverageSourcesFor(sourceManifest, first.sourceIds, []),
         [chunks],
     );
+    const partition = {
+        id: partitionIdFor(obligationIds, 0, chunks, first.stateHash),
+        index: 0,
+        chunks,
+        stateHash: first.stateHash,
+    } satisfies ContextPartition;
     const plan = finalizePlan({
         method: "whole-context",
         evaluationScope: "whole-context",
@@ -396,14 +530,12 @@ const wholeContextPlan = (
         obligationIds,
         sizingQuestionIds: [],
         coverage,
-        partitions: [
-            {
-                id: partitionIdFor(obligationIds, 0, chunks, first.stateHash),
-                index: 0,
-                chunks,
-                stateHash: first.stateHash,
-            },
-        ],
+        dependencies: dependencyCoverageFor(
+            dependenciesWithin(dependencies, first.sourceIds),
+            [{ chunks }],
+        ),
+        assignments: assignmentsFor(contexts, [partition], ruleFor),
+        partitions: [partition],
         admitted: reasons.length === 0,
         reasons: sortedUnique(reasons),
     });
@@ -414,15 +546,19 @@ const sourcePartitionPlan = (
     input: ReviewInput,
     contexts: readonly ContextPlan[],
     sizing: readonly QuestionEntry[],
-    partitions: readonly (readonly SourceSlice[])[],
+    packed: readonly (readonly SourceSlice[])[],
     sourceManifest: SourceManifest,
     contents: ReadonlyMap<string, string>,
     binding: SystemOneProviderModelBinding,
     detailFocusPolicy: string | undefined,
+    dependencies: readonly SourceDependency[],
+    ruleFor: (ruleId: string) => RuleContext,
 ): PlannedContextPartitions => {
     const { first, obligationIds, contextPlanIds } =
         contextPlanIdentity(contexts);
     const pinnedSourceIds = first.sourceIds.filter((id) => id === "diff");
+    // Packing order follows dependency groups; states use canonical source order.
+    const partitions = packed.map(sortSlices);
     const states = partitions.map((slices) =>
         buildPartitionState(input, slices, detailFocusPolicy),
     );
@@ -457,6 +593,8 @@ const sourcePartitionPlan = (
         obligationIds,
         sizingQuestionIds: sizing.map(([id]) => id),
         coverage,
+        dependencies: dependencyCoverageFor(dependencies, plannedPartitions),
+        assignments: assignmentsFor(contexts, plannedPartitions, ruleFor),
         partitions: plannedPartitions,
         admitted: true,
         reasons: [],
@@ -471,7 +609,7 @@ const sourcePartitionPlan = (
  * capability manifest. Anything else stays whole and fails admission explicitly.
  * @param input Immutable review input that supplies source bytes.
  * @param contextPlans Original full-context plans, one per obligation.
- * @param policyForRule Resolves each rule's declared context policy.
+ * @param ruleFor Resolves each rule's context policy and anchors.
  * @param sourceManifest Snapshot identities used as the coverage universe.
  * @param binding Selected provider/model binding whose limits size partitions.
  * @param options Detail policy carried into every partition state.
@@ -479,12 +617,14 @@ const sourcePartitionPlan = (
 export const planContextPartitions = (
     input: ReviewInput,
     contextPlans: readonly ContextPlan[],
-    policyForRule: (ruleId: string) => AuditContextPolicy,
+    ruleFor: (ruleId: string) => RuleContext,
     sourceManifest: SourceManifest,
     binding: SystemOneProviderModelBinding,
     options: { detailFocusPolicy?: string } = {},
 ): PlannedContextPartitions[] => {
     const contents = sourceContents(input);
+    const dependencies = extractSourceDependencies(input.sourceContext);
+    const policyForRule = (ruleId: string) => contextPolicyFor(ruleFor(ruleId));
     const groups = new Map<string, ContextPlan[]>();
     for (const contextPlan of contextPlans) {
         const policy = policyForRule(contextPlan.ruleId);
@@ -525,6 +665,8 @@ export const planContextPartitions = (
                         unionReasons([]),
                         sourceManifest,
                         contents,
+                        dependencies,
+                        ruleFor,
                     ),
                 ];
             }
@@ -557,21 +699,27 @@ export const planContextPartitions = (
                         unionReasons([PARTITION_FAILURE_REASONS.base]),
                         sourceManifest,
                         contents,
+                        dependencies,
+                        ruleFor,
                     ),
                 );
             }
             if (feasible.length === 0) return planned;
             const sizing = sizingQuestions(feasible, baseState, binding);
-            const packing = packSourcePartitions(partitionedSources, (slices) =>
-                fitsWith(
-                    buildPartitionState(
-                        input,
-                        slices,
-                        options.detailFocusPolicy,
+            const related = dependenciesWithin(dependencies, first.sourceIds);
+            const packing = packSourcePartitions(
+                partitionedSources,
+                (slices) =>
+                    fitsWith(
+                        buildPartitionState(
+                            input,
+                            slices,
+                            options.detailFocusPolicy,
+                        ),
+                        sizing,
+                        binding,
                     ),
-                    sizing,
-                    binding,
-                ),
+                related.map(({ from, to }) => [`file:${from}`, `file:${to}`]),
             );
             planned.push(
                 packing.status === "packed"
@@ -584,6 +732,8 @@ export const planContextPartitions = (
                           contents,
                           binding,
                           options.detailFocusPolicy,
+                          related,
+                          ruleFor,
                       )
                     : wholeContextPlan(
                           feasible,
@@ -591,6 +741,8 @@ export const planContextPartitions = (
                           unionReasons([PARTITION_FAILURE_REASONS.unit]),
                           sourceManifest,
                           contents,
+                          dependencies,
+                          ruleFor,
                       ),
             );
             return planned;
@@ -612,7 +764,24 @@ export const assertPartitionContent = (
     detailFocusPolicy?: string,
 ) => {
     const contents = sourceContents(input);
+    const dependencies = extractSourceDependencies(input.sourceContext);
     for (const partitionPlan of partitionPlans) {
+        const expectedDependencies = dependenciesWithin(
+            dependencies,
+            partitionPlan.coverage.map(({ sourceId }) => sourceId),
+        );
+        if (
+            hashJson(
+                partitionPlan.dependencies.edges.map(({ from, to }) => ({
+                    from,
+                    to,
+                })),
+            ) !== hashJson(expectedDependencies)
+        ) {
+            throw new Error(
+                `MECE partition plan ${partitionPlan.id} does not record the snapshot's dependencies.`,
+            );
+        }
         for (const partition of partitionPlan.partitions) {
             const slices = partition.chunks.map((chunk) => {
                 const slice = sliceFromChunk(contents, chunk);

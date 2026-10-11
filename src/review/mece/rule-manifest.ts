@@ -1,6 +1,10 @@
 import { compareStrings } from "@/src/review/audit/value.ts";
-import type { AuditRuleDefinition } from "@/src/review/rules.ts";
+import type {
+    AuditContextAnchor,
+    AuditRuleDefinition,
+} from "@/src/review/rules.ts";
 import {
+    contextPolicyFor,
     DEFAULT_AUDIT_RULE_IDS,
     DEFAULT_AUDIT_RULES,
     questionsForSource,
@@ -36,11 +40,31 @@ const cloneRule = (
     dependencyRelations: rule.dependencyRelations.map((relation) => ({
         ...relation,
     })),
+    ...(rule.contextAnchors === undefined
+        ? {}
+        : {
+              contextAnchors: rule.contextAnchors.map((anchor) => ({
+                  ...anchor,
+              })),
+          }),
 });
 
+const sortAnchors = (anchors: readonly AuditContextAnchor[]) =>
+    anchors.toSorted(
+        (left, right) =>
+            compareStrings(left.path, right.path) ||
+            left.startLine - right.startLine ||
+            left.endLine - right.endLine,
+    );
+
+/**
+ * Derives one global rule per supplied question. A question under a built-in
+ * parent inherits that parent's context policy; supplied anchors locate it.
+ */
 const derivedRulesFor = (
     questions: Record<string, NoulQuestion>,
     input: ReviewInput,
+    anchors: Record<string, readonly AuditContextAnchor[]> = {},
 ) => {
     const requiredSources = [
         ...input.reviewablePaths,
@@ -51,22 +75,27 @@ const derivedRulesFor = (
         .map((id) => {
             const separator = id.indexOf(":");
             const candidateParent = separator < 0 ? id : id.slice(0, separator);
-            const parentRuleId = DEFAULT_AUDIT_RULE_IDS.includes(
-                candidateParent,
-            )
-                ? candidateParent
-                : id;
+            const parent = DEFAULT_AUDIT_RULES.find(
+                (rule) => rule.id === candidateParent,
+            );
+            const contextAnchors = anchors[id];
             return {
                 id,
                 version: 1,
                 questionId: id,
-                parentRuleId,
+                parentRuleId: parent?.id ?? id,
                 scope: "global",
                 requiredSources,
                 dependencyRelations: [],
                 enabled: true,
                 origin: "derived",
-            } as const satisfies AuditRuleDefinition;
+                ...(parent === undefined
+                    ? {}
+                    : { contextPolicy: contextPolicyFor(parent) }),
+                ...(contextAnchors === undefined
+                    ? {}
+                    : { contextAnchors: sortAnchors(contextAnchors) }),
+            } satisfies AuditRuleDefinition;
         });
 };
 
@@ -134,6 +163,24 @@ const validateRuleDefinitions = (rules: readonly AuditRuleDefinition[]) => {
                 `Relation MECE rule ${rule.id} cannot partition its dependency context.`,
             );
         }
+        if (
+            rule.contextAnchors !== undefined &&
+            (contextPolicyFor(rule) !== "source-partitions" ||
+                rule.scope === "relation" ||
+                rule.contextAnchors.length === 0 ||
+                rule.contextAnchors.some(
+                    (anchor) =>
+                        anchor.path.trim().length === 0 ||
+                        !Number.isSafeInteger(anchor.startLine) ||
+                        !Number.isSafeInteger(anchor.endLine) ||
+                        anchor.startLine < 1 ||
+                        anchor.endLine < anchor.startLine,
+                ))
+        ) {
+            throw new Error(
+                `MECE rule ${rule.id} declares invalid context anchors.`,
+            );
+        }
         if (rule.scope !== "relation" && rule.dependencyRelations.length > 0) {
             throw new Error(
                 `MECE rule ${rule.id} declares relations outside relation scope.`,
@@ -173,6 +220,8 @@ const validateRuleDefinitions = (rules: readonly AuditRuleDefinition[]) => {
 
 export type CreateMecePlanOptions = {
     questions?: Record<string, NoulQuestion>;
+    /** Locations for derived questions; every key must name a supplied question. */
+    questionAnchors?: Record<string, readonly AuditContextAnchor[]>;
     rules?: readonly AuditRuleDefinition[];
     detailFocusPolicy?: string;
     experimentalOptIn?: boolean;
@@ -192,8 +241,25 @@ export const questionsAndRules = (
         options.rules === undefined
             ? options.questions === undefined
                 ? DEFAULT_AUDIT_RULES.map((rule) => cloneRule(rule, "builtin"))
-                : derivedRulesFor(options.questions, input)
+                : derivedRulesFor(
+                      options.questions,
+                      input,
+                      options.questionAnchors,
+                  )
             : options.rules.map((rule) => cloneRule(rule, "custom"));
+    const anchoredIds = Object.keys(options.questionAnchors ?? {});
+    if (
+        anchoredIds.length > 0 &&
+        (options.rules !== undefined ||
+            options.questions === undefined ||
+            anchoredIds.some(
+                (id) => !Object.hasOwn(options.questions ?? {}, id),
+            ))
+    ) {
+        throw new Error(
+            "MECE question anchors must name supplied derived questions.",
+        );
+    }
     const sortedRules = validateRuleDefinitions(rules);
     const expectedRuleIds =
         isDefaultUniverse || declaresBuiltinUniverse

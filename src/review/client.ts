@@ -105,6 +105,9 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
             ...(modifiers?.questionOverride === undefined
                 ? {}
                 : { questions: modifiers.questionOverride }),
+            ...(modifiers?.questionAnchors === undefined
+                ? {}
+                : { questionAnchors: modifiers.questionAnchors }),
             ...(modifiers?.detailFocusPolicy === undefined
                 ? {}
                 : { detailFocusPolicy: modifiers.detailFocusPolicy }),

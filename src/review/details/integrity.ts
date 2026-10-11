@@ -282,13 +282,33 @@ export const validateDetailCertificate = (
     }
     const expectedQuestionIds = batch.map(({ id }) => id);
     const definitionIds = certificate.questionDefinitions.map(({ id }) => id);
-    const evaluationQuestionIds = certificate.evaluations.map(
-        ({ questionId }) => questionId,
+    const questionIdByObligation = new Map(
+        certificate.obligations.map(({ id, questionId }) => [id, questionId]),
+    );
+    const aggregatedByQuestionId = new Map(
+        certificate.aggregation.results.map((result) => [
+            questionIdByObligation.get(result.obligationId) ?? "",
+            result,
+        ]),
+    );
+    const evaluationQuestionIds = [
+        ...new Set(certificate.evaluations.map(({ questionId }) => questionId)),
+    ];
+    // An anchored question can be evaluated in more than one partition, but
+    // each (obligation, partition) pair must occur exactly once.
+    const evaluationPairs = certificate.evaluations.map(
+        ({ obligationId, partitionId }) =>
+            `${obligationId}\u0000${partitionId}`,
     );
     const answerIds = Object.keys(response.answers);
     if (
+        new Set(evaluationPairs).size !== evaluationPairs.length ||
         !hasExactUniqueStrings(definitionIds, expectedQuestionIds) ||
         !hasExactUniqueStrings(evaluationQuestionIds, expectedQuestionIds) ||
+        !hasExactUniqueStrings(
+            [...aggregatedByQuestionId.keys()],
+            expectedQuestionIds,
+        ) ||
         !hasExactUniqueStrings(answerIds, expectedQuestionIds) ||
         !hasExactUniqueStrings(
             certificate.contextPlans.map(({ questionId }) => questionId),
@@ -323,16 +343,19 @@ export const validateDetailCertificate = (
             definition,
         ]),
     );
-    const evaluationsByQuestionId = new Map(
-        certificate.evaluations.map((evaluation) => [
-            evaluation.questionId,
-            evaluation,
-        ]),
-    );
     for (const question of batch) {
         const definition = definitionsById.get(question.id);
-        const evaluation = evaluationsByQuestionId.get(question.id);
+        const aggregated = aggregatedByQuestionId.get(question.id);
         const probability = response.answers[question.id]?.noul;
+        const evaluations = certificate.evaluations.filter(
+            (evaluation) => evaluation.questionId === question.id,
+        );
+        const evaluatedProbabilities = evaluations.flatMap((evaluation) =>
+            evaluation.questionState === "answered" &&
+            evaluation.status === classify(evaluation.probability)
+                ? [evaluation.probability]
+                : [],
+        );
         if (
             definition === undefined ||
             definition.version !== 1 ||
@@ -344,14 +367,17 @@ export const validateDetailCertificate = (
                 }) ||
             definition.parentRule.id !== question.work.target.row.rule ||
             definition.parentRule.version !== 1 ||
-            evaluation === undefined ||
-            evaluation.questionState !== "answered" ||
+            aggregated === undefined ||
+            evaluations.length === 0 ||
+            evaluatedProbabilities.length !== evaluations.length ||
+            aggregated.partitionCount !== evaluations.length ||
+            aggregated.probability !== Math.max(...evaluatedProbabilities) ||
             typeof probability !== "number" ||
             !Number.isFinite(probability) ||
             probability < 0 ||
             probability > 1 ||
-            evaluation.probability !== probability ||
-            evaluation.status !== classify(probability)
+            aggregated.probability !== probability ||
+            aggregated.status !== classify(probability)
         ) {
             throw new Error(
                 "Detail answer does not match its canonical question evaluation.",

@@ -269,6 +269,16 @@ export type AuditDependencyRelation = {
  */
 export type AuditContextPolicy = "whole-context" | "source-partitions";
 
+/**
+ * A source location that a question is about. With `source-partitions`, an
+ * anchored question is asked only in partitions holding the anchored lines.
+ */
+export type AuditContextAnchor = {
+    path: string;
+    startLine: number;
+    endLine: number;
+};
+
 export type AuditRuleDefinition = {
     id: string;
     version: number;
@@ -282,6 +292,8 @@ export type AuditRuleDefinition = {
     origin?: "builtin" | "custom" | "derived";
     /** Absent means `whole-context`, preserving the original single-request contract. */
     contextPolicy?: AuditContextPolicy;
+    /** Locations the question evaluates; other context is supporting evidence only. */
+    contextAnchors?: readonly AuditContextAnchor[];
 };
 
 export const contextPolicyFor = (

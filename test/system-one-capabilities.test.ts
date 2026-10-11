@@ -54,8 +54,8 @@ test("local input budgets reject oversized data before HTTP and expose the docum
         );
     expect(jev.readiness).toEqual({
         eligibility: "baseline",
-        validation: "verified-adapter",
-        reason: "Pinned small-input API conformance is verified; full-repository self-audit evidence is still required.",
+        validation: "self-audited",
+        reason: "Pinned small-input API conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded.",
     });
     expect(jev.supportedQuestionTypes).toEqual(["noul", "choice", "score"]);
     expect(jev.maxStatePlusLongestQuestionTokens).toBe(32_000);

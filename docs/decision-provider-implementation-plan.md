@@ -14,7 +14,7 @@
 | P1 | Canonical System One境界 | なし | provider、model、binding、strict response validationを実装。current regression suiteは435 passed、5 skipped、0 failed |
 | P2 | Provider adapter | P0、P1 | Jev `1.13.0`とClef/Clef-flash bindingを実装。Clefはopt-in。通常経路に校正probeなし。限定API conformanceを記録。full audit evidenceはpending |
 | P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。暗黙のsource partition fallbackなし。2026-10-11にHTTP前の決定論的context partitionとmax-over-partitions集約を追加 |
-| P4 | 検証と文書 | P3 | regression test、typecheck、build、lintは成功。2026-10-10のself-auditはJev予算でfail-closed。2026-10-11のpartition導入後はexit 0でverified certificateを発行。core production readinessは未承認（readinessは変更していない） |
+| P4 | 検証と文書 | P3 | regression test、typecheck、build、lintは成功。2026-10-10のself-auditはJev予算でfail-closed。2026-10-11のpartition導入後はexit 0でverified certificateを発行。Jevは利用者の判断で`self-audited`へ昇格。core production readinessは未承認 |
 
 ```mermaid
 flowchart TD
@@ -535,3 +535,35 @@ source snapshotはcollection中、最初のprovider request前、certificate公�
 - `bun --no-env-file run build`: darwin-arm64 binaryを生成し、`--version`は`noulint 0.1.0`を表示しました。
 - `git --no-pager diff --check`: 問題なし。追加fileにも行末空白はありません。
 - production CLI self-audit（TypeSafe/Jev）: exit 0。103 partition、103 HTTP request（全てHTTP 200、retry 0）、2,060 evaluation、certificate version 2はverifiedでした。input 727,720 / output 49,131 tokensです。判定はPASS 9、UNCERTAIN 11、BLOCK 0でした。独立した再検証の詳細は[自己監査記録](decision-provider-research.md#2026-10-11-production-cli-self-audit)にあります。readinessは変更していません。
+
+## 2026-10-11 follow-up: partition limits
+
+判断の根拠は[研究記録](decision-provider-research.md#2026-10-11-follow-up-partition-limits)にあります。
+
+| 段階 | 変更 |
+| --- | --- |
+| Dependency | `src/review/dependencies.ts`が、snapshot内の静的import依存を抽出します。対象は相対pathとroot `tsconfig.json`のpaths aliasです。 |
+| Partition | `packSourcePartitions`は依存の組を受け取り、1 partitionに収まる範囲でgroupingします。partition planの`dependencies`に全依存と`colocated`、`splitCount`を記録します。本文検証で依存を再抽出し、構造検証でco-locationを再計算します。 |
+| Details | `AuditRuleDefinition.contextAnchors`と`CreateMecePlanOptions.questionAnchors`を追加しました。派生ruleは親の組み込みruleのpolicyを継承します。partition planの`assignments`で、anchorを含むpartitionだけに質問を割り当てます。評価の組、request計画、集約、failure report、certificate検証はこの割り当てに従います。detail certificateの検証は集約結果を使い、evaluationの組の重複も拒否します。 |
+| Readiness | Jevのcatalog readinessを`self-audited`にしました。 |
+| Verification | `scripts/verify-certificate.ts`と`scripts/certificate-verification/verify.ts`を追加しました。 |
+| CLI | `Context partitioning:`行に、分断された依存の件数を表示します。 |
+
+追加・更新したtestは次のとおりです。
+
+- `test/context-dependencies.test.ts`: import解決（相対path、alias、`.js`から`.ts`、index、package除外）、grouping、依存記録と改竄検出。
+- `test/mece-partition-anchors.test.ts`: anchorの割り当てと全partitionへのfallback、certificateの改竄検出、親policyの継承、不正anchorの拒否。
+- `test/review-request-context-partitions.test.ts`: partition化したprojectでの`--details`のHTTP経路。
+- `test/certificate-verification.test.ts`: 独立検証の成功と、source変更・集約改竄・被覆の欠落・bundle hash改竄の検出。
+- readinessを固定していた既存testを更新しました。
+- 既存のCloudflare経路testは、HEADでも単体で4.6〜4.8秒かかり、既定の5秒timeoutに近接していました。リポジトリ既存の慣例に合わせ、明示的なtimeout（15,000 ms）を付けました。
+
+検証結果は次のとおりです。
+
+- `bun --no-env-file run test`: 469 passed、5 skipped、0 failed。474 tests、42 files。
+- `bun --no-env-file run typecheck`: 成功。
+- Biome lint（`src`、`scripts`、`test`）: 158 files、0 errors。warning・infoは未変更fileのものです。変更・追加したTypeScript fileには、lint診断もformatterの差分もありません。
+- `bun --no-env-file run build`: 成功し、binaryは`noulint 0.1.0`を表示しました。
+- `git --no-pager diff --check`: 問題なし。
+
+最終treeのself-auditと`scripts/verify-certificate.ts`による照合は、この記録の後に実行します。記録を書き換えると監査対象のtreeが変わるため、その結果はこのtreeには含めません。

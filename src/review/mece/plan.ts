@@ -9,7 +9,6 @@ import {
     createContextPlan,
 } from "@/src/review/context-plan.ts";
 import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
-import { contextPolicyFor } from "@/src/review/rules.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
     SystemOneProviderModelBinding,
@@ -17,7 +16,10 @@ import type {
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
 import { createObligationSpecs, resolveRuleSources } from "./obligations.ts";
-import { planContextPartitions } from "./partition-plan.ts";
+import {
+    assignedPartitionIds,
+    planContextPartitions,
+} from "./partition-plan.ts";
 import {
     type CreateMecePlanOptions,
     questionsAndRules,
@@ -156,7 +158,7 @@ export const buildMecePlan = (
             const rule = ruleById.get(ruleId);
             if (rule === undefined)
                 throw new Error(`MECE rule ${ruleId} is missing.`);
-            return contextPolicyFor(rule);
+            return rule;
         },
         sourceManifest,
         binding,
@@ -229,7 +231,12 @@ export const buildMecePlan = (
                 const state = states[partition.index];
                 if (state === undefined)
                     throw new Error("MECE partition state is missing.");
-                return batchContexts(state, grouped).map((currentBatch) => {
+                const asked = grouped.filter(({ obligationId }) =>
+                    assignedPartitionIds(partitionPlan, obligationId).includes(
+                        partition.id,
+                    ),
+                );
+                return batchContexts(state, asked).map((currentBatch) => {
                     const request = requestForContexts(state, currentBatch);
                     const budget = assessSystemOneRequestBudget(
                         request,

@@ -3,6 +3,10 @@ import { expect, spyOn, test } from "bun:test";
 import { createMecePlan, type MeceCertificate } from "@/src/review/mece.ts";
 import { verifyPartitionCoverage } from "@/src/review/partition.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
+import {
+    createReviewSourceSnapshot,
+    hashSnapshotValue,
+} from "@/src/review/snapshot.ts";
 import { collectReviewInput, resolveGitRoot } from "@/src/review/source.ts";
 import type { Fetch } from "@/src/type/review/request.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
@@ -11,8 +15,12 @@ import { multiFileProject } from "@/test/partition-test-helpers.ts";
 
 type RequestPayload = {
     model: string;
-    state: { review_scope?: string; review_paths: string[] };
-    questions: Record<string, unknown>;
+    state: {
+        review_scope?: string;
+        review_paths: string[];
+        project_source?: { path: string }[];
+    };
+    questions: Record<string, { instructions: string }>;
 };
 
 const API_KEY = "context-partition-test-api-key";
@@ -29,9 +37,29 @@ const respond = (body: RequestPayload, probability: (id: string) => number) =>
         usage: { input_tokens: 11, output_tokens: 2 },
     });
 
+const withSnapshot = (input: ReviewInput): ReviewInput => ({
+    ...input,
+    snapshot: createReviewSourceSnapshot(input, {
+        expectedSources: input.reviewablePaths,
+        files: input.sourceContext.map(({ path, content }) => ({
+            path,
+            contentHash: hashSnapshotValue(content),
+            identity: {
+                kind: "git",
+                mode: "100644",
+                objectId: "a".repeat(40),
+                stage: 0,
+            },
+        })),
+        exclusions: [],
+        directories: [],
+    }),
+});
+
 const run = async (
     input: ReviewInput,
     respondTo: (body: RequestPayload, index: number) => Response,
+    details?: number,
 ) => {
     const requests: RequestPayload[] = [];
     const published: Array<readonly MeceCertificate[]> = [];
@@ -53,6 +81,7 @@ const run = async (
                 apiKey: API_KEY,
                 apiUrl: "https://api.typesafe.ai",
                 fetch,
+                ...(details === undefined ? {} : { details }),
             },
             (bundle) => published.push(bundle),
         );
@@ -152,6 +181,68 @@ test("a failed partition request fails closed and stops sending later partitions
     expect(report.certificate).toBe("not-issued");
     expect(report.failureCount).toBe(20);
     expect(report.partitionPlans[0]?.partitionIds).toHaveLength(3);
+});
+
+test("details on a partitioned project evaluate each candidate in a partition holding it", async () => {
+    const candidatePath = (instructions: string) =>
+        /"([^"]+)" \(project, lines \d+-\d+\)/u.exec(instructions)?.[1];
+    const result = await run(
+        withSnapshot(multiFileProject()),
+        (body) =>
+            respond(body, (id) => {
+                const question = body.questions[id];
+                const path =
+                    question === undefined
+                        ? undefined
+                        : candidatePath(question.instructions);
+                if (id.includes(":c")) return path === "src/c.ts" ? 0.95 : 0.1;
+                return id === "F01_SHARED_MUTABLE_STATE" &&
+                    body.state.review_paths.includes("src/c.ts")
+                    ? 0.95
+                    : 0.1;
+            }),
+        1,
+    );
+    const detailRequests = result.requests.filter((request) =>
+        Object.keys(request.questions).some((id) => id.includes(":c")),
+    );
+
+    expect(result.outcome).toEqual({ status: "BLOCK", exitCode: 1 });
+    expect(detailRequests.length).toBeGreaterThan(0);
+    for (const request of detailRequests) {
+        expect(request.state.review_scope).toBe("partition");
+        const supplied = (request.state.project_source ?? []).map(
+            ({ path }) => path,
+        );
+        for (const question of Object.values(request.questions)) {
+            const path = candidatePath(question.instructions);
+            expect(path === undefined ? false : supplied.includes(path)).toBe(
+                true,
+            );
+        }
+    }
+    const certificates = result.published[0] ?? [];
+    expect(certificates.length).toBeGreaterThan(1);
+    const detailCertificates = certificates.slice(1);
+    expect(
+        detailCertificates.every((certificate) =>
+            certificate.partitionPlans.every(
+                ({ method, assignments }) =>
+                    method === "source-unit-packing" && assignments.length > 0,
+            ),
+        ),
+    ).toBe(true);
+    const partitionCounts = detailCertificates.flatMap(({ aggregation }) =>
+        aggregation.results.map(({ partitionCount }) => partitionCount),
+    );
+    expect(partitionCounts.every((count) => count >= 1 && count < 3)).toBe(
+        true,
+    );
+    expect(
+        result.lines.some((line) =>
+            line.startsWith('Related candidate: "src/c.ts"'),
+        ),
+    ).toBe(true);
 });
 
 test("noulint's own project plans complete, admitted partitions at production scale", () => {

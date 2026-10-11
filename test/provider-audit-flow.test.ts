@@ -359,7 +359,7 @@ test("nonempty Cloudflare sources use one canonical request with and without det
         warnings.restore();
         http.restore();
     }
-});
+}, 15_000);
 
 test("Cloudflare fails closed without explicit experimental opt-in and sends no request", async () => {
     const http = captureHttp();

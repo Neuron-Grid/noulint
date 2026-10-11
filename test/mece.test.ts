@@ -69,7 +69,7 @@ test("built-in rules create one project-wide obligation each, not one per file",
     expect(certificate.planned).toHaveLength(20);
     expect(certificate.aggregated).toEqual(certificate.planned);
     expect(certificate.usage.summary.evaluationAttempts).toBe(1);
-    expect(certificate.readiness.status).toBe("pending-evidence");
+    expect(certificate.readiness.status).toBe("ready");
 });
 
 test("plans freeze independent copies instead of caller-owned input or questions", () => {

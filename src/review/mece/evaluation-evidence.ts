@@ -8,6 +8,7 @@ import type {
     SystemOneUsageUnit,
 } from "@/src/type/review/system-one.ts";
 import { exactSet, sortedUnique } from "./identifiers.ts";
+import { assignedPartitionIds } from "./partition-plan.ts";
 import type { MecePlan } from "./plan.ts";
 
 export type MeceFailureCode =
@@ -191,10 +192,10 @@ export const evaluationKey = (obligationId: string, partitionId: string) =>
 
 /** Lists every planned (obligation, partition) pair; each must be evaluated exactly once. */
 export const plannedEvaluationKeys = (plan: MecePlan) =>
-    plan.partitionPlans.flatMap(({ obligationIds, partitions }) =>
-        partitions.flatMap(({ id }) =>
-            obligationIds.map((obligationId) =>
-                evaluationKey(obligationId, id),
+    plan.partitionPlans.flatMap((partitionPlan) =>
+        partitionPlan.obligationIds.flatMap((obligationId) =>
+            assignedPartitionIds(partitionPlan, obligationId).map(
+                (partitionId) => evaluationKey(obligationId, partitionId),
             ),
         ),
     );

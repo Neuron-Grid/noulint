@@ -12,7 +12,7 @@
 4. README.mdとREADME-ja.md: CLI、送信内容、provider readiness
 
 現在のprovider model:
-- TypeSafe / Jev `1.13.0`が既定bindingです。eligibilityは`baseline`、manifest validationは`verified-adapter`です。certificate readinessは`pending-evidence`のままです。2026-10-11のself-audit成功だけを理由に昇格せず、本番対応済みと報告しません。
+- TypeSafe / Jev `1.13.0`が既定bindingです。eligibilityは`baseline`、2026-10-11のfull-repository self-auditに基づき、利用者の判断でvalidationを`self-audited`（certificate readinessは`ready`）へ昇格しました。これはbindingのreadinessであり、Noulint coreの本番承認ではありません。
 - Cloudflare / ClefとClef-flashは`experimental-opt-in`です。CLIでは`--experimental-provider`を指定します。Hosted input coverageは証明されていません。
 - provider、model、provider/model bindingを別identityとして扱います。新providerを追加する場合はcanonical `SystemOneProvider` adapterとcapability dataの内側に置きます。
 - 通常のprovider registry経路は追加calibration probeを送りません。`createClefUsageDiagnostics`と`createClefUsageDiagnosticsEvaluator`は`{ kind: "usage-diagnostic", completeness: "not-proven", observedResult, telemetry }`を返し、normal `ReviewResult`やverified evidenceではありません。`scripts/verify-clef-hosted.ts`は`not-proven-diagnostic`を出力します。日付付きHosted測定は履歴として区別します。
@@ -38,11 +38,11 @@
 
 Verification:
 - `scripts/verify-system-one.ts`によるlimited production-adapter API conformanceを実施済みです。2026-10-10の7 POST、retry 0、known usage input 1,391 / output 71、usage unknown 2件、diagnostic usage未記録1件の内訳は`docs/decision-provider-research.md#2026-10-10-production-adapter-api-verification`を参照してください。この証拠を重複実行せず、full auditやproduction readinessの証明として扱いません。
-- Jevの正常3-question requestとClef/Clef-flashの正常requestは、小さいconformance入力への応答確認です。Hosted input coverage、model accuracy、CLI full auditを証明しません。Jev manifest validationは`verified-adapter`ですがcertificate readinessは`pending-evidence`、Cloudflare両modelはexperimental opt-inのままです。
+- Jevの正常3-question requestとClef/Clef-flashの正常requestは、小さいconformance入力への応答確認です。Hosted input coverage、model accuracy、CLI full auditを証明しません。この限定conformanceで得たのは`verified-adapter`までです。Jevの`self-audited`への昇格は、2026-10-11のfull self-auditに基づきます。Cloudflare両modelはexperimental opt-inのままです。
 - API検証を行う場合は承認されたscopeを維持し、credential、Authorization header、repository本文、raw responseをlogやfixtureへ保存しません。run状況を確認してから新しいrequestが必要か判断します。
 - `bun --no-env-file run test`は435 passed、5 skipped、0 failed（440 tests、29 files。skipはPowerShell/Windows依存）。typecheck/build成功、Linux ARM64 binary `--version`は`noulint 0.1.0`。Biome lint `src/scripts/test`は102 files・0 errors、変更58 TypeScript filesのcheckは0 errors（non-blocking warnings/infosあり）。full-tree checkの40 format/import-order errorsは未変更31 filesのみで、JSON diagnosticsでは`changedErrorFiles=[]`。一括修正しません。
 - 2026-10-10 production CLI self-auditはexit 2でfail-closedしました。20 obligationsすべてERROR、questionsはgenerated-not-sent、HTTP requests 0、usage ledger `[]`、aggregation/certificate not-issued、出力fileなしです。原因はJevのbody、input byte、state-plus-longest-question budget超過です。測定時のinventoryは117 files / 1,263,567 source bytes（約1.3 MB）、minimum state/question 1,327,569 bytes、request body 1,327,640 bytesでした。docs更新でbyte数が変わるため、時点付き測定として扱います。上限は24,000 / 48,000 / 1,048,576 bytesです。詳細は`docs/decision-provider-research.md#2026-10-10-production-cli-self-audit`を参照してください。
-- 2026-10-10時点のcoreはincomplete auditをPASSやcertificateにしませんでした。その後2026-10-11に、決定論的なcontext partitionを導入しました。self-auditはexit 0で、103 partition、103 HTTP request、2,060 evaluation、verified certificate version 2で完了しています（`docs/decision-provider-research.md#2026-10-11-production-cli-self-audit`）。readinessは変更しておらず、Noulint coreはproduction-ready未承認です。Jevはmanifest `verified-adapter` / certificate `pending-evidence`、Clef両modelはexperimentalのままです。暗黙source partitioning（provider error後の再分割など）とbudget緩和は禁止です。
+- 2026-10-10時点のcoreはincomplete auditをPASSやcertificateにしませんでした。その後2026-10-11に、決定論的なcontext partitionを導入しました。self-auditはexit 0で、103 partition、103 HTTP request、2,060 evaluation、verified certificate version 2で完了しています（`docs/decision-provider-research.md#2026-10-11-production-cli-self-audit`）。その後、利用者の判断でJevを`self-audited`へ昇格しました。Noulint coreはproduction-ready未承認で、Clef両modelはexperimentalのままです。暗黙source partitioning（provider error後の再分割など）とbudget緩和は禁止です。
 - 小規模CLI fixture用の`git init`は実行toolに拒否され未実施です。回避せず、offline certificate testsやlimited API conformanceをproduction CLI self-auditと混同しません。rootはdocumentation完了後、最終コード監査を再実行します。
 - 旧2026-10-09 Hosted calibrationと旧CLI self-auditは履歴です。current provider bindingの検証済み結果へ転用しません。
 

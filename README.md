@@ -81,7 +81,7 @@ The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper
 
 ## Configure the API endpoint and key
 
-`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. The default binding is TypeSafe with Jev `1.13.0`. Its readiness is `pending-evidence`, not production-ready. Cloudflare Clef and Clef-flash are experimental and require `--experimental-provider`. All selected providers use the same fail-closed audit checks. A complete audit certificate records audit integrity separately from provider readiness and model accuracy.
+`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. The default binding is TypeSafe with Jev `1.13.0`. Its binding readiness is `self-audited` (certificate readiness `ready`) after a full-repository self-audit; this is not a statement about Noulint core production approval or model accuracy. Cloudflare Clef and Clef-flash are experimental and require `--experimental-provider`. All selected providers use the same fail-closed audit checks. A complete audit certificate records audit integrity separately from provider readiness and model accuracy.
 
 By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY` and the pinned `jev-1.13.0` model. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`. The source commands use `bun --no-env-file`; putting credentials in `.env` alone does not configure the CLI.
 
@@ -176,12 +176,12 @@ Noulint never truncates or silently drops source content. When a rule's complete
 
 When a built-in rule's complete context exceeds the budget, Noulint plans context partitions from the immutable snapshot before any HTTP request:
 
-- Partitions are deterministic and line-aligned. A file that fits one partition is never split. A larger file is split at top-level blocks (an unindented line after a blank line), then at physical lines.
+- Partitions are deterministic and line-aligned. Files linked by static imports (relative paths and root `tsconfig.json` path aliases) are grouped into one partition when they fit together. A file that fits one partition is never split. A larger file is split at top-level blocks (an unindented line after a blank line), then at physical lines.
 - Together the partitions cover every source byte exactly once. Gaps, overlaps, unknown sources, and hash mismatches fail planning. In diff modes, every partition also carries the complete diff.
 - Each built-in rule is asked once in every partition. Its result is the highest partition probability, so a violation or an uncertain answer in any partition is kept. A failed, missing, or duplicate partition answer yields `ERROR`, not a lower result.
-- Relationships between code in different partitions are not evaluated together. The certificate records which obligations were evaluated per partition.
+- Relationships between code in different partitions are not evaluated together. The certificate lists every detected import dependency and whether both files share a partition, and the CLI prints how many are split.
 
-If one line, or a question with an otherwise empty partition, still exceeds the budget, nothing is sent and the audit returns `ERROR`. Custom rules without `contextPolicy: "source-partitions"`, relation rules, and `--details` evaluations always need their complete context in one request. If any planned request is inadmissible, Noulint sends no request. After a provider failure, it sends no further request and records the remaining questions as generated but not sent.
+If one line, or a question with an otherwise empty partition, still exceeds the budget, nothing is sent and the audit returns `ERROR`. Custom rules without `contextPolicy: "source-partitions"` and relation rules always need their complete context in one request. `--details` questions follow their parent rule: in a partitioned context, each candidate is evaluated only in the partitions that hold its lines. A candidate with only deleted lines is evaluated in every partition. If any planned request is inadmissible, Noulint sends no request. After a provider failure, it sends no further request and records the remaining questions as generated but not sent.
 
 Review staged changes using `git diff --cached`, with ignored paths excluded:
 
@@ -208,7 +208,15 @@ Publish a certificate bundle for a complete audit to a new path outside the real
 noulint --project --certificate "/tmp/noulint-project-audit.json"
 ```
 
-An incomplete audit does not publish a certificate. A certificate records source and plan hashes, obligations, the original context plans, partition plans, evaluations, aggregation, usage, and provider readiness. Partition plans list each chunk's byte range, line range, and content hash, and prove per-source coverage. Each request records its partition, state hash, and a hash of its validated answers. Each aggregated result names the partitions that produced its maximum. A certificate does not contain source file contents. Noulint links the staged file without overwriting an existing destination, then revalidates the source snapshot. If that check fails, it rolls back only when the destination still has the staged file's device and inode. It leaves a competing replacement untouched and reports rollback errors. The certificate can be briefly visible before revalidation; the identity-check-to-unlink interval can race, and rollback can fail and leave the artifact. If publication succeeds but temporary-file cleanup fails, Noulint keeps the certificate and reports a warning. This is not an atomic publication guarantee.
+A published bundle can be checked later without an API key:
+
+```zsh
+bun --no-env-file scripts/verify-certificate.ts "/tmp/noulint-project-audit.json" --repo . --replan
+```
+
+The check recomputes the bundle and certificate hashes and re-reads every source file. It verifies chunk hashes, byte coverage, request and partition bindings, evaluation pairs, and the aggregation, without calling the audit core. `--replan` also rebuilds the plan from the current tree and requires the same plan hash. A certificate matches exactly one source tree. Any later change, including a documentation change that records the audit, is reported by path. Record audit results in a separate change after the audited commit.
+
+An incomplete audit does not publish a certificate. A certificate records source and plan hashes, obligations, the original context plans, partition plans, evaluations, aggregation, usage, and provider readiness. Partition plans list each chunk's byte range, line range, and content hash, and prove per-source coverage. They also list detected import dependencies and, for detail questions, the partitions that hold each candidate. Each request records its partition, state hash, and a hash of its validated answers. Each aggregated result names the partitions that produced its maximum. A certificate does not contain source file contents. Noulint links the staged file without overwriting an existing destination, then revalidates the source snapshot. If that check fails, it rolls back only when the destination still has the staged file's device and inode. It leaves a competing replacement untouched and reports rollback errors. The certificate can be briefly visible before revalidation; the identity-check-to-unlink interval can race, and rollback can fail and leave the artifact. If publication succeeds but temporary-file cleanup fails, Noulint keeps the certificate and reports a warning. This is not an atomic publication guarantee.
 
 Display metadata without Git or an API key:
 
@@ -309,7 +317,7 @@ Paths matched by Git ignore rules are excluded before source contents or diff te
 
 Filename-based sensitive/generated exclusions apply to collected source context. For diff and staged reviews, a non-ignored changed path classified as sensitive fails before diff content is collected. Git-ignored paths are excluded from diff and source collection, including when tracked. These checks use path rules; they do not scan arbitrary file contents for secrets. Credentials in otherwise reviewable files or diff text can still be sent, so inspect `git diff` or `git diff --cached` before running Noulint.
 
-`--details` uses the same endpoint, model, and API key for additional evaluations. Each request uses the complete planned review context and includes candidate paths, line ranges, and code in its questions. Detail evaluations are not partitioned; when that context exceeds the budget, the detail audit returns `ERROR`. A non-ignored sensitive changed path still fails before the diff is read. Confirm permission for these extra transmissions and their cost before running details.
+`--details` uses the same endpoint, model, and API key for additional evaluations. Each request uses the complete planned review context. When that context is partitioned, it uses the partitions holding the candidate's lines instead. Questions include candidate paths, line ranges, and code. A non-ignored sensitive changed path still fails before the diff is read. Confirm permission for these extra transmissions and their cost before running details.
 
 Detail output excludes source code, API keys, and request `state`. It does print file paths and line ranges, so check who can read your CI logs. Special characters in paths are escaped.
 
@@ -319,13 +327,13 @@ Noulint does not print API keys or raw provider response bodies. Provider errors
 
 | Provider and model | Current readiness |
 | --- | --- |
-| TypeSafe / Jev `1.13.0` | Default baseline binding. Manifest validation is `verified-adapter`; certificate readiness remains `pending-evidence`. A full self-audit certificate exists (2026-10-11), but readiness has not been promoted. Do not describe it as production-ready. |
+| TypeSafe / Jev `1.13.0` | Default baseline binding. Readiness is `self-audited` (certificate readiness `ready`) after the 2026-10-11 full-repository self-audit. This is binding readiness; Noulint core production approval is a separate decision. |
 | Cloudflare / Clef | Experimental. Use `--experimental-provider` to opt in. Hosted input coverage is not proven. |
 | Cloudflare / Clef-flash | Experimental. Use `--experimental-provider` to opt in. Hosted input coverage is not proven. |
 
 The provider registry keeps provider, model, and provider/model binding identities separate. Each binding declares its question, request, input, timeout, retry, usage, and readiness capabilities. Its byte budgets include a conservative margin. They are application admission limits, not provider guarantees. Normal reviews do not send calibration probes, and provider-reported usage does not prove that the service saw every input byte.
 
-A limited production-adapter API conformance run is recorded in the [verification evidence](docs/decision-provider-research.md#2026-10-10-production-adapter-api-verification): 7 POSTs with retries disabled, 1,391 known input tokens and 71 known output tokens; usage is unknown for two requests and unrecorded for one diagnostic request. Jev's adapter manifest validation is `verified-adapter`; certificate readiness remains `pending-evidence`, and promoting it is a separate decision from the self-audit below.
+A limited production-adapter API conformance run is recorded in the [verification evidence](docs/decision-provider-research.md#2026-10-10-production-adapter-api-verification): 7 POSTs with retries disabled, 1,391 known input tokens and 71 known output tokens; usage is unknown for two requests and unrecorded for one diagnostic request. That run established `verified-adapter`; the full self-audit below later promoted Jev to `self-audited`.
 
 The 2026-10-10 production CLI self-audit failed closed with exit code `2`: all 20 obligations returned `ERROR`, their questions were generated but not sent, no HTTP request was made, and no aggregation or certificate was issued. The run exceeded Jev's local byte budgets; it was not a provider response failure. See the [2026-10-10 record](docs/decision-provider-research.md#2026-10-10-production-cli-self-audit).
 
@@ -336,9 +344,9 @@ After deterministic context partitions were added, the 2026-10-11 production CLI
 - Every one of the 2,060 partition evaluations (20 obligations × 103 partitions) was answered.
 - It published a verified version 2 certificate outside the repository. The model results were 9 PASS, 11 UNCERTAIN, and 0 BLOCK.
 
-A separate script re-verified that certificate's coverage, chunk hashes, request bindings, and aggregation against the source files. This work does not change readiness: Jev certificate readiness stays `pending-evidence`, and promoting Noulint core or Jev to production-ready is a separate decision. Both Cloudflare models remain experimental. See the [2026-10-11 record](docs/decision-provider-research.md#2026-10-11-production-cli-self-audit).
+A separate script re-verified that certificate's coverage, chunk hashes, request bindings, and aggregation against the source files. Based on this self-audit, Jev's readiness was promoted to `self-audited` (certificate readiness `ready`). Noulint core production approval remains a separate decision. Both Cloudflare models remain experimental. The figures above come from that run; later changes, such as dependency grouping, change the partition count. See the [2026-10-11 record](docs/decision-provider-research.md#2026-10-11-production-cli-self-audit).
 
-The regression test suite passed: 460 passed, 5 platform-dependent tests skipped, 0 failed (465 tests across 39 files). Typecheck and the darwin-arm64 build passed; the binary reported `noulint 0.1.0`. Biome lint of `src`, `scripts`, and `test` reported 0 errors; its warnings and infos are in files this change did not touch. Historical Clef measurements are separate from the current API run. The [maintainer guide](docs/decision-providers.md) describes the current contract.
+The regression test suite passed: 469 passed, 5 platform-dependent tests skipped, 0 failed (474 tests across 42 files). Typecheck and the darwin-arm64 build passed; the binary reported `noulint 0.1.0`. Biome lint of `src`, `scripts`, and `test` reported 0 errors; its warnings and infos are in files this change did not touch. Historical Clef measurements are separate from the current API run. The [maintainer guide](docs/decision-providers.md) describes the current contract.
 
 ## Build standalone executables
 

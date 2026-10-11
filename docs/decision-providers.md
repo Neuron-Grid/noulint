@@ -6,17 +6,17 @@
 
 | Provider / model | 選択 | Readiness |
 | --- | --- | --- |
-| TypeSafe / Jev `1.13.0` | 既定 | `baseline`。manifest validationは`verified-adapter`。certificate readinessは`pending-evidence`。2026-10-11にfull self-auditのcertificateを得たが、readinessは昇格しておらず、本番対応済みとは扱わない。 |
+| TypeSafe / Jev `1.13.0` | 既定 | `baseline`。2026-10-11のfull-repository self-auditにより`self-audited`、certificate readinessは`ready`。これはbindingのreadinessで、Noulint coreの本番承認とは別。 |
 | Cloudflare / Clef | `NOULINT_PROVIDER=cloudflare` | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
 | Cloudflare / Clef-flash | Cloudflare model binding | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
 
 限定API conformanceではadapter応答を確認しました。2026-10-10のproduction CLI full self-auditは、Jevのローカルbyte予算超過でfail-closedしました。20 obligationがすべて`ERROR`となり、questionは送信されず、aggregationとcertificateも発行されていません。
 
-[Context partition](#context-partition)の導入後、2026-10-11のself-auditはexit 0で完了しました。103 partition、103 HTTP request（全てHTTP 200）、2,060 evaluationで、verifiedなcertificateを公開しています（[記録](decision-provider-research.md#2026-10-11-production-cli-self-audit)）。readinessはこの作業だけを理由に変更しておらず、Noulint coreのproduction readinessは未承認のままです。詳細は[API verification](decision-provider-research.md#2026-10-10-production-adapter-api-verification)と[CLI self-audit](decision-provider-research.md#2026-10-10-production-cli-self-audit)を参照してください。過去の実API測定、合成fixture、今回の結果を混同しないでください。設計変更の根拠は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)、時点別の実行記録は[実装計画](decision-provider-implementation-plan.md)にあります。
+[Context partition](#context-partition)の導入後、2026-10-11のself-auditはexit 0で完了しました。103 partition、103 HTTP request（全てHTTP 200）、2,060 evaluationで、verifiedなcertificateを公開しています（[記録](decision-provider-research.md#2026-10-11-production-cli-self-audit)）。このself-auditに基づき、利用者の判断でJevのreadinessを`self-audited`へ昇格しました。Noulint coreのproduction readinessは別の判断で、未承認のままです。詳細は[API verification](decision-provider-research.md#2026-10-10-production-adapter-api-verification)と[CLI self-audit](decision-provider-research.md#2026-10-10-production-cli-self-audit)を参照してください。過去の実API測定、合成fixture、今回の結果を混同しないでください。設計変更の根拠は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)、時点別の実行記録は[実装計画](decision-provider-implementation-plan.md)にあります。
 
 ## 現在の検証状況
 
-context partition導入後の回帰testは460 passed、5 skipped、0 failed（465 tests、39 files）です。skipはPowerShell/Windows依存です。typecheckとdarwin-arm64 buildは成功し、binaryの`--version`と`--help`も確認しました。Biome lint `src/scripts/test`は152 files・0 errorsで、warning・infoは今回変更していないfileにだけ残ります。変更・追加したTypeScript fileにはlint診断がなく、formatterの差分もありません。過去の検証記録は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
+context partitionと後続の制約対応の後、回帰testは469 passed、5 skipped、0 failed（474 tests、42 files）です。skipはPowerShell/Windows依存です。typecheckとdarwin-arm64 buildは成功し、binaryの`--version`と`--help`も確認しました。Biome lint `src/scripts/test`は158 files・0 errorsで、warning・infoは今回変更していないfileにだけ残ります。変更・追加したTypeScript fileにはlint診断がなく、formatterの差分もありません。過去の検証記録は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
 
 ## 正規のSystem One境界
 
@@ -76,19 +76,24 @@ ContextPlanは常に元のrequired contextを表し、各sourceを1つのfull-fi
 - `whole-context`: 元のContextPlanのstateを1 partitionとしてそのまま送ります。全文が収まる場合の結果は従来と同じです。question batchを分けても、required source contextは縮小しません。
 - `source-unit-packing`: `contextPolicy: "source-partitions"`のruleで、不許可理由が`body-limit`、`input-byte-budget`、`state-plus-longest-question-budget`だけの場合に使います。missing source、truncation、dependency relation、experimental opt-in不足、unsupported question typeなどは分割で解決しないため、従来どおり不許可です。relation ruleは`source-partitions`を宣言できません。
 
-partitionの計画は2層に分けます。`src/review/partition.ts`はprovider非依存のpure moduleです。sourceをpath順に並べ、file、top-level block（空行の後のインデントなし行）、物理行の順に分割単位を細かくします。容量判定は渡された`fits`だけで行います。1 partitionに収まるfileは分割せず、収まらないunitだけを細かくします。1行でも収まらなければ`unit-exceeds-budget`を返します。byte単位の切断や切り詰めはしません。`src/review/mece/partition-plan.ts`は、選択bindingのcapability manifestと既存の`assessSystemOneRequestBudget`から`fits`を作ります。partition stateとobligationのquestionのうち、budget寄与が最大のquestionで判定します。provider固有の分岐はありません。change監査ではdiffをpinned sourceとして全partitionへ含め、context fileだけを分割します。
+partitionの計画は2層に分けます。`src/review/partition.ts`はprovider非依存のpure moduleです。sourceをpath順に並べ、file、top-level block（空行の後のインデントなし行）、物理行の順に分割単位を細かくします。渡された依存の組（affinity）は、まとめて1 partitionに収まる範囲でgroupにします。接続数の少ない組、合計sizeの小さい組、identifierの順に結合するため、決定論的です。容量判定は渡された`fits`だけで行います。1 partitionに収まるfileは分割せず、収まらないunitだけを細かくします。1行でも収まらなければ`unit-exceeds-budget`を返します。byte単位の切断や切り詰めはしません。`src/review/mece/partition-plan.ts`は、選択bindingのcapability manifestと既存の`assessSystemOneRequestBudget`から`fits`を作ります。partition stateとobligationのquestionのうち、budget寄与が最大のquestionで判定します。provider固有の分岐はありません。change監査ではdiffをpinned sourceとして全partitionへ含め、context fileだけを分割します。
 
 被覆は次のように検証します。
 
 - `verifyPartitionCoverage`: sourceごとにchunkを並べ、`[0, byteLength)`をgap、overlap、重複なしで覆うことを確認します。full chunkのhashはsnapshot manifestと照合し、pinned sourceは全partitionにfull chunkがあることを確認します。
 - `assertPartitionContent`: plan作成時に、記録したbyte offsetだけからsnapshot本文を切り出します。chunk hash、行範囲、partition stateのhashを再計算します。
-- `assertPartitionPlansIntegrity`: source本文なしで、partition planと各partitionのID binding、被覆記録、適用条件、rule policyを再検証します。各partitionが全obligationを1回ずつ質問することも確認します。
+- `assertPartitionPlansIntegrity`: source本文なしで、partition planと各partitionのID binding、被覆記録、適用条件、rule policyを再検証します。各partitionが、割り当てられたobligationを1回ずつ質問することも確認します。
+- `scripts/verify-certificate.ts`: 公開済みbundleを、監査coreを呼ばない独立実装で検証します。hash、source fileの再読込、chunk hash、被覆、request/partitionの対応、evaluationの組、集約を確認します。`--replan`では現在のtreeからplanを作り直し、plan hashの一致も確認します。
 
 計画できない場合は、元のcontextを1 partitionとする`whole-context` planのまま不許可にします。理由は`context-partition-unit-exceeds-budget`（1行が入らない）または`context-partition-base-exceeds-budget`（空partitionでもquestionが入らない）です。そのobligationのquestionは`generated-not-sent`になります。
 
 evaluationは(obligation, partition)ごとに1件です。集約方法`max-over-partitions`は、各obligationについて全partitionの`answered` evaluationが1件ずつ揃ったときだけ、確率の最大値を結果にします。多数決はしません。最大値を出した`decisivePartitionIds`と、partition別結果の`partitionResultsHash`を残します。ERROR、未回答、欠落、重複、未知のpartition evaluationが1件でもあれば集約もcertificateも作りません。最大値を使うため、どこか1つのpartitionのBLOCKやUNCERTAINは、より低い値で上書きされません。
 
 partition-localな評価では、異なるpartitionにあるコード同士の関係をまとめて評価しません。これはruleが宣言した監査宇宙の範囲です。certificateの`evaluationScope: "partition-local"`がその範囲を示します。関係の評価が必要なruleは、relation scopeでdependency relationを宣言してください。
+
+この範囲を検証できるよう、`src/review/dependencies.ts`がsnapshot内のfile間の静的import依存を抽出します（`static-import-scan-v1`）。対象は相対pathとroot `tsconfig.json`の`compilerOptions.paths`で、`extends`はたどりません。抽出は字句解析なので、文字列やcomment内のimport風の記述も依存に数えることがあります。package importは数えません。依存はpartitionのgroupingに使い、partition planの`dependencies`に全件を記録します。各依存には、両端のfileを同じpartitionが含むかどうか（`colocated`）と、分断数`splitCount`を付けます。`assertPartitionContent`は依存をsnapshotから再抽出し、`assertPartitionPlansIntegrity`は`colocated`をchunkから再計算します。依存の記録は分断を証明可能にするものです。分断された関係を評価したという証拠にはなりません。
+
+`--details`の質問（派生rule）は親の組み込みruleの`contextPolicy`を継承し、候補の現在の行範囲を`contextAnchors`として持ちます。partitionに分けたcontextでは、anchorの行を含むpartitionにだけ割り当てます（`assignments`）。どのpartitionにもanchorがない場合は全partitionに割り当てます。削除行だけの候補や除外されたfileの候補がこれに当たります。anchorのないobligationは全partitionで質問します。割り当てはrule manifestのanchorとchunkの行範囲から再計算して検証します。評価の組と集約は、割り当てたpartitionだけを対象にします。
 
 以前の前提は「global ruleは常に全文を1 requestで送り、超えれば送信前にERRORにする。source partition fallbackは行わない」でした。2026-10-10のself-auditでは、約1.3 MBのglobal contextが全20 obligationで必要となり、Jevの予算をすべて超えました。HTTP 0件・certificateなしでfail-closedしています（[自己監査記録](decision-provider-research.md#2026-10-10-production-cli-self-audit)）。暗黙のfallbackや予算緩和は引き続き禁止します。そのうえで、HTTP前に決定論的に計画し、被覆・集約・certificateで証明できるpartitionをrule policyとして明示的に導入しました。provider errorを理由にした再分割やretryは行いません。
 

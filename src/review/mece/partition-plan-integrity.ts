@@ -5,7 +5,9 @@ import { exactSet, sortedUnique } from "./identifiers.ts";
 import {
     type ContextPartition,
     type ContextPartitionPlan,
+    assignmentsFor,
     coverageSourcesFor,
+    dependencyCoverageFor,
     PARTITION_FAILURE_REASONS,
     PARTITIONABLE_BUDGET_REASONS,
     partitionIdFor,
@@ -216,6 +218,38 @@ export const assertPartitionPlansIntegrity = (
         if (hashJson(coverage) !== hashJson(partitionPlan.coverage)) {
             throw new Error(
                 "MECE partition coverage record does not match its chunks.",
+            );
+        }
+        const edges = partitionPlan.dependencies.edges.map(({ from, to }) => ({
+            from,
+            to,
+        }));
+        const edgeKeys = edges.map(({ from, to }) => `${from}\u0000${to}`);
+        if (
+            new Set(edgeKeys).size !== edgeKeys.length ||
+            hashJson(edgeKeys) !==
+                hashJson(edgeKeys.toSorted(compareStrings)) ||
+            edges.some(
+                ({ from, to }) =>
+                    from === to ||
+                    !first.sourceIds.includes(`file:${from}`) ||
+                    !first.sourceIds.includes(`file:${to}`),
+            ) ||
+            hashJson(partitionPlan.dependencies) !==
+                hashJson(dependencyCoverageFor(edges, partitionPlan.partitions))
+        ) {
+            throw new Error(
+                "MECE partition dependency record does not match its partitions.",
+            );
+        }
+        const assignments = assignmentsFor(
+            contexts,
+            partitionPlan.partitions,
+            (ruleId) => ruleById.get(ruleId) ?? {},
+        );
+        if (hashJson(assignments) !== hashJson(partitionPlan.assignments)) {
+            throw new Error(
+                "MECE partition assignments do not match their rule anchors.",
             );
         }
         partitionPlan.partitions.forEach((partition, index) => {

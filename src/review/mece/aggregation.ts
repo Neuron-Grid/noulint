@@ -1,7 +1,12 @@
 import { classify } from "@/src/review/analysis.ts";
 import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
 import type { ReviewStatus } from "@/src/type/review/outcome.ts";
-import { type AuditEvaluation, evaluationKey } from "./evaluation-evidence.ts";
+import {
+    type AuditEvaluation,
+    evaluationKey,
+    plannedEvaluationKeys,
+} from "./evaluation-evidence.ts";
+import { assignedPartitionIds } from "./partition-plan.ts";
 import type { MecePlan } from "./plan.ts";
 
 /** The aggregation rule recorded in certificates. */
@@ -29,7 +34,8 @@ export type MeceAggregatedResult = {
 
 /**
  * Aggregates exactly one answered evaluation per planned (obligation, partition)
- * pair. The obligation probability is the maximum partition probability, so a
+ * pair; an anchored obligation is planned only in its assigned partitions.
+ * The obligation probability is the maximum partition probability, so a
  * violation found in any partition is kept and an uncertain partition is never
  * lowered to PASS. Missing, duplicate, unknown, or failed partition evaluations
  * throw; no partial result is aggregated.
@@ -52,11 +58,7 @@ export const aggregateMeceEvaluations = (
             );
         byKey.set(key, evaluation);
     }
-    const plannedPairs = plan.partitionPlans.reduce(
-        (total, { obligationIds, partitions }) =>
-            total + obligationIds.length * partitions.length,
-        0,
-    );
+    const plannedPairs = plannedEvaluationKeys(plan).length;
     if (byKey.size !== plannedPairs)
         throw new Error(
             "MECE aggregation received an unknown or missing partition evaluation.",
@@ -64,30 +66,36 @@ export const aggregateMeceEvaluations = (
     return plan.partitionPlans
         .flatMap((partitionPlan) =>
             partitionPlan.obligationIds.map((obligationId) => {
-                const partitions = partitionPlan.partitions.map((partition) => {
-                    const evaluation = byKey.get(
-                        evaluationKey(obligationId, partition.id),
-                    );
-                    if (evaluation === undefined)
-                        throw new Error(
-                            `MECE obligation ${obligationId} is missing a partition evaluation.`,
+                const assigned = assignedPartitionIds(
+                    partitionPlan,
+                    obligationId,
+                );
+                const partitions = partitionPlan.partitions
+                    .filter(({ id }) => assigned.includes(id))
+                    .map((partition) => {
+                        const evaluation = byKey.get(
+                            evaluationKey(obligationId, partition.id),
                         );
-                    if (
-                        evaluation.status === "ERROR" ||
-                        evaluation.questionState !== "answered" ||
-                        evaluation.partitionPlanId !== partitionPlan.id
-                    ) {
-                        throw new Error(
-                            `MECE obligation ${obligationId} has a failed or unbound partition evaluation.`,
-                        );
-                    }
-                    return {
-                        partitionId: partition.id,
-                        requestId: evaluation.requestId,
-                        probability: evaluation.probability,
-                        status: evaluation.status,
-                    } satisfies MecePartitionResult;
-                });
+                        if (evaluation === undefined)
+                            throw new Error(
+                                `MECE obligation ${obligationId} is missing a partition evaluation.`,
+                            );
+                        if (
+                            evaluation.status === "ERROR" ||
+                            evaluation.questionState !== "answered" ||
+                            evaluation.partitionPlanId !== partitionPlan.id
+                        ) {
+                            throw new Error(
+                                `MECE obligation ${obligationId} has a failed or unbound partition evaluation.`,
+                            );
+                        }
+                        return {
+                            partitionId: partition.id,
+                            requestId: evaluation.requestId,
+                            probability: evaluation.probability,
+                            status: evaluation.status,
+                        } satisfies MecePartitionResult;
+                    });
                 const probability = Math.max(
                     ...partitions.map((result) => result.probability),
                 );

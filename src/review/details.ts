@@ -163,6 +163,27 @@ const questionOverrideFor = (questions: readonly DetailQuestion[]) =>
         Object.fromEntries(questions.map(({ id, question }) => [id, question])),
     );
 
+/**
+ * Anchors each candidate to its current-source lines so a partitioned context
+ * evaluates it in the partition that holds those lines. Old-side diff lines
+ * have no current source and stay unanchored.
+ */
+const questionAnchorsFor = (questions: readonly DetailQuestion[]) =>
+    Object.freeze(
+        Object.fromEntries(
+            questions.flatMap(({ id, candidate }) => {
+                const anchors = candidate.locations
+                    .filter(({ side }) => side !== "old")
+                    .map(({ path, startLine, endLine }) => ({
+                        path,
+                        startLine,
+                        endLine,
+                    }));
+                return anchors.length === 0 ? [] : [[id, anchors] as const];
+            }),
+        ),
+    );
+
 const evaluateBatch = async (
     scope: ReviewDetailScope,
     batch: readonly DetailQuestion[],
@@ -177,6 +198,7 @@ const evaluateBatch = async (
             { partitioned: scope.partitioned },
             {
                 questionOverride,
+                questionAnchors: questionAnchorsFor(batch),
                 detailFocusPolicy: DETAIL_FOCUS_POLICY,
             },
         );

@@ -146,8 +146,14 @@ export const runReviewRequest = async (
                         coverage.map(({ sourceId }) => sourceId),
                     ),
                 );
+                const dependencies = partitionLocal.flatMap(
+                    ({ dependencies: recorded }) => recorded.edges,
+                );
+                const split = dependencies.filter(
+                    ({ colocated }) => !colocated,
+                ).length;
                 console.log(
-                    `Context partitioning: ${localPartitions} partition(s) cover all ${sources.size} source(s) byte-for-byte; each obligation takes its maximum partition result. Relationships across partitions are not evaluated together.`,
+                    `Context partitioning: ${localPartitions} partition(s) cover all ${sources.size} source(s) byte-for-byte; each obligation takes its maximum partition result. ${split} of ${dependencies.length} detected module dependencies span partitions and are not evaluated together; the certificate lists them.`,
                 );
             }
         }

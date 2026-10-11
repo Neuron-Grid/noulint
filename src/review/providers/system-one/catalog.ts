@@ -87,12 +87,12 @@ const capabilities = {
             "The 1 MiB request/response caps and timeout are local safeguards, not TypeSafe service limits.",
             "UTF-8 byte budgets conservatively bound the documented token limits with a 25% margin.",
             "The provider-reported usage counter does not prove source coverage.",
-            "Small-input live conformance is verified; full self-audit evidence is still required for release readiness.",
+            "Small-input live conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded; readiness does not certify model judgment accuracy.",
         ],
         readiness: {
             eligibility: "baseline",
-            validation: "verified-adapter",
-            reason: "Pinned small-input API conformance is verified; full-repository self-audit evidence is still required.",
+            validation: "self-audited",
+            reason: "Pinned small-input API conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded.",
         },
     },
     cloudflareClef: {
