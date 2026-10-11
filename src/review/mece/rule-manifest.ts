@@ -117,6 +117,23 @@ const validateRuleDefinitions = (rules: readonly AuditRuleDefinition[]) => {
                 `Relation MECE rule ${rule.id} requires sources and dependency relations.`,
             );
         }
+        if (
+            rule.contextPolicy !== undefined &&
+            rule.contextPolicy !== "whole-context" &&
+            rule.contextPolicy !== "source-partitions"
+        ) {
+            throw new Error(
+                `MECE rule ${rule.id} declares an unknown context policy.`,
+            );
+        }
+        if (
+            rule.scope === "relation" &&
+            rule.contextPolicy === "source-partitions"
+        ) {
+            throw new Error(
+                `Relation MECE rule ${rule.id} cannot partition its dependency context.`,
+            );
+        }
         if (rule.scope !== "relation" && rule.dependencyRelations.length > 0) {
             throw new Error(
                 `MECE rule ${rule.id} declares relations outside relation scope.`,

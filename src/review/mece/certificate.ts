@@ -4,11 +4,15 @@ import {
     hashJson,
 } from "@/src/review/audit/value.ts";
 import { summarizeSystemOneUsage } from "@/src/review/capabilities.ts";
-import type { ReviewStatus } from "@/src/type/review/outcome.ts";
 import type {
     SystemOneProviderModelBinding,
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
+import {
+    aggregateMeceEvaluations,
+    MECE_AGGREGATION_METHOD,
+    type MeceAggregatedResult,
+} from "./aggregation.ts";
 import {
     type AuditEvaluation,
     evaluationPayload,
@@ -47,13 +51,17 @@ export type MeceCertificateRequest = {
     stateHash: string;
     questionSetHash: string;
     scopeId: string;
+    partitionPlanId: string;
+    partitionId: string;
     obligationIds: readonly string[];
     contextPlanIds: readonly string[];
+    /** Hash of the validated structured answers this request produced. */
+    responseHash: string;
     usage: readonly SystemOneUsageAttempt[];
 };
 
 export type MeceCertificate = {
-    version: 1;
+    version: 2;
     planId: string;
     planHash: string;
     snapshotHash: string;
@@ -65,17 +73,14 @@ export type MeceCertificate = {
     obligations: MecePlan["obligations"];
     planned: readonly string[];
     contextPlans: readonly ReturnType<typeof contextPlanCertificateRecord>[];
+    partitionPlans: MecePlan["partitionPlans"];
     evaluated: readonly string[];
     evaluations: readonly AuditEvaluation[];
     aggregated: readonly string[];
     aggregation: {
-        method: "one-answer-per-obligation";
+        method: typeof MECE_AGGREGATION_METHOD;
         obligationIds: readonly string[];
-        results: readonly {
-            obligationId: string;
-            probability: number;
-            status: ReviewStatus;
-        }[];
+        results: readonly MeceAggregatedResult[];
         hash: string;
     };
     statuses: readonly {
@@ -99,6 +104,7 @@ export type MeceCertificate = {
     conformance: {
         provider: SystemOneProviderModelBinding["capabilities"]["conformance"];
         localSourceByteCoverage: "complete";
+        localPartitionCoverage: "verified";
         localRequestHashBinding: "verified";
     };
     readiness: SystemOneProviderModelBinding["capabilities"]["readiness"] & {
@@ -117,7 +123,79 @@ const readinessFor = (binding: SystemOneProviderModelBinding) => ({
               : ("pending-evidence" as const),
 });
 
-/** Certifies exact plan, context, evaluation, aggregation, and request coverage. */
+type AnsweredEvaluation = Extract<
+    AuditEvaluation,
+    { questionState: "answered" }
+>;
+
+const answeredOnly = (evaluations: readonly AuditEvaluation[]) =>
+    evaluations.filter(
+        (evaluation): evaluation is AnsweredEvaluation =>
+            evaluation.questionState === "answered",
+    );
+
+const requestEvidenceFor = (
+    plan: MecePlan,
+    evaluations: readonly AnsweredEvaluation[],
+): MeceCertificateRequest[] => {
+    const byRequest = new Map<string, AnsweredEvaluation[]>();
+    for (const evaluation of evaluations) {
+        byRequest.set(evaluation.requestId, [
+            ...(byRequest.get(evaluation.requestId) ?? []),
+            evaluation,
+        ]);
+    }
+    return plan.requests
+        .map((request) => {
+            const requestEvaluations = (
+                byRequest.get(request.id) ?? []
+            ).toSorted((left, right) =>
+                compareStrings(left.questionId, right.questionId),
+            );
+            const usage = requestEvaluations[0]?.evidence.usage;
+            if (usage === undefined)
+                throw new Error(
+                    `MECE request ${request.id} has no usage evidence.`,
+                );
+            return {
+                id: request.id,
+                plannedRequestHash: request.plannedRequestHash,
+                requestHash: request.hashes.request,
+                stateHash: request.hashes.state,
+                questionSetHash: request.hashes.questions,
+                scopeId: request.scopeId,
+                partitionPlanId: request.partitionPlanId,
+                partitionId: request.partitionId,
+                obligationIds: request.obligationIds,
+                contextPlanIds: request.contextPlanIds,
+                responseHash: hashJson(
+                    requestEvaluations.map(({ questionId, probability }) => ({
+                        questionId,
+                        probability,
+                    })),
+                ),
+                usage,
+            };
+        })
+        .toSorted((left, right) => compareStrings(left.id, right.id));
+};
+
+const aggregationFor = (
+    plan: MecePlan,
+    evaluations: readonly AnsweredEvaluation[],
+) => {
+    const results = aggregateMeceEvaluations(plan, evaluations);
+    return {
+        method: MECE_AGGREGATION_METHOD,
+        obligationIds: plan.obligations
+            .map(({ id }) => id)
+            .toSorted(compareStrings),
+        results,
+        hash: hashJson(results),
+    };
+};
+
+/** Certifies exact plan, context, partition, evaluation, aggregation, and request coverage. */
 export const createMeceCertificate = (
     plan: MecePlan,
     evaluations: readonly AuditEvaluation[],
@@ -144,62 +222,23 @@ export const createMeceCertificate = (
     }
     if (
         plan.requests.some((request) => !request.admitted) ||
-        plan.contextPlans.some(
-            (contextPlan) => !contextPlan.capability.admitted,
-        )
+        plan.partitionPlans.some((partitionPlan) => !partitionPlan.admitted)
     ) {
         throw new Error(
             "MECE cannot certify a plan containing an inadmissible request.",
         );
     }
-    const answeredEvaluations = verifiedEvaluations.filter(
-        (
-            evaluation,
-        ): evaluation is Extract<
-            AuditEvaluation,
-            { questionState: "answered" }
-        > => evaluation.questionState === "answered",
-    );
+    const answeredEvaluations = answeredOnly(verifiedEvaluations);
     const obligationIds = plan.obligations
         .map(({ id }) => id)
         .toSorted(compareStrings);
-    const aggregatedResults = answeredEvaluations
-        .map((evaluation) => ({
-            obligationId: evaluation.obligationId,
-            probability: evaluation.probability,
-            status: evaluation.status,
-        }))
-        .toSorted((left, right) =>
-            compareStrings(left.obligationId, right.obligationId),
-        );
+    const aggregation = aggregationFor(plan, answeredEvaluations);
     exactSet(
         obligationIds,
-        aggregatedResults.map(({ obligationId }) => obligationId),
+        aggregation.results.map(({ obligationId }) => obligationId),
         "aggregated obligation IDs",
     );
-    const requestEvidence = plan.requests
-        .map((request) => {
-            const requestEvaluations = verifiedEvaluations.filter(
-                ({ requestId }) => requestId === request.id,
-            );
-            const attempts = requestEvaluations[0]?.evidence.usage;
-            if (attempts === undefined)
-                throw new Error(
-                    `MECE request ${request.id} has no usage evidence.`,
-                );
-            return {
-                id: request.id,
-                plannedRequestHash: request.plannedRequestHash,
-                requestHash: request.hashes.request,
-                stateHash: request.hashes.state,
-                questionSetHash: request.hashes.questions,
-                scopeId: request.scopeId,
-                obligationIds: request.obligationIds,
-                contextPlanIds: request.contextPlanIds,
-                usage: attempts,
-            };
-        })
-        .toSorted((left, right) => compareStrings(left.id, right.id));
+    const requestEvidence = requestEvidenceFor(plan, answeredEvaluations);
     const usageAttempts = requestEvidence.flatMap(({ usage }) => usage);
     const usageSummary = summarizeSystemOneUsage(usageAttempts);
     for (const totals of Object.values(usageSummary.totalsByUnit)) {
@@ -216,20 +255,15 @@ export const createMeceCertificate = (
         aggregation: "complete" as const,
         certificate: "complete" as const,
     }));
-    const aggregation = {
-        method: "one-answer-per-obligation" as const,
-        obligationIds,
-        results: aggregatedResults,
-        hash: hashJson(aggregatedResults),
-    };
     const conformance = {
         provider: structuredClone(plan.binding.capabilities.conformance),
         localSourceByteCoverage: "complete" as const,
+        localPartitionCoverage: "verified" as const,
         localRequestHashBinding: "verified" as const,
     };
     const readiness = readinessFor(plan.binding);
     const body = {
-        version: 1 as const,
+        version: 2 as const,
         planId: plan.id,
         planHash: plan.planHash,
         snapshotHash: plan.snapshotHash,
@@ -241,6 +275,7 @@ export const createMeceCertificate = (
         obligations: plan.obligations,
         planned: obligationIds,
         contextPlans: plan.contextPlans.map(contextPlanCertificateRecord),
+        partitionPlans: plan.partitionPlans,
         evaluated: obligationIds,
         evaluations: verifiedEvaluations.map(evaluationPayload),
         aggregated: obligationIds,
@@ -314,14 +349,7 @@ export const verifyMeceCertificate = (
         ) {
             return false;
         }
-        const evaluations = verifiedEvaluations.filter(
-            (
-                evaluation,
-            ): evaluation is Extract<
-                AuditEvaluation,
-                { questionState: "answered" }
-            > => evaluation.questionState === "answered",
-        );
+        const evaluations = answeredOnly(verifiedEvaluations);
         const obligationIds = plan.obligations
             .map(({ id }) => id)
             .toSorted(compareStrings);
@@ -346,48 +374,19 @@ export const verifyMeceCertificate = (
             certificate.statuses.map(({ obligationId }) => obligationId),
             "certificate lifecycle IDs",
         );
-        const expectedAggregation = evaluations
-            .map((evaluation) => ({
-                obligationId: evaluation.obligationId,
-                probability: evaluation.probability,
-                status: evaluation.status,
-            }))
-            .toSorted((left, right) =>
-                compareStrings(left.obligationId, right.obligationId),
-            );
         if (
-            certificate.aggregation.method !== "one-answer-per-obligation" ||
-            hashJson(certificate.aggregation.results) !==
-                hashJson(expectedAggregation) ||
-            certificate.aggregation.hash !== hashJson(expectedAggregation) ||
+            hashJson(certificate.aggregation) !==
+                hashJson(aggregationFor(plan, evaluations)) ||
+            certificate.aggregation.hash !==
+                hashJson(certificate.aggregation.results) ||
             hashJson(certificate.contextPlans) !==
-                hashJson(plan.contextPlans.map(contextPlanCertificateRecord))
+                hashJson(plan.contextPlans.map(contextPlanCertificateRecord)) ||
+            hashJson(certificate.partitionPlans) !==
+                hashJson(plan.partitionPlans)
         ) {
             return false;
         }
-        const expectedRequests = plan.requests
-            .map((request) => {
-                const requestEvaluations = evaluations.filter(
-                    ({ requestId }) => requestId === request.id,
-                );
-                const usage = requestEvaluations[0]?.evidence.usage;
-                if (usage === undefined)
-                    throw new Error(
-                        "MECE certificate request has no evaluations.",
-                    );
-                return {
-                    id: request.id,
-                    plannedRequestHash: request.plannedRequestHash,
-                    requestHash: request.hashes.request,
-                    stateHash: request.hashes.state,
-                    questionSetHash: request.hashes.questions,
-                    scopeId: request.scopeId,
-                    obligationIds: request.obligationIds,
-                    contextPlanIds: request.contextPlanIds,
-                    usage,
-                };
-            })
-            .toSorted((left, right) => compareStrings(left.id, right.id));
+        const expectedRequests = requestEvidenceFor(plan, evaluations);
         if (hashJson(certificate.requests) !== hashJson(expectedRequests))
             return false;
         const attempts = expectedRequests.flatMap(({ usage }) => usage);
@@ -408,6 +407,7 @@ export const verifyMeceCertificate = (
             hashJson(certificate.conformance.provider) ===
                 hashJson(plan.binding.capabilities.conformance) &&
             certificate.conformance.localSourceByteCoverage === "complete" &&
+            certificate.conformance.localPartitionCoverage === "verified" &&
             certificate.conformance.localRequestHashBinding === "verified" &&
             hashJson(certificate.readiness) ===
                 hashJson(readinessFor(plan.binding))

@@ -30,6 +30,8 @@ export type AuditEvaluation = {
     obligationId: string;
     questionId: string;
     contextPlanId: string;
+    partitionPlanId: string;
+    partitionId: string;
     requestId: string;
 } & (
     | {
@@ -160,6 +162,8 @@ export const evaluationPayload = (evaluation: AuditEvaluation) => {
             obligationId: evaluation.obligationId,
             questionId: evaluation.questionId,
             contextPlanId: evaluation.contextPlanId,
+            partitionPlanId: evaluation.partitionPlanId,
+            partitionId: evaluation.partitionId,
             requestId: evaluation.requestId,
             questionState: evaluation.questionState,
             status: evaluation.status,
@@ -171,6 +175,8 @@ export const evaluationPayload = (evaluation: AuditEvaluation) => {
         obligationId: evaluation.obligationId,
         questionId: evaluation.questionId,
         contextPlanId: evaluation.contextPlanId,
+        partitionPlanId: evaluation.partitionPlanId,
+        partitionId: evaluation.partitionId,
         requestId: evaluation.requestId,
         questionState: evaluation.questionState,
         status: evaluation.status,
@@ -179,17 +185,35 @@ export const evaluationPayload = (evaluation: AuditEvaluation) => {
     };
 };
 
+/** Identifies one planned evaluation: an obligation asked in one partition. */
+export const evaluationKey = (obligationId: string, partitionId: string) =>
+    `${obligationId}\u0000${partitionId}`;
+
+/** Lists every planned (obligation, partition) pair; each must be evaluated exactly once. */
+export const plannedEvaluationKeys = (plan: MecePlan) =>
+    plan.partitionPlans.flatMap(({ obligationIds, partitions }) =>
+        partitions.flatMap(({ id }) =>
+            obligationIds.map((obligationId) =>
+                evaluationKey(obligationId, id),
+            ),
+        ),
+    );
+
 export const validateEvaluationSet = (
     plan: MecePlan,
     evaluations: readonly AuditEvaluation[],
 ) => {
     const obligationIds = plan.obligations.map(({ id }) => id);
     exactSet(
-        obligationIds,
-        evaluations.map(({ obligationId }) => obligationId),
-        "evaluation obligation IDs",
+        plannedEvaluationKeys(plan),
+        evaluations.map(({ obligationId, partitionId }) =>
+            evaluationKey(obligationId, partitionId),
+        ),
+        "evaluation obligation-partition pairs",
     );
-    const requestIds = new Set(plan.requests.map(({ id }) => id));
+    const requestById = new Map(
+        plan.requests.map((request) => [request.id, request]),
+    );
     const contextByObligation = new Map(
         plan.contextPlans.map((contextPlan) => [
             contextPlan.obligationId,
@@ -199,13 +223,21 @@ export const validateEvaluationSet = (
     const obligationById = new Map(
         plan.obligations.map((obligation) => [obligation.id, obligation]),
     );
+    const questionHashById = new Map(
+        plan.questionDefinitions.map(({ id, hash }) => [id, hash]),
+    );
+    const partitionIndex = new Map(
+        plan.partitionPlans.flatMap(({ partitions }) =>
+            partitions.map(({ id, index }) => [id, index] as const),
+        ),
+    );
     for (const evaluation of evaluations) {
         const contextPlan = contextByObligation.get(evaluation.obligationId);
         const obligation = obligationById.get(evaluation.obligationId);
         if (
             contextPlan === undefined ||
             obligation === undefined ||
-            !requestIds.has(evaluation.requestId) ||
+            !requestById.has(evaluation.requestId) ||
             evaluation.contextPlanId !== contextPlan.id ||
             evaluation.questionId !== obligation.questionId ||
             evaluation.status === "ERROR" ||
@@ -216,19 +248,17 @@ export const validateEvaluationSet = (
             evaluation.probability > 1 ||
             evaluation.status !== classify(evaluation.probability) ||
             evaluation.evidence.questionHash !==
-                plan.questionDefinitions.find(
-                    ({ id }) => id === evaluation.questionId,
-                )?.hash
+                questionHashById.get(evaluation.questionId)
         ) {
             throw new Error(
                 "MECE evaluation lifecycle or result evidence is incomplete.",
             );
         }
-        const plannedRequest = plan.requests.find(
-            ({ id }) => id === evaluation.requestId,
-        );
+        const plannedRequest = requestById.get(evaluation.requestId);
         if (
             plannedRequest === undefined ||
+            plannedRequest.partitionPlanId !== evaluation.partitionPlanId ||
+            plannedRequest.partitionId !== evaluation.partitionId ||
             !plannedRequest.obligationIds.includes(evaluation.obligationId) ||
             !plannedRequest.contextPlanIds.includes(evaluation.contextPlanId) ||
             hashJson(evaluation.evidence.hashes) !==
@@ -246,10 +276,15 @@ export const validateEvaluationSet = (
         }
         sanitizeUsage(evaluation.evidence.usage);
     }
+    const evaluationsByRequest = new Map<string, AuditEvaluation[]>();
+    for (const evaluation of evaluations) {
+        evaluationsByRequest.set(evaluation.requestId, [
+            ...(evaluationsByRequest.get(evaluation.requestId) ?? []),
+            evaluation,
+        ]);
+    }
     for (const plannedRequest of plan.requests) {
-        const perRequest = evaluations.filter(
-            ({ requestId }) => requestId === plannedRequest.id,
-        );
+        const perRequest = evaluationsByRequest.get(plannedRequest.id) ?? [];
         exactSet(
             plannedRequest.obligationIds,
             perRequest.map(({ obligationId }) => obligationId),
@@ -271,10 +306,13 @@ export const validateEvaluationSet = (
     );
     exactSet(
         obligationIds,
-        plan.requests.flatMap(({ obligationIds: ids }) => ids),
+        sortedUnique(plan.requests.flatMap(({ obligationIds: ids }) => ids)),
         "planned request obligation IDs",
     );
-    return evaluations.toSorted((left, right) =>
-        compareStrings(left.obligationId, right.obligationId),
+    return evaluations.toSorted(
+        (left, right) =>
+            compareStrings(left.obligationId, right.obligationId) ||
+            (partitionIndex.get(left.partitionId) ?? 0) -
+                (partitionIndex.get(right.partitionId) ?? 0),
     );
 };

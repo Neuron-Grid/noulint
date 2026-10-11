@@ -333,7 +333,7 @@ Noulint coreがproviderに依存せず監査完全性を定義します。provid
 - Evaluation: requestとbindingをhashで結び、answer ID、型、model、数値、usageを検証する。provider errorや部分応答を成功として扱わない。
 - Aggregation and certificate: planned、evaluated、aggregated、request evidenceの集合を照合し、全obligationが完了した場合だけ検証済みcertificateを作る。certificateはlink後にもsnapshotを再検証する。失敗時のrollbackはdestinationの`dev`と`ino`がstage済みfileと一致する場合だけ行い、競合置換を削除しない。link後にartifactが一時的に見えること、identity確認とunlinkの間の競合、rollback errorやartifact残留の可能性があり、強いatomicity保証はない。
 
-不足source、context予算超過、unsupported capability、response不正、重複または未知ID、snapshot変化、evaluationやaggregationの欠落はERRORです。source partitionや別providerへのfallbackで完全性不足を隠しません。
+不足source、分割できないcontext予算超過、unsupported capability、response不正、重複または未知ID、snapshot変化、evaluationやaggregationの欠落はERRORです。暗黙のsource partition fallbackや別providerへのfallbackで完全性不足を隠しません。2026-10-11以降の予算超過時のpartitionは、HTTP前に決定論的に計画し、被覆と集約をcertificateで証明するものに限ります（[2026-10-11記録](#2026-10-11-deterministic-context-partitions)）。
 
 ### Residual risks
 
@@ -407,6 +407,8 @@ ASCII alphabet paddingでも両モデルは同じusageを返しました。
 
 ## Current implementation status (2026-10-10)
 
+この節は2026-10-10時点の状態です。context partition導入後の判断と検証は[2026-10-11記録](#2026-10-11-deterministic-context-partitions)を参照してください。
+
 現在の実装は、provider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使います。TypeSafeの既定bindingは`jev-1.13.0`です。Jevは`baseline` eligibilityで、manifest validationは`verified-adapter`です。certificate readinessはfull self-auditが必要なため`pending-evidence`のままで、production-readyではありません。ClefとClef-flashは`experimental-opt-in`で、Hosted input coverageは証明されていません。
 
 Capability catalogのbyte予算は、サービス保証ではなく送信前admission用の保守的な上限です。Jevは総input 48,000 bytes、stateと最長questionの合計24,000 bytes、request body 1,048,576 bytesを上限にします。Clefは49,152 input bytes、Clef-flashは18,432 input bytesです。各値は登録context windowから25%のmarginを差し引いています。2026-10-10のself-audit時点では、117 source files・1,263,567 source bytes（約1.3 MB）から、minimum state/question 1,327,569 bytes、request body 1,327,640 bytesが必要と計測しました。Jevの3つの上限を超えたため、source partitionを行わず送信前にERRORとなりました。これらの総量は測定時のsource inventoryに対する値で、documentation更新後は変わります。
@@ -449,3 +451,74 @@ self-audit時点のlocal planは117 source files、1,263,567 source bytes（約1
 この結果はcoreが不完全な監査をPASSやcertificateにしなかったことを示します。一方、full Noulint self-auditの完了やsuccess certificate発行は達成していません。Noulint coreのproduction readinessは未承認です。Jev manifest validationは`verified-adapter`ですがcertificate readinessは`pending-evidence`のままで、ClefとClef-flashはexperimental opt-inです。オフラインのcertificate testは、このproduction CLI self-auditとは別の検証です。fixture用`git init`も実行toolに拒否され未実施です。
 
 残る完了条件は、ruleの意味を保ったままglobal ruleに必要なcontextを小さくする正当なcontext/dependency planを定義するか、必要なcontextを受け入れられる十分なconformant bindingを用意することです。暗黙のsource partitioningや予算緩和では回避しません。rootはdocumentation完了後、現行作業ツリーに対する最終コード監査を再実行して確認します。
+
+## 2026-10-11 deterministic context partitions
+
+### Previous assumption
+
+global ruleは全文contextを1 requestで送り、予算を超えたら送信前にERRORにする。暗黙のfallbackで完全性不足を隠さないため、source partitionは行わない。
+
+### Evidence that changed the decision
+
+2026-10-10のproduction CLI self-auditでは、全20 obligationが同じ約1.3 MBのglobal contextを要求しました。Jevのstate+最長question 24,000 bytes、input 48,000 bytes、body 1,048,576 bytesをすべて超え、HTTP 0件・certificateなしで停止しています。直前のrefactorより前のHEAD相当でも同じ超過で、refactorによる回帰ではありません。
+
+コード上の原因は3段階にあります。既定ruleは`requiredSources: ["@target"]`を宣言し、`resolveRuleSources`がそれを全actual sourceへ展開します。`createContextPlan`はその全文を1つのstateに入れます。request planningはquestion batchを分けるだけで、stateを縮小しません。
+
+予算の緩和、sourceの切り詰め、監査対象やquestionの削減、provider変更は、いずれも監査保証を弱めるため採用しません。
+
+### Current decision
+
+- ruleごとに`contextPolicy`を宣言します。既定20 ruleは`source-partitions`です。未指定のcustom ruleは`whole-context`のままです。relation ruleは`source-partitions`を宣言できません。
+- ContextPlanは元のrequired context（full-file chunk）を表し続けます。配送方法は`ContextPartitionPlan`に分けて記録します。全文が収まるときの配送とrequestは従来と同一です。
+- partitionの計画は決定論的です。path順に、file、top-level block、物理行の順で分割単位を細かくします。予算判定だけを、選択bindingのcapability manifestと既存の`assessSystemOneRequestBudget`に委ねます。packing自体はprovider非依存です。
+- sourceごとに、gapとoverlapのない完全被覆を証明します。chunk hash、行範囲、partition stateは、plan作成時にsnapshotから再計算します。change監査ではdiffを全partitionへpinします。
+- 集約`max-over-partitions`は、全partitionの`answered` evaluationが1件ずつ揃った場合だけ最大値を採ります。ERROR、欠落、重複、未知が1件でもあれば、集約もcertificateも作りません。
+- 計画済みrequestに不許可のものがあれば、HTTPは1件も送りません。provider errorの後は残りを送らず、`request-not-sent`として記録します。provider errorを理由に再分割やfallbackはしません。
+- certificateはversion 2です。partition plan、request別の`partitionId`と`responseHash`、`decisivePartitionIds`を含みます。provider readinessはこの変更を理由に変更していません。
+
+### Residual risks and limits
+
+- partition-localな評価では、異なるpartitionにあるコード同士の関係を同じrequestで評価しません。certificateの`evaluationScope: "partition-local"`がこの範囲を明示します。関係の評価が必要なruleは、relation scopeでdependency relationを宣言してください。
+- 最大値による集約では、1つのpartitionで出た誤検知もそのまま結果に残ります。これはmodel judgmentの精度の問題で、監査完全性とは分けて扱います。
+- `--details`の評価はpartitionしません。全文が予算を超えるprojectでは、詳細監査はERRORになります。
+- partition数は登録予算に依存し、request数とusageもそれに比例して増えます。
+
+### 2026-10-11 production CLI self-audit
+
+partition実装後、production CLIを次の経路で実行しました。certificateの出力先はrepository外のsession作業directoryです。
+
+```sh
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "src/cli/cli.ts" --project --certificate "<repository外>/noulint-self-audit-2026-10-11.json"
+```
+
+UTC 07:43:06から07:43:48に実行し、exit code `0`で検証済みcertificateを公開しました。
+
+| 段階 | 結果 |
+| --- | --- |
+| Source | 167 files、1,422,846 bytes。`.env.example`はsensitive、`bun.lock`はgeneratedとして除外を記録 |
+| Rule / Question | 既定20 rule、20 question。全ruleが`source-partitions` |
+| AuditObligation | 20件。全ContextPlanは単一requestではbudget理由で不許可 |
+| ContextPlan / partition | 1つの`source-unit-packing` plan、`partition-local`、103 partition。全sourceをgap・overlapなしで被覆 |
+| Provider evaluation | 103 HTTP POST、全てHTTP 200、retry 0。各requestは20 question。evaluationは2,060件（20 × 103）で全て`answered` |
+| Usage | known usage 103 requests、input 727,720 / output 49,131 tokens、unknown usage 0 |
+| Aggregation | `max-over-partitions`。PASS 9、UNCERTAIN 11、WARN 0、BLOCK 0。最大はF09の0.62。各obligationの`decisivePartitionIds`は1件 |
+| Certificate | version 2、integrity `verified`。plan `mece:ba0650ee67972338a9981f6f1953f5890a4f76bbad291b240f9b6825bab2828e`、planHash `b8e2bf893d722b51ac7242c3d9b3dcd35fafad64cf1afe418e1c5e26546a039c`、snapshotHash `c725f4a8c84c15a3757c6d4ce9318e95912296348428770d38f71db7c76318e4`、certificateHash `31bfbab611d08133e0fc6a29eca393954d767cc8a7d7f6661923ecf4410b004a` |
+
+exit code `0`だけを完了の根拠にはしていません。CLI実装とは別の検証scriptで、公開bundleを次の項目について再検証しました。
+
+- bundle hashとcertificate hash
+- 167 sourceを読み直したbyte長とhash
+- 全chunkのbyte範囲・hash・開始行
+- sourceごとのgap・overlapなしの完全被覆
+- 各partitionで20 obligationを1回ずつ質問していること
+- requestとpartition stateのhashの対応
+- 2,060件のevaluationの組が厳密に揃っていること
+- 最大値による集約と`decisivePartitionIds`
+
+すべて一致しました。
+
+UNCERTAINのdecisive partitionは、主に既存の`source-manifest.ts`、`source.ts`/`source/git.ts`、`scripts/verify-system-one.ts`/`cli.ts`、provider transportでした。これはmodel judgmentであり、監査完全性の欠陥ではありません。判定を変えるためのコード修正はしていません。
+
+certificate bundleは12.7 MBです。内訳はsnapshot manifestが5.8 MB、partition単位のevaluation証跡が3.1 MB、partition planが0.17 MBでした。readinessは`pending-evidence`のままです。この作業だけを理由にJevやNoulint coreのreadinessを変更していません。readinessの昇格は別の判断です。
+
+この記録とREADME・関連文書の結果欄は、self-audit後に追記しました。certificateのsnapshotは、この追記前の作業ツリーに対応します。

@@ -6,15 +6,17 @@
 
 | Provider / model | 選択 | Readiness |
 | --- | --- | --- |
-| TypeSafe / Jev `1.13.0` | 既定 | `baseline`。manifest validationは`verified-adapter`。certificate readinessはfull self-auditまで`pending-evidence`で、本番対応済みとは扱わない。 |
+| TypeSafe / Jev `1.13.0` | 既定 | `baseline`。manifest validationは`verified-adapter`。certificate readinessは`pending-evidence`。2026-10-11にfull self-auditのcertificateを得たが、readinessは昇格しておらず、本番対応済みとは扱わない。 |
 | Cloudflare / Clef | `NOULINT_PROVIDER=cloudflare` | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
 | Cloudflare / Clef-flash | Cloudflare model binding | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
 
-限定API conformanceではadapter応答を確認しましたが、production CLIのfull self-auditはJevのローカルbyte予算超過でfail-closedしました。20 obligationがすべて`ERROR`となり、questionは送信されず、aggregationとcertificateは発行されていません。Noulint coreのproduction readinessは未承認です。詳細は[API verification](decision-provider-research.md#2026-10-10-production-adapter-api-verification)と[CLI self-audit](decision-provider-research.md#2026-10-10-production-cli-self-audit)を参照してください。過去の実API測定、合成fixture、今回の結果を混同しないでください。設計変更の根拠は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)、時点別の実行記録は[実装計画](decision-provider-implementation-plan.md)にあります。
+限定API conformanceではadapter応答を確認しました。2026-10-10のproduction CLI full self-auditは、Jevのローカルbyte予算超過でfail-closedしました。20 obligationがすべて`ERROR`となり、questionは送信されず、aggregationとcertificateも発行されていません。
+
+[Context partition](#context-partition)の導入後、2026-10-11のself-auditはexit 0で完了しました。103 partition、103 HTTP request（全てHTTP 200）、2,060 evaluationで、verifiedなcertificateを公開しています（[記録](decision-provider-research.md#2026-10-11-production-cli-self-audit)）。readinessはこの作業だけを理由に変更しておらず、Noulint coreのproduction readinessは未承認のままです。詳細は[API verification](decision-provider-research.md#2026-10-10-production-adapter-api-verification)と[CLI self-audit](decision-provider-research.md#2026-10-10-production-cli-self-audit)を参照してください。過去の実API測定、合成fixture、今回の結果を混同しないでください。設計変更の根拠は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)、時点別の実行記録は[実装計画](decision-provider-implementation-plan.md)にあります。
 
 ## 現在の検証状況
 
-責務別module分割後の回帰testは437 passed、5 skipped、0 failed（442 tests、36 files）です。skipはPowerShell/Windows依存です。typecheckとLinux ARM64 buildは成功し、binaryの`--version`と`--help`も確認しました。Biome lint `src/scripts/test`は144 files・0 errors、HEADから変更された41 TypeScript filesのcheckも0 errorsです（作業開始時からの変更を含みます）。`src/scripts/test`全体のcheckでは、未変更22 filesに29件のformat/import-order errorが残り、changed error filesはありません。過去の検証記録は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
+context partition導入後の回帰testは460 passed、5 skipped、0 failed（465 tests、39 files）です。skipはPowerShell/Windows依存です。typecheckとdarwin-arm64 buildは成功し、binaryの`--version`と`--help`も確認しました。Biome lint `src/scripts/test`は152 files・0 errorsで、warning・infoは今回変更していないfileにだけ残ります。変更・追加したTypeScript fileにはlint診断がなく、formatterの差分もありません。過去の検証記録は[実装計画](decision-provider-implementation-plan.md#current-implementation-status-2026-10-10)を参照してください。
 
 ## 正規のSystem One境界
 
@@ -51,7 +53,7 @@ provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、
 
 ## AuditObligationとContextPlan
 
-既定の20 ruleは`global` scopeで、`@target` source全体を必要とします。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。
+既定の20 ruleは`global` scopeで、`@target` source全体を必要とし、`contextPolicy: "source-partitions"`を宣言します。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。
 
 必要に応じてcustom ruleは`file`または`relation` scopeを指定できます。その場合は対象fileまたは依存relationごとにobligationを作ります。関係するsource pathとdependency relationはContextPlanへ記録します。fileごとの評価を複数回行っただけでは、file間の関係を評価した証拠になりません。
 
@@ -65,13 +67,36 @@ provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、
 - 選択bindingとcapability version
 - 送信前のbyte budgetとadmission結果
 
-各sourceは現在、1つのfull-file chunkとして計画します。欠落source、truncated input、不完全なbyte coverage、admission失敗があれば、そのobligationは成功できません。question batchを分けても、required source contextは縮小しません。sourceをpartitionしてglobal ruleを通すfallbackはありません。
+ContextPlanは常に元のrequired contextを表し、各sourceを1つのfull-file chunkとして記録します。ContextPlanの`budget`と`capability`は、そのcontextを1 requestで送る場合の評価です。欠落source、truncated input、不完全なbyte coverage、budget以外のadmission失敗があれば、そのobligationは成功できません。
+
+### Context partition
+
+送信方法はContextPlanとは別の`ContextPartitionPlan`に記録します。同じsource、state、relation、rule policy、配送区分を持つContextPlanは1つのpartition planを共有し、各obligationはちょうど1つのpartition planに属します。
+
+- `whole-context`: 元のContextPlanのstateを1 partitionとしてそのまま送ります。全文が収まる場合の結果は従来と同じです。question batchを分けても、required source contextは縮小しません。
+- `source-unit-packing`: `contextPolicy: "source-partitions"`のruleで、不許可理由が`body-limit`、`input-byte-budget`、`state-plus-longest-question-budget`だけの場合に使います。missing source、truncation、dependency relation、experimental opt-in不足、unsupported question typeなどは分割で解決しないため、従来どおり不許可です。relation ruleは`source-partitions`を宣言できません。
+
+partitionの計画は2層に分けます。`src/review/partition.ts`はprovider非依存のpure moduleです。sourceをpath順に並べ、file、top-level block（空行の後のインデントなし行）、物理行の順に分割単位を細かくします。容量判定は渡された`fits`だけで行います。1 partitionに収まるfileは分割せず、収まらないunitだけを細かくします。1行でも収まらなければ`unit-exceeds-budget`を返します。byte単位の切断や切り詰めはしません。`src/review/mece/partition-plan.ts`は、選択bindingのcapability manifestと既存の`assessSystemOneRequestBudget`から`fits`を作ります。partition stateとobligationのquestionのうち、budget寄与が最大のquestionで判定します。provider固有の分岐はありません。change監査ではdiffをpinned sourceとして全partitionへ含め、context fileだけを分割します。
+
+被覆は次のように検証します。
+
+- `verifyPartitionCoverage`: sourceごとにchunkを並べ、`[0, byteLength)`をgap、overlap、重複なしで覆うことを確認します。full chunkのhashはsnapshot manifestと照合し、pinned sourceは全partitionにfull chunkがあることを確認します。
+- `assertPartitionContent`: plan作成時に、記録したbyte offsetだけからsnapshot本文を切り出します。chunk hash、行範囲、partition stateのhashを再計算します。
+- `assertPartitionPlansIntegrity`: source本文なしで、partition planと各partitionのID binding、被覆記録、適用条件、rule policyを再検証します。各partitionが全obligationを1回ずつ質問することも確認します。
+
+計画できない場合は、元のcontextを1 partitionとする`whole-context` planのまま不許可にします。理由は`context-partition-unit-exceeds-budget`（1行が入らない）または`context-partition-base-exceeds-budget`（空partitionでもquestionが入らない）です。そのobligationのquestionは`generated-not-sent`になります。
+
+evaluationは(obligation, partition)ごとに1件です。集約方法`max-over-partitions`は、各obligationについて全partitionの`answered` evaluationが1件ずつ揃ったときだけ、確率の最大値を結果にします。多数決はしません。最大値を出した`decisivePartitionIds`と、partition別結果の`partitionResultsHash`を残します。ERROR、未回答、欠落、重複、未知のpartition evaluationが1件でもあれば集約もcertificateも作りません。最大値を使うため、どこか1つのpartitionのBLOCKやUNCERTAINは、より低い値で上書きされません。
+
+partition-localな評価では、異なるpartitionにあるコード同士の関係をまとめて評価しません。これはruleが宣言した監査宇宙の範囲です。certificateの`evaluationScope: "partition-local"`がその範囲を示します。関係の評価が必要なruleは、relation scopeでdependency relationを宣言してください。
+
+以前の前提は「global ruleは常に全文を1 requestで送り、超えれば送信前にERRORにする。source partition fallbackは行わない」でした。2026-10-10のself-auditでは、約1.3 MBのglobal contextが全20 obligationで必要となり、Jevの予算をすべて超えました。HTTP 0件・certificateなしでfail-closedしています（[自己監査記録](decision-provider-research.md#2026-10-10-production-cli-self-audit)）。暗黙のfallbackや予算緩和は引き続き禁止します。そのうえで、HTTP前に決定論的に計画し、被覆・集約・certificateで証明できるpartitionをrule policyとして明示的に導入しました。provider errorを理由にした再分割やretryは行いません。
 
 計画、評価、集約、certificateのobligation ID集合は重複なく一致しなければなりません。unknown、missing、duplicate、unsupported、unverifiable stateはERRORです。モデルが返した確率は判定精度の結果であり、pipeline完全性の証拠とは分けます。
 
 ## MECEの正式定義
 
-MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。収集入口は`src/review/source.ts`の`collectReviewInput`です。MECEの内部実装は`src/review/mece/`にあり、`source-manifest.ts`がsource manifest、`rule-manifest.ts`がrule/question定義、`obligations.ts`が義務と必須source、`plan.ts`がContextPlanとrequestの計画、`plan-integrity.ts`が計画全体とrequestの再検証、`context-plan-integrity.ts`が個々のContextPlanのidentity・source/chunk coverage・capability検証を担当します。`evaluation.ts`と`evaluation-evidence.ts`が評価と証跡検証、`failure-report.ts`が未完了の証跡、`certificate.ts`が集約・certificate生成と検証を担当します。`src/review/mece.ts`は検証済みplanの作成入口と既存のnamed exportを維持します。抽出moduleは内部実装であり、package entrypointの公開APIは`src/index.ts`のままです。
+MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。収集入口は`src/review/source.ts`の`collectReviewInput`です。MECEの内部実装は`src/review/mece/`にあり、`source-manifest.ts`がsource manifest、`rule-manifest.ts`がrule/question定義、`obligations.ts`が義務と必須source、`plan.ts`がContextPlanとrequestの計画、`partition-plan.ts`がContextPlanの配送（whole-contextまたはsource partition）の計画と本文再検証、`plan-integrity.ts`が計画全体とrequestの再検証、`context-plan-integrity.ts`が個々のContextPlanのidentity・source/chunk coverage・capability検証、`partition-plan-integrity.ts`がpartition planの被覆と適用条件の検証を担当します。`evaluation.ts`と`evaluation-evidence.ts`が評価と証跡検証、`failure-report.ts`が未完了の証跡、`aggregation.ts`がpartition結果の集約、`certificate.ts`がcertificate生成と検証を担当します。provider非依存のpartition packingと被覆証明は`src/review/partition.ts`にあります。`src/review/mece.ts`は検証済みplanの作成入口と既存のnamed exportを維持します。抽出moduleは内部実装であり、package entrypointの公開APIは`src/index.ts`のままです。
 
 ### Audit universe
 
@@ -91,10 +116,10 @@ MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合�
 | Rule | built-in universeではexpected rule IDsとmanifest IDsが一致します。custom universeは呼出側が渡したrule definitionsから成り、definition、scope、required sources、relationsを検証します。disabled ruleは明示的な理由を持ちます。 | 欠落・未知・重複ID、重複question ID、不正なscope/relation、理由のないdisabled ruleはplan failureです。未提供のcustom ruleをcoreが推測することはできません。 |
 | Question | enabled ruleが要求するquestion ID集合とquestion definitionsが完全一致し、型、version、parent rule、hashがplanに固定されます。 | missing/unknown/duplicate IDまたは不正なquestion definitionはplan failureです。質問definitionの欠落はevaluation lifecycleの`generated-not-sent`とは別の失敗です。 |
 | AuditObligation | `U`から決定的に作ったobligation ID集合がplanned setです。各IDはscope、rule、対応するquestionへ一意に結び付きます。 | planned set内のduplicate、unknown、missing IDやscope適用の不一致はERRORです。 |
-| Context | obligationごとにContextPlanを1つ作ります。required sources、source IDs、missing sources、dependency relations、included chunks、全byte範囲、content/state/question hashes、bindingとbudgetを照合します。成功にはrequired sourceの欠落がなく、byte coverageがcompleteで、requestがadmittedであることが必要です。 | source/relation不一致、hash不一致、duplicate/unknown chunk、missing source、truncation、byte coverage不完全、capability不一致またはbudget超過はERRORです。 |
-| Evaluation | obligationごとにterminal evaluationを1件だけ記録し、planned request、ContextPlan、question、provider/model、hashへ結びます。成功certificateでは全件が`answered`で、確率とstatusが妥当です。 | `ERROR`または未回答evaluation、invalid probability/status、request/context/question/evidenceの不一致はsuccessful certificateを禁止します。 |
-| Aggregation | 成功時は各obligationを1件ずつ集約し、probabilityがfiniteな`0..1`で、statusが同じ確率のclassificationと一致します。 | missing/unknown/duplicate obligation、無効probability、status不一致はERRORです。 |
-| Certificate | manifests、snapshot、obligations、contexts、evaluations、aggregation、request evidenceと各hashを再検証します。certificateのlifecycleは全obligationでcompleteです。provider readinessは別項目として記録します。 | 集合差、hash/evidence mismatch、ERROR/未回答、未admitted request、certificate self-verification failureはcertificateを発行しません。 |
+| Context | obligationごとにContextPlanを1つ作ります。required sources、source IDs、missing sources、dependency relations、included chunks、全byte範囲、content/state/question hashes、bindingとbudgetを照合します。各obligationはちょうど1つのpartition planに属し、そのpartitionが全source byteを1回ずつ被覆します。成功にはrequired sourceの欠落がなく、byte coverageがcompleteで、partition planと全requestがadmittedであることが必要です。 | source/relation不一致、hash不一致、duplicate/unknown chunk、partition間のgap/overlap、missing source、truncation、byte coverage不完全、capability不一致、分割不能なbudget超過はERRORです。 |
+| Evaluation | (obligation, partition)ごとにterminal evaluationを1件だけ記録し、planned request、partition、ContextPlan、question、provider/model、hashへ結びます。成功certificateでは全件が`answered`で、確率とstatusが妥当です。 | `ERROR`または未回答evaluation、invalid probability/status、request/partition/context/question/evidenceの不一致はsuccessful certificateを禁止します。 |
+| Aggregation | 成功時は各obligationを、そのpartition planの全partition結果の最大値として1件ずつ集約します。probabilityはfiniteな`0..1`で、statusは同じ確率のclassificationと一致します。 | missing/unknown/duplicate obligationまたはpartition evaluation、ERROR partition、無効probability、status不一致はERRORです。 |
+| Certificate | manifests、snapshot、obligations、contexts、partition plans、evaluations、aggregation、request evidenceと各hashを再検証します。certificateのlifecycleは全obligationでcompleteです。provider readinessは別項目として記録します。 | 集合差、hash/evidence mismatch、ERROR/未回答、未admitted requestまたはpartition plan、certificate self-verification failureはcertificateを発行しません。 |
 
 successful certificateでは、各項目のID配列から作る集合について、次がすべて等しく、各配列に重複がありません。
 
@@ -107,7 +132,7 @@ planned
 = U
 ```
 
-`contextPlanned`はContextPlanの`obligationId`、`aggregated`はaggregation resultの`obligationId`、`certificate obligations`はcertificate内のobligation ID集合です。certificateの`planned`、`evaluated`、`aggregated` fieldもそれぞれ同じ集合でなければなりません。件数が同じだけでは十分ではありません。
+`contextPlanned`はContextPlanの`obligationId`、`aggregated`はaggregation resultの`obligationId`、`certificate obligations`はcertificate内のobligation ID集合です。evaluationは、partition planごとの`obligationIds × partitions`の組の集合と、重複なく一致しなければなりません。certificateの`planned`、`evaluated`、`aggregated` fieldもそれぞれ同じ集合でなければなりません。件数が同じだけでは十分ではありません。
 
 ContextPlanはruleが宣言したrequired sourcesとdependency relationsを正確に満たすか検証します。ただし、rule作者が意味上必要なsourceやdependencyを宣言し忘れていないことまでは自動証明しません。rule定義とdependency宣言の正しさは別の設計責務です。
 
@@ -123,7 +148,7 @@ ContextPlanはruleが宣言したrequired sourcesとdependency relationsを正�
 | Cloudflare / Clef | 65,536 tokens、16,384 margin | 49,152 bytes | 追加制約なし | 13 MiB | 64 |
 | Cloudflare / Clef-flash | 24,576 tokens、6,144 margin | 18,432 bytes | 追加制約なし | 13 MiB | 64 |
 
-Jevのstateと最長questionの合計は、現在のadmissionで24,000 UTF-8 bytesを超えられません。2026-10-10のself-audit時点では、117 source filesの合計1,263,567 bytes（約1.3 MB）から、最低でも1,327,569-byte state/questionと1,327,640-byte request bodyが必要と計測しました。これはJevのstate/question 24,000-byte、input 48,000-byte、body 1,048,576-byte上限をすべて超えたため、request送信前にERRORとなりました。byte数はその時点のsource inventoryに対する測定値で、documentationの変更後は変わります。ClefもFlashもadmission予算を超えたsourceを分割して正常扱いしません。必要なcontextが選択bindingの予算に収まらない場合は、そのbindingで監査成功を返しません。
+Jevのstateと最長questionの合計は、現在のadmissionで24,000 UTF-8 bytesを超えられません。2026-10-10のself-audit時点では、117 source filesの合計1,263,567 bytes（約1.3 MB）から、最低でも1,327,569-byte state/questionと1,327,640-byte request bodyが必要と計測しました。これはJevのstate/question 24,000-byte、input 48,000-byte、body 1,048,576-byte上限をすべて超えたため、request送信前にERRORとなりました。byte数はその時点のsource inventoryに対する測定値で、documentationの変更後は変わります。当時はsource partitionを持たなかったため、この超過はそのまま監査失敗でした。現在は、`source-partitions`を宣言したruleに限り、選択bindingの同じ予算でpartitionを計画します（[Context partition](#context-partition)）。どのbindingでも計画手順は同じで、partitionの数と境界だけが登録予算に応じて変わります。それでも1行や空partitionが予算を超える場合は、そのbindingで監査成功を返しません。
 
 Capabilityにあるusageはprovider報告値です。usage増加はmodel-visible contextの完全性を証明しません。通常のproduction経路はcalibration probeを追加送信しません。providerごとのusage意味論、retry、quota、HTTP errorはadapter/catalogとevidenceに限定し、coreの完全性規則へ一般化しません。
 
@@ -137,7 +162,7 @@ projectとsupplementary source contextでは、機密pathを従来どおりsourc
 
 収集処理中にsource inventoryを照合します。最初のprovider request前と、certificate公開前にも入力を再収集してsnapshotを照合します。file addition、deletion、rename、contentまたはmembershipの差異があればERRORです。filesystemとGitを同一時点に固定するtransactionではありません。ABA変更を含め、全ての同時変更を排除できるとは主張しません。
 
-成功certificateにはsnapshot、rule/question、obligation、ContextPlan、evaluation、request evidence、usage、aggregation、readinessを含め、hashを検証します。source本文やcredentialは含めません。CLIの`--certificate`はreal Git rootと出力先の既存parentのrealpathを使い、解決後の新しいpathがrepository外にあることを要求します。出力先が既存なら拒否し、同じparent内でstageしたfileをlinkして公開した直後にsnapshotを再検証します。再検証に失敗した場合はdestinationの`dev`と`ino`がstage済みfileと一致するときだけrollbackし、他者による置換先は削除しません。rollback errorは明示します。artifactが一時的に見えること、identity確認とunlinkの間の競合、rollback失敗後にartifactが残る可能性があり、強いatomicity保証はありません。公開後の一時directory cleanup失敗ではcertificateを残し、warningと`published-with-cleanup-failure`状態を返します。audit integrityがverifiedでもprovider readinessがpendingまたはexperimentalのことがあります。
+成功certificate（version 2）にはsnapshot、rule/question、obligation、ContextPlan、partition plan、evaluation、request evidence、usage、aggregation、readinessを含め、hashを検証します。partition planには、各chunkのsource ID、path、byte範囲、行範囲、content hash、sourceごとの被覆、partitionのstate hashを記録します。request evidenceには`partitionId`と、検証済み回答の`responseHash`を記録します。source本文やcredentialは含めません。CLIの`--certificate`はreal Git rootと出力先の既存parentのrealpathを使い、解決後の新しいpathがrepository外にあることを要求します。出力先が既存なら拒否し、同じparent内でstageしたfileをlinkして公開した直後にsnapshotを再検証します。再検証に失敗した場合はdestinationの`dev`と`ino`がstage済みfileと一致するときだけrollbackし、他者による置換先は削除しません。rollback errorは明示します。artifactが一時的に見えること、identity確認とunlinkの間の競合、rollback失敗後にartifactが残る可能性があり、強いatomicity保証はありません。公開後の一時directory cleanup失敗ではcertificateを残し、warningと`published-with-cleanup-failure`状態を返します。audit integrityがverifiedでもprovider readinessがpendingまたはexperimentalのことがあります。
 
 ## Transportと失敗時の扱い
 
@@ -145,7 +170,7 @@ TypeSafeとCloudflareの各bindingは、timeout、retry、request/response size�
 
 ERROR時もusage attempt ledgerを保持します。finalization、usage合計overflow、certificate公開の失敗後も個々のattemptを残します。合計値が安全に計算できない場合は不完全なusage合計を出さず、attempt ledgerだけを保持します。
 
-Oversized request、unsupported capability、source mutation、provider error、invalid response、missing evaluation、aggregation mismatch、certificate mismatchは正常なPASS/WARN/BLOCKを出さずERRORにします。usageが不明なattemptもrequest evidenceに残します。usage集計は料金請求額ではありません。
+Oversized request、unsupported capability、source mutation、provider error、invalid response、missing evaluation、aggregation mismatch、certificate mismatchは正常なPASS/WARN/BLOCKを出さずERRORにします。計画済みrequestに不許可のものが1つでもあれば、HTTPは1件も送りません。provider errorまたは応答validation failureの後は、残りのadmitted requestを送らず、`request-not-sent`（`generated-not-sent`）として記録します。usageが不明なattemptもrequest evidenceに残します。usage集計は料金請求額ではありません。
 
 ### Clefのscore回答正規化
 

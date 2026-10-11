@@ -85,8 +85,9 @@ export class MeceExecutionError extends ProviderUsageError {
 
 /**
  * Executes a fixed MECE plan through the canonical provider contract.
- * Every request is built from the immutable snapshot before HTTP. Oversized
- * contexts become ERROR; source partitioning is never an implicit fallback.
+ * Every request, including each planned context partition, is built from the
+ * immutable snapshot before HTTP. Contexts that cannot be planned within budget
+ * become ERROR; provider errors never trigger re-partitioning or retries here.
  */
 export const createReviewRequest = (options: ReviewClientOptions) => {
     const selection = resolveSystemOneSelection(options);
@@ -113,6 +114,11 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
         });
         const evaluations: AuditEvaluation[] = [];
         const attempts: SystemOneUsageAttempt[] = [];
+        // Once any request is inadmissible or fails, no certificate can be issued;
+        // later admitted requests are recorded as generated-not-sent, not sent.
+        let auditCannotComplete = plan.requests.some(
+            ({ admitted }) => !admitted,
+        );
         try {
             for (const planned of plan.requests) {
                 if (!planned.admitted) {
@@ -121,6 +127,18 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
                             plan,
                             planned,
                             planned.reasons.join(", "),
+                        ),
+                    );
+                    continue;
+                }
+                if (auditCannotComplete) {
+                    evaluations.push(
+                        ...createFailedMeceEvaluations(
+                            plan,
+                            planned,
+                            "not sent",
+                            [],
+                            { code: "request-not-sent" },
                         ),
                     );
                     continue;
@@ -137,6 +155,7 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
                     );
                     attempts.push(...result.usage);
                 } catch (error) {
+                    auditCannotComplete = true;
                     const usage =
                         error instanceof SystemOneProviderError
                             ? error.usage
@@ -166,19 +185,22 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
                 );
             }
             const certificate = createMeceCertificate(plan, evaluations);
+            const questionIdByObligation = new Map(
+                plan.obligations.map(({ id, questionId }) => [id, questionId]),
+            );
             const answers = Object.fromEntries(
-                evaluations.map((evaluation) => {
-                    if (evaluation.status === "ERROR")
-                        throw new Error("Audit has an unresolved evaluation.");
-                    return [
-                        evaluation.questionId,
-                        { noul: evaluation.probability },
-                    ];
+                certificate.aggregation.results.map((result) => {
+                    const questionId = questionIdByObligation.get(
+                        result.obligationId,
+                    );
+                    if (questionId === undefined)
+                        throw new Error("Audit has an unresolved obligation.");
+                    return [questionId, { noul: result.probability }];
                 }),
             );
             // The review API currently exposes global/derived questions; multi-scope
             // extension users consume the obligation records, not a lossy ID map.
-            if (Object.keys(answers).length !== evaluations.length) {
+            if (Object.keys(answers).length !== plan.obligations.length) {
                 throw new Error(
                     "Review summary cannot collapse multiple scoped answers to one question.",
                 );

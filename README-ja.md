@@ -220,7 +220,16 @@ noulint --project
 
 機密情報を含むと判断されるパス、生成物、依存パッケージ、シンボリックリンク、バイナリファイルは、プロジェクトのソースコードの送信対象から除外します。
 
-すべてのプロバイダーへ、計画したsource context全体を渡します。Noulintはプロジェクトをsource partitionへ分けず、context予算を超えた場合にファイル内容を黙って省略しません。予算を超えるrequestは送信前に`ERROR`にします。question batchを分けても、各batchは監査義務が必要とする全文contextを保持します。単独のrequestが予算を超える場合も送信しません。
+Noulintはsource本文を切り詰めたり、黙って省略したりしません。ruleの全文contextが選択したbindingの登録予算に収まる場合は、従来どおり1つのcontextとしてそのまま送ります。question batchを分けても、各batchはその全文contextを保持します。
+
+組み込みruleの全文contextが予算を超える場合は、HTTP送信前に不変snapshotからcontext partitionを計画します。
+
+- partitionは決定論的で、行境界に揃えます。1つのpartitionに収まるfileは分割しません。収まらないfileはtop-level block（空行の後のインデントなし行）で分け、それでも大きい場合は物理行で分けます。
+- partition全体で、すべてのsource byteをちょうど1回ずつ被覆します。欠落、重複、未知source、hash不一致があれば計画を失敗させます。差分モードでは、各partitionに差分全体も含めます。
+- 各組み込みruleを全partitionで1回ずつ質問します。結果はpartitionごとの確率の最大値です。そのため、どこか1つのpartitionで見つかった違反や不確実な回答は残ります。partitionの回答が失敗・欠落・重複した場合は、低い値に置き換えず`ERROR`にします。
+- 異なるpartitionにあるコード同士の関係は、まとめて評価しません。どの監査義務をpartition単位で評価したかはcertificateに記録します。
+
+1行だけでも、または空のpartitionに質問を加えただけでも予算を超える場合は、何も送らず`ERROR`にします。`contextPolicy: "source-partitions"`を宣言していないcustom rule、relation rule、`--details`の評価は、常に全文contextを1 requestに収める必要があります。計画したrequestに送信不可のものが1つでもあれば、どのrequestも送りません。provider errorが起きた後は残りを送らず、残りの質問を「生成済み・未送信」として記録します。
 
 ステージ済みの変更は、`--staged`でレビューします。無視対象のパスを除いた`git diff --cached`を使います。
 
@@ -251,7 +260,7 @@ noulint --project --cwd "/path/to/project"
 noulint --project --certificate "/tmp/noulint-project-audit.json"
 ```
 
-監査が未完了ならcertificateを公開しません。certificateにはsourceとplanのhash、監査義務、context plan、評価、集約、usage、provider readinessを記録します。source本文は含みません。stage済みfileを既存fileへ上書きせずlinkし、その直後にsource snapshotを再検証します。再検証に失敗した場合は、destinationのdeviceとinodeがstage済みfileと一致するときだけrollbackします。別プロセスによる置換先は削除せず、rollback errorを報告します。再検証までartifactが一時的に見えることがあり、identity確認からunlinkまでの競合やrollback失敗によってartifactが残る可能性があります。公開後に一時fileのcleanupが失敗した場合はcertificateを維持して警告します。強いatomic publication保証はありません。
+監査が未完了ならcertificateを公開しません。certificateにはsourceとplanのhash、監査義務、元のcontext plan、partition plan、評価、集約、usage、provider readinessを記録します。partition planには各chunkのbyte範囲・行範囲・content hashを載せ、sourceごとの被覆を証明します。各requestには、partition、state hash、検証済み回答のhashを記録します。集約結果には、最大値を出したpartitionを記録します。source本文は含みません。stage済みfileを既存fileへ上書きせずlinkし、その直後にsource snapshotを再検証します。再検証に失敗した場合は、destinationのdeviceとinodeがstage済みfileと一致するときだけrollbackします。別プロセスによる置換先は削除せず、rollback errorを報告します。再検証までartifactが一時的に見えることがあり、identity確認からunlinkまでの競合やrollback失敗によってartifactが残る可能性があります。公開後に一時fileのcleanupが失敗した場合はcertificateを維持して警告します。強いatomic publication保証はありません。
 
 ヘルプとバージョンは、GitやAPIキーなしで表示できます。
 
@@ -344,7 +353,7 @@ NはAPIリクエスト数、追加質問数、ファイル数、箇所数、費�
 
 - レビュー対象のファイルパス。
 - 差分モードでは、無視対象を除いたGitのUTF-8差分出力。既定では未ステージの差分、`--staged`ではステージ済みの差分です。
-- プロジェクトモードと差分の文脈として収集したソースファイルの全文。どのプロバイダーでもsource contextを切り詰めません。
+- プロジェクトモードと差分の文脈として収集したソースファイルの全文。どのプロバイダーでもsource contextを切り詰めません。contextをpartitionに分けた場合、各requestには行境界で区切った一部を載せ、partition全体ですべてのbyteを送ります。
 - 計画した評価に含めるsource path。除外一覧はローカルの監査snapshotに記録しますが、providerへ別の一覧としては送信しません。
 - 評価方針と、関数型プログラミング・SOLID原則に関する質問。
 
@@ -363,7 +372,7 @@ diffまたはステージ済み変更に、Git ignoreで除外されていない
 
 無視ルールだけではシークレット検出の代わりになりません。送信前に`git diff`または`git diff --cached`を確認し、レビュー対象となるソースファイルに認証情報を置かないでください。
 
-`--details`の追加評価でも同じ送信先、モデル、APIキーを使います。監査義務が必要とする全文source contextを再送し、質問には候補のパス・行範囲・コードを含めます。無視されていない機密pathがdiffにあれば、通常評価と同じく本文収集前にERRORにします。追加送信の可否と費用も実行前に確認してください。
+`--details`の追加評価でも同じ送信先、モデル、APIキーを使います。監査義務が必要とする全文source contextを再送し、質問には候補のパス・行範囲・コードを含めます。詳細評価はpartitionに分けないため、そのcontextが予算を超える場合は詳細監査を`ERROR`にします。無視されていない機密pathがdiffにあれば、通常評価と同じく本文収集前にERRORにします。追加送信の可否と費用も実行前に確認してください。
 
 詳細出力にはコード本文、APIキー、リクエストの`state`を含めません。ただし、パスと行範囲は表示するため、CIログの公開範囲に注意してください。特殊文字を含むパスはエスケープします。
 
@@ -373,17 +382,26 @@ NoulintはAPIキーやprovider response本文を表示しません。provider er
 
 | プロバイダーとモデル | 現在のreadiness |
 | --- | --- |
-| TypeSafe / Jev `1.13.0` | 既定のbaseline bindingです。manifest validationは`verified-adapter`ですが、certificate readinessはfull self-auditまで`pending-evidence`です。本番対応済みとは扱いません。 |
+| TypeSafe / Jev `1.13.0` | 既定のbaseline bindingです。manifest validationは`verified-adapter`、certificate readinessは`pending-evidence`です。full self-auditのcertificateは2026-10-11に得ましたが、readinessは昇格していません。本番対応済みとは扱いません。 |
 | Cloudflare / Clef | experimentalです。利用には`--experimental-provider`が必要です。Hosted入力coverageは証明されていません。 |
 | Cloudflare / Clef-flash | experimentalです。利用には`--experimental-provider`が必要です。Hosted入力coverageは証明されていません。 |
 
 provider registryでは、プロバイダー、モデル、provider/model bindingを別のIDで管理します。各bindingに質問・request・入力・timeout・retry・usage・readinessのcapabilityを記録します。byte予算には保守的なmarginを含みます。これはアプリケーション側のadmission制限で、プロバイダーの保証ではありません。通常レビューで校正probeは送りません。provider usageだけでは入力全体が届いたことを証明できません。
 
-production adapterを使った限定API conformance確認を[証跡](docs/decision-provider-research.md#2026-10-10-production-adapter-api-verification)に記録しました。retryなしの7 POSTで、usage既知はinput 1,391・output 71 tokens、2 requestはusage不明、診断1 requestはusage未記録です。Jevのadapter manifest validationは`verified-adapter`ですが、certificate readinessはfull self-auditまで`pending-evidence`です。
+production adapterを使った限定API conformance確認を[証跡](docs/decision-provider-research.md#2026-10-10-production-adapter-api-verification)に記録しました。retryなしの7 POSTで、usage既知はinput 1,391・output 71 tokens、2 requestはusage不明、診断1 requestはusage未記録です。Jevのadapter manifest validationは`verified-adapter`、certificate readinessは`pending-evidence`です。readinessの昇格は、下記self-auditとは別に判断します。
 
-2026-10-10のproduction CLI self-auditはexit code `2`でfail-closedしました。20件すべての監査義務が`ERROR`となり、questionは生成されましたが送信されていません。HTTP requestは0件で、aggregationとcertificateは発行されず、確認した出力先にもfileはありません。原因はJevのローカルbyte予算超過で、provider responseの失敗ではありません。full self-auditとsuccess certificateは未達のため、Noulint coreはproduction-readyと承認されていません。入力サイズの測定値、上限、残る完了条件は[自己監査記録](docs/decision-provider-research.md#2026-10-10-production-cli-self-audit)を参照してください。Cloudflare両modelはexperimentalのままです。
+2026-10-10のproduction CLI self-auditはexit code `2`でfail-closedしました。20件すべての監査義務が`ERROR`となり、questionは生成されましたが送信されていません。HTTP requestは0件で、aggregationとcertificateは発行されていません。原因はJevのローカルbyte予算超過で、provider responseの失敗ではありません（[2026-10-10記録](docs/decision-provider-research.md#2026-10-10-production-cli-self-audit)）。
 
-回帰testは435 passed、platform依存の5件をskip、0 failed（29 files、計440 tests）でした。typecheckとLinux ARM64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。対象Biome lintと変更fileのTypeScript checkは0 errorsです。module分割後の全treeのformat/import-order checkには未変更30 filesの39 errorsが残り、変更33 TypeScript filesのerrorはありません。過去のHosted測定は今回のAPI runと分けて扱ってください。現在の契約は[保守担当者向け文書](docs/decision-providers.md)を参照してください。
+決定論的なcontext partitionを導入した後、2026-10-11にTypeSafe/Jevでproduction CLI self-auditを実行し、exit code `0`で完了しました。
+
+- 167 source files（1,422,846 bytes）を103 partitionで被覆しました。
+- HTTP requestは103件で、すべてHTTP 200でした。retryとusage不明はありません。
+- partition単位のevaluation 2,060件（20 obligation × 103 partition）はすべて回答済みでした。
+- verifiedなversion 2 certificateをrepository外へ公開しました。モデルの判定はPASS 9、UNCERTAIN 11、BLOCK 0でした。
+
+このcertificateの被覆、chunk hash、request対応、集約は、別の検証scriptでsource fileと照合して確認しました。この作業ではreadinessを変更していません。Jevのcertificate readinessは`pending-evidence`のままです。Noulint coreやJevをproduction-readyへ昇格するかは別に判断します。Cloudflare両modelはexperimentalのままです。詳細は[2026-10-11記録](docs/decision-provider-research.md#2026-10-11-production-cli-self-audit)を参照してください。
+
+回帰testは460 passed、platform依存の5件をskip、0 failed（39 files、計465 tests）でした。typecheckとdarwin-arm64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。`src`、`scripts`、`test`のBiome lintは0 errorsです。warningとinfoは、この変更で触れていないfileのものです。過去のHosted測定は今回のAPI runと分けて扱ってください。現在の契約は[保守担当者向け文書](docs/decision-providers.md)を参照してください。
 
 ## 単体実行ファイルをビルドする
 

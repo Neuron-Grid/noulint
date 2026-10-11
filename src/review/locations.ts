@@ -1,30 +1,10 @@
+import { physicalLines } from "@/src/review/lines.ts";
 import {
     parseDiffSection,
     splitDiffSections,
 } from "@/src/review/locations/diff.ts";
 import type { ReviewLocationCandidate } from "@/src/type/review/details.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
-
-const physicalLines = (content: string) => {
-    const lines: string[] = [];
-    let start = 0;
-
-    for (let index = 0; index < content.length; index += 1) {
-        const character = content[index];
-        if (character !== "\n" && character !== "\r") continue;
-
-        const lineEnd =
-            character === "\r" && content[index + 1] === "\n"
-                ? index + 2
-                : index + 1;
-        lines.push(content.slice(start, lineEnd));
-        index = lineEnd - 1;
-        start = lineEnd;
-    }
-
-    if (start < content.length) lines.push(content.slice(start));
-    return lines;
-};
 
 /**
  * Builds deterministic location candidates from the collected review snapshot.

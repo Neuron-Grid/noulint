@@ -9,6 +9,7 @@ import {
     createContextPlan,
 } from "@/src/review/context-plan.ts";
 import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
+import { contextPolicyFor } from "@/src/review/rules.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
     SystemOneProviderModelBinding,
@@ -16,6 +17,7 @@ import type {
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
 import { createObligationSpecs, resolveRuleSources } from "./obligations.ts";
+import { planContextPartitions } from "./partition-plan.ts";
 import {
     type CreateMecePlanOptions,
     questionsAndRules,
@@ -34,7 +36,11 @@ type DeepReadonly<T> = T extends SystemOneRequest
             ? { readonly [Key in keyof T]: DeepReadonly<T[Key]> }
             : T;
 
-/** Creates immutable, exact-coverage obligations and budgeted requests for one review input. */
+/**
+ * Creates immutable, exact-coverage obligations, context partition plans, and
+ * budgeted requests for one review input. Every obligation is asked in every
+ * partition of its partition plan; request admission is decided before HTTP.
+ */
 export const buildMecePlan = (
     input: ReviewInput,
     binding: SystemOneProviderModelBinding,
@@ -142,24 +148,26 @@ export const buildMecePlan = (
             compareStrings(left.obligationId, right.obligationId),
         );
 
-    const contextsByRequestKey = new Map<string, ContextPlan[]>();
-    for (const contextPlan of contextPlans) {
-        const requestKey = hashJson({
-            scopeId: contextPlan.scopeId,
-            stateHash: contextPlan.stateHash,
-            sourceIds: contextPlan.sourceIds,
-            missingSources: contextPlan.missingSources,
-            dependencyRelations: contextPlan.dependencyRelations,
-            capability: contextPlan.capability,
-        });
-        const existing = contextsByRequestKey.get(requestKey) ?? [];
-        existing.push(contextPlan);
-        contextsByRequestKey.set(requestKey, existing);
-    }
-    const requestForContexts = (contexts: readonly ContextPlan[]) => {
-        const first = contexts[0];
-        if (first === undefined)
-            throw new Error("MECE request group is empty.");
+    const ruleById = new Map(loaded.rules.map((rule) => [rule.id, rule]));
+    const partitionPlanning = planContextPartitions(
+        input,
+        contextPlans,
+        (ruleId) => {
+            const rule = ruleById.get(ruleId);
+            if (rule === undefined)
+                throw new Error(`MECE rule ${ruleId} is missing.`);
+            return contextPolicyFor(rule);
+        },
+        sourceManifest,
+        binding,
+        options.detailFocusPolicy === undefined
+            ? {}
+            : { detailFocusPolicy: options.detailFocusPolicy },
+    );
+    const requestForContexts = (
+        state: SystemOneRequest["state"],
+        contexts: readonly ContextPlan[],
+    ) => {
         const questionEntries = contexts.map((contextPlan) => {
             const question =
                 contextPlan.request.questions[contextPlan.questionId];
@@ -180,10 +188,7 @@ export const buildMecePlan = (
                 compareStrings(left, right),
             ),
         );
-        return {
-            state: first.request.state,
-            questions,
-        } satisfies SystemOneRequest;
+        return { state, questions } satisfies SystemOneRequest;
     };
     const maxQuestions =
         binding.capabilities.maxQuestions ?? Number.MAX_SAFE_INTEGER;
@@ -191,75 +196,89 @@ export const buildMecePlan = (
         Number.isSafeInteger(maxQuestions) && maxQuestions > 0
             ? maxQuestions
             : 1;
-    const requests = [...contextsByRequestKey.entries()]
-        .flatMap(([requestKey, groupedContexts]) => {
-            const grouped = groupedContexts.toSorted((left, right) =>
+    const batchContexts = (
+        state: SystemOneRequest["state"],
+        contexts: readonly ContextPlan[],
+    ) => {
+        const batches: ContextPlan[][] = [];
+        let batch: ContextPlan[] = [];
+        for (const contextPlan of contexts) {
+            const candidate = [...batch, contextPlan];
+            const candidateFits =
+                candidate.length <= batchSize &&
+                assessSystemOneRequestBudget(
+                    requestForContexts(state, candidate),
+                    binding,
+                ).admitted;
+            if (batch.length > 0 && !candidateFits) {
+                batches.push(batch);
+                batch = [contextPlan];
+            } else {
+                batch = candidate;
+            }
+        }
+        if (batch.length > 0) batches.push(batch);
+        return batches;
+    };
+    const requests = partitionPlanning
+        .flatMap(({ plan: partitionPlan, contexts, states }) => {
+            const grouped = contexts.toSorted((left, right) =>
                 compareStrings(left.obligationId, right.obligationId),
             );
-            const first = grouped[0];
-            if (first === undefined)
-                throw new Error("MECE request group is empty.");
-            if (
-                grouped.some(
-                    (contextPlan) =>
-                        contextPlan.hashes.state !== first.stateHash,
-                )
-            ) {
-                throw new Error(
-                    "MECE request group has incompatible context states.",
-                );
-            }
-            const batches: ContextPlan[][] = [];
-            let batch: ContextPlan[] = [];
-            for (const contextPlan of grouped) {
-                const candidate = [...batch, contextPlan];
-                const candidateFits =
-                    candidate.length <= batchSize &&
-                    assessSystemOneRequestBudget(
-                        requestForContexts(candidate),
+            return partitionPlan.partitions.flatMap((partition) => {
+                const state = states[partition.index];
+                if (state === undefined)
+                    throw new Error("MECE partition state is missing.");
+                return batchContexts(state, grouped).map((currentBatch) => {
+                    const request = requestForContexts(state, currentBatch);
+                    const budget = assessSystemOneRequestBudget(
+                        request,
                         binding,
-                    ).admitted;
-                if (batch.length > 0 && !candidateFits) {
-                    batches.push(batch);
-                    batch = [contextPlan];
-                } else {
-                    batch = candidate;
-                }
-            }
-            if (batch.length > 0) batches.push(batch);
-            return batches.map((currentBatch) => {
-                const request = requestForContexts(currentBatch);
-                const budget = assessSystemOneRequestBudget(request, binding);
-                const reasons = new Set<string>(budget.reasons);
-                for (const contextPlan of currentBatch) {
-                    for (const reason of contextPlan.capability.reasons)
-                        reasons.add(reason);
-                }
-                const obligationIds = currentBatch
-                    .map(({ obligationId }) => obligationId)
-                    .toSorted(compareStrings);
-                const contextPlanIds = currentBatch
-                    .map(({ id }) => id)
-                    .toSorted(compareStrings);
-                const id = `request:${hashJson({ planId, requestKey, obligationIds, contextPlanIds })}`;
-                const hashes = hashSystemOneRequest(request, binding.modelId);
-                const base = {
-                    id,
-                    scopeId: first.scopeId,
-                    request,
-                    obligationIds,
-                    contextPlanIds,
-                    hashes,
-                    budget,
-                    admitted: reasons.size === 0,
-                    reasons: [...reasons].toSorted(compareStrings),
-                };
-                return {
-                    ...base,
-                    plannedRequestHash: hashJson(base),
-                };
+                    );
+                    const reasons = new Set<string>([
+                        ...budget.reasons,
+                        ...partitionPlan.reasons,
+                    ]);
+                    const obligationIds = currentBatch
+                        .map(({ obligationId }) => obligationId)
+                        .toSorted(compareStrings);
+                    const contextPlanIds = currentBatch
+                        .map(({ id }) => id)
+                        .toSorted(compareStrings);
+                    const id = `request:${hashJson({
+                        planId,
+                        partitionPlanId: partitionPlan.id,
+                        partitionId: partition.id,
+                        obligationIds,
+                        contextPlanIds,
+                    })}`;
+                    const hashes = hashSystemOneRequest(
+                        request,
+                        binding.modelId,
+                    );
+                    const base = {
+                        id,
+                        scopeId: partitionPlan.scopeId,
+                        partitionPlanId: partitionPlan.id,
+                        partitionId: partition.id,
+                        request,
+                        obligationIds,
+                        contextPlanIds,
+                        hashes,
+                        budget,
+                        admitted: reasons.size === 0,
+                        reasons: [...reasons].toSorted(compareStrings),
+                    };
+                    return {
+                        ...base,
+                        plannedRequestHash: hashJson(base),
+                    };
+                });
             });
         })
+        .toSorted((left, right) => compareStrings(left.id, right.id));
+    const partitionPlans = partitionPlanning
+        .map(({ plan: partitionPlan }) => partitionPlan)
         .toSorted((left, right) => compareStrings(left.id, right.id));
 
     if (obligations.length === 0)
@@ -284,6 +303,7 @@ export const buildMecePlan = (
         questionManifestHash,
         obligations,
         contextPlans,
+        partitionPlans,
         requests,
     };
     return deepFreeze({

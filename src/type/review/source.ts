@@ -7,10 +7,18 @@ import type {
 
 export type ReviewSourceName = "diff" | "project" | "staged" | "working-tree";
 
+/** Line range of a planned context partition; absent when the whole file is supplied. */
+export type ReviewFileSegment = {
+    startLine: number;
+    endLine: number;
+    totalLines: number;
+};
+
 export type ReviewFileContext = {
     path: string;
     content: string;
     truncated: boolean;
+    segment?: ReviewFileSegment;
 };
 
 export type ReviewLabels = {

@@ -261,6 +261,14 @@ export type AuditDependencyRelation = {
     relation: string;
 };
 
+/**
+ * `whole-context` requires one request to carry every required source byte.
+ * `source-partitions` permits deterministic line-aligned context partitions when
+ * that context exceeds the selected binding's budget; each partition is evaluated
+ * locally and the obligation takes the maximum partition probability.
+ */
+export type AuditContextPolicy = "whole-context" | "source-partitions";
+
 export type AuditRuleDefinition = {
     id: string;
     version: number;
@@ -272,7 +280,13 @@ export type AuditRuleDefinition = {
     enabled: boolean;
     exclusionReason?: string;
     origin?: "builtin" | "custom" | "derived";
+    /** Absent means `whole-context`, preserving the original single-request contract. */
+    contextPolicy?: AuditContextPolicy;
 };
+
+export const contextPolicyFor = (
+    rule: Pick<AuditRuleDefinition, "contextPolicy">,
+): AuditContextPolicy => rule.contextPolicy ?? "whole-context";
 
 export const DEFAULT_AUDIT_RULE_IDS = Object.keys(QUESTIONS).toSorted();
 
@@ -288,5 +302,6 @@ export const DEFAULT_AUDIT_RULES = DEFAULT_AUDIT_RULE_IDS.map(
             dependencyRelations: [],
             enabled: true,
             origin: "builtin",
+            contextPolicy: "source-partitions",
         }) as const satisfies AuditRuleDefinition,
 );

@@ -289,6 +289,7 @@ test("canonical Cloudflare certificate binds full context, hashes, usage, and re
         expect(certificate.conformance).toEqual({
             provider: { mode: "diagnostic-only", inputCoverage: "not-proven" },
             localSourceByteCoverage: "complete",
+            localPartitionCoverage: "verified",
             localRequestHashBinding: "verified",
         });
         expect(certificate.readiness).toMatchObject({

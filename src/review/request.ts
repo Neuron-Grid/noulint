@@ -121,9 +121,35 @@ export const runReviewRequest = async (
         beforePublish?.();
         onCertificate?.(certificates);
         for (const certificate of certificates) {
-            console.log(
-                `Audit integrity: verified; plan=${certificate.planId}; certificate=${certificate.certificateHash}; obligations=${certificate.obligations.length}; readiness=${certificate.readiness.status}`,
+            const partitionLocal = certificate.partitionPlans.filter(
+                ({ evaluationScope }) => evaluationScope === "partition-local",
             );
+            const partitionCount = certificate.partitionPlans.reduce(
+                (total, { partitions }) => total + partitions.length,
+                0,
+            );
+            // Whole-context audits keep their original one-line summary.
+            const partitionSummary =
+                partitionLocal.length === 0
+                    ? ""
+                    : `; partitions=${partitionCount}; requests=${certificate.requests.length}`;
+            console.log(
+                `Audit integrity: verified; plan=${certificate.planId}; certificate=${certificate.certificateHash}; obligations=${certificate.obligations.length}${partitionSummary}; readiness=${certificate.readiness.status}`,
+            );
+            if (partitionLocal.length > 0) {
+                const localPartitions = partitionLocal.reduce(
+                    (total, { partitions }) => total + partitions.length,
+                    0,
+                );
+                const sources = new Set(
+                    partitionLocal.flatMap(({ coverage }) =>
+                        coverage.map(({ sourceId }) => sourceId),
+                    ),
+                );
+                console.log(
+                    `Context partitioning: ${localPartitions} partition(s) cover all ${sources.size} source(s) byte-for-byte; each obligation takes its maximum partition result. Relationships across partitions are not evaluated together.`,
+                );
+            }
         }
         for (const line of buffered) console[line.channel](line.message);
         if (successfulRequests > 1) printReviewUsageSummary(usage);

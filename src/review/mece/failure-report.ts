@@ -7,6 +7,8 @@ import {
 import { summarizeSystemOneUsage } from "@/src/review/capabilities.ts";
 import {
     type AuditEvaluation,
+    evaluationKey,
+    plannedEvaluationKeys,
     questionStateForFailureCode,
     safeFailureReason,
     sanitizeFailureReportUsage,
@@ -20,11 +22,12 @@ const validateFailureEvaluationSet = (
     plan: MecePlan,
     evaluations: readonly AuditEvaluation[],
 ) => {
-    const obligationIds = plan.obligations.map(({ id }) => id);
     exactSet(
-        obligationIds,
-        evaluations.map(({ obligationId }) => obligationId),
-        "failure-report evaluation IDs",
+        plannedEvaluationKeys(plan),
+        evaluations.map(({ obligationId, partitionId }) =>
+            evaluationKey(obligationId, partitionId),
+        ),
+        "failure-report evaluation pairs",
     );
     const contexts = new Map(
         plan.contextPlans.map((contextPlan) => [
@@ -51,6 +54,8 @@ const validateFailureEvaluationSet = (
             questionDefinition === undefined ||
             contextPlan.id !== evaluation.contextPlanId ||
             obligation.questionId !== evaluation.questionId ||
+            request.partitionPlanId !== evaluation.partitionPlanId ||
+            request.partitionId !== evaluation.partitionId ||
             !request.obligationIds.includes(evaluation.obligationId) ||
             !request.contextPlanIds.includes(evaluation.contextPlanId) ||
             questionDefinition.hash !== evaluation.evidence.questionHash ||
@@ -130,8 +135,10 @@ const validateFailureEvaluationSet = (
             );
         }
     }
-    return evaluations.toSorted((left, right) =>
-        compareStrings(left.obligationId, right.obligationId),
+    return evaluations.toSorted(
+        (left, right) =>
+            compareStrings(left.obligationId, right.obligationId) ||
+            compareStrings(left.requestId, right.requestId),
     );
 };
 
@@ -169,11 +176,22 @@ export const createMeceFailureReport = (
                 compareStrings(left.obligationId, right.obligationId),
             ),
         evaluated: obligationIds,
+        partitionPlans: plan.partitionPlans.map((partitionPlan) => ({
+            id: partitionPlan.id,
+            method: partitionPlan.method,
+            evaluationScope: partitionPlan.evaluationScope,
+            obligationIds: partitionPlan.obligationIds,
+            partitionIds: partitionPlan.partitions.map(({ id }) => id),
+            admitted: partitionPlan.admitted,
+            reasons: partitionPlan.reasons,
+        })),
         lifecycle: verified.map(
             ({
                 obligationId,
                 questionId,
                 contextPlanId,
+                partitionPlanId,
+                partitionId,
                 requestId,
                 questionState,
                 status,
@@ -181,18 +199,23 @@ export const createMeceFailureReport = (
                 obligationId,
                 questionId,
                 contextPlanId,
+                partitionPlanId,
+                partitionId,
                 requestId,
                 questionState,
                 status,
             }),
         ),
-        errors: failures.map(({ obligationId, requestId, error }) => ({
-            obligationId,
-            requestId,
-            code: error.code,
-            reason: error.reason,
-            reasonCodes: error.reasonCodes,
-        })),
+        errors: failures.map(
+            ({ obligationId, partitionId, requestId, error }) => ({
+                obligationId,
+                partitionId,
+                requestId,
+                code: error.code,
+                reason: error.reason,
+                reasonCodes: error.reasonCodes,
+            }),
+        ),
         requests: plan.requests.map((request) => {
             const requestEvaluation = verified.find(
                 ({ requestId }) => requestId === request.id,
@@ -206,6 +229,8 @@ export const createMeceFailureReport = (
                 requestHash: request.hashes.request,
                 stateHash: request.hashes.state,
                 questionSetHash: request.hashes.questions,
+                partitionPlanId: request.partitionPlanId,
+                partitionId: request.partitionId,
                 obligationIds: request.obligationIds,
                 contextPlanIds: request.contextPlanIds,
                 usage,
@@ -215,7 +240,11 @@ export const createMeceFailureReport = (
         aggregated: [],
         aggregation: "not-issued" as const,
         certificate: "not-issued" as const,
-        failureCount: failures.length,
+        /** Distinct obligations with at least one failed partition evaluation. */
+        failureCount: sortedUnique(
+            failures.map(({ obligationId }) => obligationId),
+        ).length,
+        failedEvaluationCount: failures.length,
     };
     return deepFreeze({ ...body, hash: hashJson(body) });
 };

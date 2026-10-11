@@ -27,6 +27,31 @@ class MeceProviderResultValidationError extends Error {
     }
 }
 
+const plannedPartition = (
+    plan: MecePlan,
+    plannedRequest: MecePlannedRequest,
+) => {
+    const partitionPlan = plan.partitionPlans.find(
+        ({ id }) => id === plannedRequest.partitionPlanId,
+    );
+    const partition = partitionPlan?.partitions.find(
+        ({ id }) => id === plannedRequest.partitionId,
+    );
+    if (
+        partitionPlan === undefined ||
+        partition === undefined ||
+        partition.stateHash !== plannedRequest.hashes.state ||
+        !plannedRequest.obligationIds.every((id) =>
+            partitionPlan.obligationIds.includes(id),
+        )
+    ) {
+        throw new Error(
+            "MECE request is not bound to a planned context partition.",
+        );
+    }
+    return { partitionPlanId: partitionPlan.id, partitionId: partition.id };
+};
+
 const plannedQuestionPlans = (
     plan: MecePlan,
     plannedRequest: MecePlannedRequest,
@@ -80,7 +105,6 @@ const plannedQuestionPlans = (
                 }) ||
             contextPlan.stateHash !== contextHashes.state ||
             contextPlan.questionHash !== contextHashes.questions ||
-            contextPlan.stateHash !== plannedRequest.hashes.state ||
             questionDefinition.parentRule.id !== ruleDefinition.parentRuleId ||
             questionDefinition.parentRule.version !== ruleDefinition.version
         ) {
@@ -215,6 +239,7 @@ export const createMeceEvaluation = (
         throw new MeceProviderResultValidationError();
     }
     const questions = plannedQuestionPlans(plan, plannedRequest);
+    const partition = plannedPartition(plan, plannedRequest);
     return deepFreeze(
         questions.map(({ obligation, contextPlan, questionDefinition }) => {
             const answer: SystemOneAnswer | undefined =
@@ -228,6 +253,7 @@ export const createMeceEvaluation = (
                 obligationId: obligation.id,
                 questionId: obligation.questionId,
                 contextPlanId: contextPlan.id,
+                ...partition,
                 requestId: plannedRequest.id,
                 questionState: "answered" as const,
                 probability: answer.noul,
@@ -257,6 +283,7 @@ export const createFailedMeceEvaluations = (
 ) => {
     assertPlannedRequest(plan, plannedRequest);
     const questionPlans = plannedQuestionPlans(plan, plannedRequest);
+    const partition = plannedPartition(plan, plannedRequest);
     const usages = sanitizeUsage(usage);
     if (
         (!plannedRequest.admitted &&
@@ -293,6 +320,7 @@ export const createFailedMeceEvaluations = (
                     obligationId: obligation.id,
                     questionId: obligation.questionId,
                     contextPlanId: contextPlan.id,
+                    ...partition,
                     requestId: plannedRequest.id,
                     questionState,
                     status: "ERROR" as const,

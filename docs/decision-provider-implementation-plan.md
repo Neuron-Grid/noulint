@@ -1,8 +1,8 @@
 # System One providerの実装状態と検証記録
 
-この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-10。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。限定API conformanceとproduction CLI self-auditの結果を記録しました。test、typecheck、build、対象lintは成功していますが、full-treeに未変更fileのformat/import-order errorが残ります。self-auditはJevのadmission budgetでfail-closedし、Noulint coreのproduction readinessは未承認です。
+この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-11。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。2026-10-10のself-auditはJevのadmission budgetでfail-closedしました。2026-10-11に決定論的なcontext partitionを導入し、self-auditはexit 0で、verifiedなcertificateを公開して完了しました。readinessは変更しておらず、Noulint coreのproduction readinessは未承認です。
 
-現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。source partitionやprovider fallbackで完全性不足を隠しません。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は現在の要件ではありません。
+現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。暗黙のsource partition fallbackやprovider fallbackで完全性不足を隠しません。2026-10-11からは、`source-partitions` ruleのcontextが予算を超える場合に限り、HTTP前に決定論的なcontext partitionを計画します。被覆と集約はcertificateで証明します（[2026-10-11記録](#2026-10-11-deterministic-context-partitions)）。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は現在の要件ではありません。
 
 下の初期工程と日付別記録は、その時点の計画・実装・実測を保存した履歴です。古い`jev-latest`、partition、Clef calibration、実API結果の記述を現行仕様へ適用しないでください。現行のpending項目は本書末尾を参照してください。
 
@@ -13,8 +13,8 @@
 | P0 | Capabilityとadmission予算 | なし | Catalogのローカル上限を実装。限定adapter API evidenceを記録。Hosted service limitの保証はない |
 | P1 | Canonical System One境界 | なし | provider、model、binding、strict response validationを実装。current regression suiteは435 passed、5 skipped、0 failed |
 | P2 | Provider adapter | P0、P1 | Jev `1.13.0`とClef/Clef-flash bindingを実装。Clefはopt-in。通常経路に校正probeなし。限定API conformanceを記録。full audit evidenceはpending |
-| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。source partition fallbackなし |
-| P4 | 検証と文書 | P3 | regression test、typecheck、build、対象lintは成功。full-tree format/import-orderに未変更fileのerrorあり。production CLI self-auditはJev予算でfail-closedし、core production readinessは未承認 |
+| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。暗黙のsource partition fallbackなし。2026-10-11にHTTP前の決定論的context partitionとmax-over-partitions集約を追加 |
+| P4 | 検証と文書 | P3 | regression test、typecheck、build、lintは成功。2026-10-10のself-auditはJev予算でfail-closed。2026-10-11のpartition導入後はexit 0でverified certificateを発行。core production readinessは未承認（readinessは変更していない） |
 
 ```mermaid
 flowchart TD
@@ -480,10 +480,12 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 | --- | --- |
 | usage counter | 旧Clef calibration evaluatorで複数長・反復・成長・HTTP 413を観測。3点plateauは未確認。この観測を現在のnormal pathの証拠にしない。 |
 | filesystem snapshot | 当時の実装でHTTP前とcertificate公開前に入力を照合。atomic transactionや任意のABA変更までは保証しない。 |
-| partition間の関係 | 当時の旧CLIはpartitionを使っていた。現在のMECE経路はsource partition fallbackをしない。 |
+| partition間の関係 | 当時の旧CLIはpartitionを使っていた。2026-10-10のMECE経路はsource partitionを使わなかった。2026-10-11からは、HTTP前に計画したcontext partitionを`source-partitions` ruleに限り使う。partition間の関係はまとめて評価しない。 |
 | CLI usage表示 | 当時のCLIでevaluation、integrity/conformance、totalを分けて表示した。これらのrequest値は請求額ではない。 |
 
 ## Current implementation status (2026-10-10)
+
+この節は2026-10-10時点の状態です。context partition導入後の状態と検証は[2026-10-11記録](#2026-10-11-deterministic-context-partitions)を参照してください。
 
 現行コードはprovider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使います。TypeSafeの既定modelは`jev-1.13.0`で、eligibilityは`baseline`、manifest validationは`verified-adapter`です。certificate readinessはfull self-auditが必要なため`pending-evidence`のままで、production-readyではありません。ClefとClef-flashは`experimental-opt-in`で、CLIでは`--experimental-provider`が必要です。
 
@@ -502,3 +504,34 @@ source snapshotはcollection中、最初のprovider request前、certificate公�
 | Core audit failures | 必須source、budget、response、snapshot、obligation、aggregationを確認できない場合はERROR。 |
 
 今回の限定API conformanceとproduction CLI self-auditの詳細は[研究記録](decision-provider-research.md#2026-10-10-production-adapter-api-verification)と[自己監査記録](decision-provider-research.md#2026-10-10-production-cli-self-audit)に記録しました。API verificationはretryなし7 POST、既知usage input 1,391 / output 71、unknown 2、diagnostic 1件は未記録です。CLI self-auditはexit 2、20 obligationsすべてERROR、questionsはgenerated-not-sent、HTTP 0、usage ledger `[]`、aggregation/certificate not-issuedで、出力fileはありませんでした。Jev manifest validationは`verified-adapter`ですがcertificate readinessは`pending-evidence`です。full self-auditは未達で、Noulint coreのproduction readinessは未承認です。残る条件はrule semanticsを保つ正当なcontext/dependency計画、または十分なconformant bindingです。暗黙のsource partitioningやbudget緩和は行いません。小規模CLI fixture用の`git init`は実行toolに拒否され未実施で、offline certificate testとは区別します。rootはdocumentation完了後に最終コード監査を再実行します。
+
+## 2026-10-11 deterministic context partitions
+
+判断の根拠は[研究記録](decision-provider-research.md#2026-10-11-deterministic-context-partitions)、現行契約は[provider設計](decision-providers.md#context-partition)にあります。
+
+| 段階 | 変更 |
+| --- | --- |
+| Rule | `AuditRuleDefinition.contextPolicy`を追加しました。既定20 ruleは`source-partitions`です。relation ruleの`source-partitions`は拒否します。rule definition hashに含まれます。 |
+| ContextPlan | 元のrequired context（full-file chunk）とその単一request評価を保持します。partitionは別の`ContextPartitionPlan`に記録します。 |
+| Partition | `src/review/partition.ts`でprovider非依存のpackingと被覆証明を行います。`src/review/mece/partition-plan.ts`はbinding manifestから予算判定を作り、本文を再検証します。`src/review/mece/partition-plan-integrity.ts`は本文なしで構造を再検証します。 |
+| Request | partitionごとにquestionをbatchします。request IDは`partitionPlanId`と`partitionId`に結び付けます。admission理由は、request budgetとpartition planの理由の和集合です。 |
+| Evaluation | evaluationを(obligation, partition)単位に変えました。failure reportにはpartition plan、partition ID、`failedEvaluationCount`を加えました。 |
+| Aggregation | `src/review/mece/aggregation.ts`の`max-over-partitions`です。全partitionの`answered`が揃ったときだけ最大値を採り、`decisivePartitionIds`と`partitionResultsHash`を記録します。 |
+| Certificate | version 2です。`partitionPlans`、request別の`partitionId`と`responseHash`、`localPartitionCoverage: "verified"`を追加しました。 |
+| Client | 不許可requestがあればHTTPは0件です。provider error後は残りのrequestを`request-not-sent`として記録します。 |
+| CLI | partition-localな監査に限り、integrity行へ`partitions`と`requests`を加えます。あわせて`Context partitioning:`行を表示します。全文が収まる監査の出力は従来と同じです。 |
+
+追加したtestは次のとおりです。
+
+- `test/context-partition.test.ts`: packing、block/line分割、1行超過、UTF-8 offset、gap/overlap/重複/未知/hash不一致、pinned source。
+- `test/mece-partition-plan.test.ts`: 単一requestで収まる場合の同一性、複数fileと大きいfileの分割、budget境界値、順序の決定性、whole-context/relation ruleの非分割、1行・空partitionのfail-closed、change監査、snapshot本文の再検証、max集約とERROR・欠落・重複、certificateによる被覆証明。
+- `test/review-request-context-partitions.test.ts`: HTTP経路での分割評価とcertificate、provider失敗時のfail-closedと送信停止、noulint自身のproject規模でのadmission。
+
+検証結果は次のとおりです。
+
+- `bun --no-env-file run test`: 460 passed、5 skipped（PowerShell/Windows依存）、0 failed。465 tests、39 files。
+- `bun --no-env-file run typecheck`: 成功。
+- `bun --no-env-file x @biomejs/biome@2.5.14 lint "src" "scripts" "test"`: 152 files、0 errors。11 warnings・150 infosは未変更fileのもので、変更・追加したfileには診断はありません。
+- `bun --no-env-file run build`: darwin-arm64 binaryを生成し、`--version`は`noulint 0.1.0`を表示しました。
+- `git --no-pager diff --check`: 問題なし。追加fileにも行末空白はありません。
+- production CLI self-audit（TypeSafe/Jev）: exit 0。103 partition、103 HTTP request（全てHTTP 200、retry 0）、2,060 evaluation、certificate version 2はverifiedでした。input 727,720 / output 49,131 tokensです。判定はPASS 9、UNCERTAIN 11、BLOCK 0でした。独立した再検証の詳細は[自己監査記録](decision-provider-research.md#2026-10-11-production-cli-self-audit)にあります。readinessは変更していません。
