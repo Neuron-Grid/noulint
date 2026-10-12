@@ -1,29 +1,23 @@
-import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
+import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import type { ContextPlan } from "@/src/review/context-plan.ts";
 import {
-    DEPENDENCY_EXTRACTION_METHOD,
     extractSourceDependencies,
     type SourceDependency,
 } from "@/src/review/dependencies.ts";
-import { physicalLines } from "@/src/review/lines.ts";
 import {
     type CoverageSource,
-    chunkIdFor,
     type PartitionSource,
     packSourcePartitions,
     type SourceSlice,
-    sliceSourceBytes,
     verifyPartitionCoverage,
 } from "@/src/review/partition.ts";
-import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
 import {
     type AuditContextAnchor,
     type AuditContextPolicy,
     type AuditRuleDefinition,
     contextPolicyFor,
 } from "@/src/review/rules.ts";
-import { buildReviewState } from "@/src/review/state.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
     SystemOneProviderModelBinding,
@@ -31,6 +25,22 @@ import type {
     SystemOneRequest,
 } from "@/src/type/review/system-one.ts";
 import { sortedUnique } from "./identifiers.ts";
+import {
+    buildPartitionState,
+    chunkFromSlice,
+    contentOf,
+    pathOf,
+    sortChunks,
+    sortSlices,
+    sourceContents,
+    stateHashFor,
+    wholeChunk,
+} from "./partition-content.ts";
+import {
+    type ContextDependencyCoverage,
+    dependenciesWithin,
+    dependencyCoverageFor,
+} from "./partition-dependencies.ts";
 import type { SourceManifest } from "./source-manifest.ts";
 
 /** Budget reasons that a smaller line-aligned context can resolve; other admission failures cannot. */
@@ -65,16 +75,6 @@ export type ContextPartition = {
     index: number;
     chunks: readonly ContextPartitionChunk[];
     stateHash: string;
-};
-
-/**
- * Static module dependencies between the plan's files. `colocated` means some
- * partition holds chunks of both files; split dependencies are not evaluated together.
- */
-export type ContextDependencyCoverage = {
-    method: typeof DEPENDENCY_EXTRACTION_METHOD;
-    edges: readonly { from: string; to: string; colocated: boolean }[];
-    splitCount: number;
 };
 
 export type ContextPartitionAssignment = {
@@ -127,14 +127,6 @@ export type PlannedContextPartitions = {
 
 type QuestionEntry = readonly [string, SystemOneQuestion];
 
-const sourceContents = (input: ReviewInput) => {
-    const contents = new Map<string, string>();
-    if (input.source !== "project") contents.set("diff", input.diff);
-    for (const file of input.sourceContext)
-        contents.set(`file:${file.path}`, file.content);
-    return contents;
-};
-
 /** Expected source identities come from the snapshot manifest, not from the packer. */
 export const coverageSourcesFor = (
     sourceManifest: SourceManifest,
@@ -159,59 +151,6 @@ export const coverageSourcesFor = (
             mode: pinnedSourceIds.includes(sourceId) ? "pinned" : "partitioned",
         };
     });
-
-const contentOf = (contents: ReadonlyMap<string, string>, sourceId: string) => {
-    const content = contents.get(sourceId);
-    if (content === undefined)
-        throw new Error(`Context partition source ${sourceId} is unavailable.`);
-    return content;
-};
-
-export const pathOf = (sourceId: string) =>
-    sourceId.startsWith("file:") ? sourceId.slice("file:".length) : null;
-
-const lineSpan = (content: string, startByte: number, endByte: number) => {
-    const linesBefore = physicalLines(
-        sliceSourceBytes(content, 0, startByte),
-    ).length;
-    const lines = physicalLines(
-        sliceSourceBytes(content, startByte, endByte),
-    ).length;
-    return {
-        startLine: lines === 0 ? 0 : linesBefore + 1,
-        endLine: lines === 0 ? 0 : linesBefore + lines,
-    };
-};
-
-const wholeChunk = (
-    contents: ReadonlyMap<string, string>,
-    sourceId: string,
-): ContextPartitionChunk => {
-    const content = contentOf(contents, sourceId);
-    const byteLength = Buffer.byteLength(content, "utf8");
-    return {
-        id: chunkIdFor(sourceId, 0, byteLength),
-        sourceId,
-        path: pathOf(sourceId),
-        startByte: 0,
-        endByte: byteLength,
-        byteLength,
-        ...lineSpan(content, 0, byteLength),
-        contentHash: hash(content),
-    };
-};
-
-const chunkFromSlice = (slice: SourceSlice): ContextPartitionChunk => ({
-    id: chunkIdFor(slice.sourceId, slice.startByte, slice.endByte),
-    sourceId: slice.sourceId,
-    path: slice.path,
-    startByte: slice.startByte,
-    endByte: slice.endByte,
-    byteLength: slice.endByte - slice.startByte,
-    startLine: slice.startLine,
-    endLine: slice.endLine,
-    contentHash: hash(slice.content),
-});
 
 /**
  * Assigns each anchored obligation to the partitions whose chunks contain an
@@ -263,134 +202,6 @@ export const assignedPartitionIds = (
     partitionPlan.assignments.find(
         (assignment) => assignment.obligationId === obligationId,
     )?.partitionIds ?? partitionPlan.partitions.map(({ id }) => id);
-
-/** Restricts snapshot dependencies to the files a plan delivers. */
-export const dependenciesWithin = (
-    dependencies: readonly SourceDependency[],
-    sourceIds: readonly string[],
-) =>
-    dependencies.filter(
-        ({ from, to }) =>
-            sourceIds.includes(`file:${from}`) &&
-            sourceIds.includes(`file:${to}`),
-    );
-
-/** Marks each dependency as co-located when one partition holds chunks of both files. */
-export const dependencyCoverageFor = (
-    dependencies: readonly SourceDependency[],
-    partitions: readonly { chunks: readonly { path: string | null }[] }[],
-): ContextDependencyCoverage => {
-    const partitionsOf = (path: string) =>
-        partitions.flatMap(({ chunks }, index) =>
-            chunks.some((chunk) => chunk.path === path) ? [index] : [],
-        );
-    const edges = dependencies.map(({ from, to }) => {
-        const withFrom = new Set(partitionsOf(from));
-        return {
-            from,
-            to,
-            colocated: partitionsOf(to).some((index) => withFrom.has(index)),
-        };
-    });
-    return {
-        method: DEPENDENCY_EXTRACTION_METHOD,
-        edges,
-        splitCount: edges.filter(({ colocated }) => !colocated).length,
-    };
-};
-
-const sortSlices = (slices: readonly SourceSlice[]) =>
-    slices.toSorted(
-        (left, right) =>
-            compareStrings(left.sourceId, right.sourceId) ||
-            left.startByte - right.startByte,
-    );
-
-export const sortChunks = (chunks: readonly ContextPartitionChunk[]) =>
-    chunks.toSorted(
-        (left, right) =>
-            compareStrings(left.sourceId, right.sourceId) ||
-            left.startByte - right.startByte,
-    );
-
-/**
- * Builds the evaluation state for one partition from file slices only. A change
- * diff is pinned: the state builder always supplies the complete diff.
- * @param input Immutable review input whose sources the slices reference.
- * @param slices Ordered file slices, at most one per file.
- * @param detailFocusPolicy Optional detail policy carried by the plan options.
- */
-export const buildPartitionState = (
-    input: ReviewInput,
-    slices: readonly SourceSlice[],
-    detailFocusPolicy?: string,
-) => {
-    const sourceContext = slices.map((slice) => {
-        if (slice.path === null)
-            throw new Error("Only file sources can be partitioned.");
-        const whole =
-            slice.startByte === 0 && slice.endByte === slice.sourceByteLength;
-        return {
-            path: slice.path,
-            content: slice.content,
-            truncated: false,
-            ...(whole
-                ? {}
-                : {
-                      segment: {
-                          startLine: slice.startLine,
-                          endLine: slice.endLine,
-                          totalLines: slice.totalLines,
-                      },
-                  }),
-        };
-    });
-    const paths = sourceContext.map(({ path }) => path);
-    if (new Set(paths).size !== paths.length)
-        throw new Error("A context partition repeats a source file.");
-    const scopedInput: ReviewInput = {
-        ...input,
-        changedPaths: input.changedPaths.filter((path) => paths.includes(path)),
-        reviewablePaths: paths,
-        sourceContext,
-        ...(input.unanchoredDiffPaths === undefined
-            ? {}
-            : {
-                  unanchoredDiffPaths: input.unanchoredDiffPaths.filter(
-                      (path) => paths.includes(path),
-                  ),
-              }),
-    };
-    return buildReviewState(
-        scopedInput,
-        { partitioned: true, contextPartition: true },
-        detailFocusPolicy,
-    );
-};
-
-/** Reconstructs a slice from recorded byte offsets so content checks do not trust the packer. */
-const sliceFromChunk = (
-    contents: ReadonlyMap<string, string>,
-    chunk: ContextPartitionChunk,
-): SourceSlice => {
-    const source = contentOf(contents, chunk.sourceId);
-    return {
-        sourceId: chunk.sourceId,
-        path: chunk.path,
-        startByte: chunk.startByte,
-        endByte: chunk.endByte,
-        startLine: chunk.startLine,
-        endLine: chunk.endLine,
-        totalLines: physicalLines(source).length,
-        sourceByteLength: Buffer.byteLength(source, "utf8"),
-        content: sliceSourceBytes(source, chunk.startByte, chunk.endByte),
-    };
-};
-
-const stateHashFor = (
-    state: SystemOneRequest["state"],
-    binding: SystemOneProviderModelBinding,
-) => hashSystemOneRequest({ state, questions: {} }, binding.modelId).state;
 
 const questionEntry = (contextPlan: ContextPlan): QuestionEntry => {
     const question = contextPlan.request.questions[contextPlan.questionId];
@@ -602,32 +413,31 @@ const sourcePartitionPlan = (
     return { plan, contexts, states };
 };
 
+/** Everything one group's planning reads, shared by every delivery group of a plan. */
+type PartitionPlanning = {
+    input: ReviewInput;
+    contents: ReadonlyMap<string, string>;
+    dependencies: readonly SourceDependency[];
+    sourceManifest: SourceManifest;
+    binding: SystemOneProviderModelBinding;
+    detailFocusPolicy: string | undefined;
+    ruleFor: (ruleId: string) => RuleContext;
+};
+
+const policyFor = (planning: PartitionPlanning, ruleId: string) =>
+    contextPolicyFor(planning.ruleFor(ruleId));
+
 /**
- * Plans the provider-neutral delivery of every ContextPlan. Contexts that fit
- * are sent whole and unchanged. A `source-partitions` context that fails only on
- * budget is packed into line-aligned partitions sized by the binding's
- * capability manifest. Anything else stays whole and fails admission explicitly.
- * @param input Immutable review input that supplies source bytes.
- * @param contextPlans Original full-context plans, one per obligation.
- * @param ruleFor Resolves each rule's context policy and anchors.
- * @param sourceManifest Snapshot identities used as the coverage universe.
- * @param binding Selected provider/model binding whose limits size partitions.
- * @param options Detail policy carried into every partition state.
+ * Groups contexts that share scope, state, sources, relations, policy, and
+ * delivery, so each group can be delivered by one plan. Groups are ordered by key.
  */
-export const planContextPartitions = (
-    input: ReviewInput,
+const deliveryGroups = (
     contextPlans: readonly ContextPlan[],
-    ruleFor: (ruleId: string) => RuleContext,
-    sourceManifest: SourceManifest,
-    binding: SystemOneProviderModelBinding,
-    options: { detailFocusPolicy?: string } = {},
-): PlannedContextPartitions[] => {
-    const contents = sourceContents(input);
-    const dependencies = extractSourceDependencies(input.sourceContext);
-    const policyForRule = (ruleId: string) => contextPolicyFor(ruleFor(ruleId));
+    planning: PartitionPlanning,
+) => {
     const groups = new Map<string, ContextPlan[]>();
     for (const contextPlan of contextPlans) {
-        const policy = policyForRule(contextPlan.ruleId);
+        const policy = policyFor(planning, contextPlan.ruleId);
         const delivery = contextPlan.capability.admitted
             ? { kind: "admitted" }
             : isPartitionable(contextPlan, policy)
@@ -649,166 +459,190 @@ export const planContextPartitions = (
     }
     return [...groups.entries()]
         .toSorted(([left], [right]) => compareStrings(left, right))
-        .flatMap(([, group]) => {
-            const { first } = contextPlanIdentity(group);
-            const policy = policyForRule(first.ruleId);
-            const unionReasons = (extra: readonly string[]) =>
-                sortedUnique([
-                    ...group.flatMap(({ capability }) => capability.reasons),
-                    ...extra,
-                ]);
-            if (!isPartitionable(first, policy)) {
-                return [
-                    wholeContextPlan(
-                        group,
-                        policy,
-                        unionReasons([]),
-                        sourceManifest,
-                        contents,
-                        dependencies,
-                        ruleFor,
-                    ),
-                ];
-            }
-            const partitionedSources: PartitionSource[] = first.sourceIds
-                .filter((sourceId) => sourceId !== "diff")
-                .map((sourceId) => ({
-                    id: sourceId,
-                    path: pathOf(sourceId),
-                    content: contentOf(contents, sourceId),
-                }));
-            const baseState = buildPartitionState(
-                input,
-                [],
-                options.detailFocusPolicy,
-            );
-            const feasible = group.filter(
-                (contextPlan) =>
-                    partitionedSources.length > 0 &&
-                    fitsWith(baseState, [questionEntry(contextPlan)], binding),
-            );
-            const infeasible = group.filter(
-                (contextPlan) => !feasible.includes(contextPlan),
-            );
-            const planned: PlannedContextPartitions[] = [];
-            if (infeasible.length > 0) {
-                planned.push(
-                    wholeContextPlan(
-                        infeasible,
-                        policy,
-                        unionReasons([PARTITION_FAILURE_REASONS.base]),
-                        sourceManifest,
-                        contents,
-                        dependencies,
-                        ruleFor,
-                    ),
-                );
-            }
-            if (feasible.length === 0) return planned;
-            const sizing = sizingQuestions(feasible, baseState, binding);
-            const related = dependenciesWithin(dependencies, first.sourceIds);
-            const packing = packSourcePartitions(
-                partitionedSources,
-                (slices) =>
-                    fitsWith(
-                        buildPartitionState(
-                            input,
-                            slices,
-                            options.detailFocusPolicy,
-                        ),
-                        sizing,
-                        binding,
-                    ),
-                related.map(({ from, to }) => [`file:${from}`, `file:${to}`]),
-            );
-            planned.push(
-                packing.status === "packed"
-                    ? sourcePartitionPlan(
-                          input,
-                          feasible,
-                          sizing,
-                          packing.partitions,
-                          sourceManifest,
-                          contents,
-                          binding,
-                          options.detailFocusPolicy,
-                          related,
-                          ruleFor,
-                      )
-                    : wholeContextPlan(
-                          feasible,
-                          policy,
-                          unionReasons([PARTITION_FAILURE_REASONS.unit]),
-                          sourceManifest,
-                          contents,
-                          dependencies,
-                          ruleFor,
-                      ),
-            );
-            return planned;
-        });
+        .map(([, group]) => group);
+};
+
+/** Every capability reason of a delivery group, plus any partitioning failure. */
+const groupReasons = (
+    group: readonly ContextPlan[],
+    extraReasons: readonly string[],
+) =>
+    sortedUnique([
+        ...group.flatMap(({ capability }) => capability.reasons),
+        ...extraReasons,
+    ]);
+
+const wholeGroupPlan = (
+    contexts: readonly ContextPlan[],
+    planning: PartitionPlanning,
+    policy: AuditContextPolicy,
+    reasons: readonly string[],
+) =>
+    wholeContextPlan(
+        contexts,
+        policy,
+        reasons,
+        planning.sourceManifest,
+        planning.contents,
+        planning.dependencies,
+        planning.ruleFor,
+    );
+
+/**
+ * Packs the sources of contexts that fit an empty partition into line-aligned
+ * partitions sized by their largest questions. A unit that cannot fit any
+ * partition leaves the group as one inadmissible whole context.
+ */
+const packedGroupPlan = (
+    group: readonly ContextPlan[],
+    feasible: readonly ContextPlan[],
+    planning: PartitionPlanning,
+    policy: AuditContextPolicy,
+    partitionedSources: readonly PartitionSource[],
+    baseState: SystemOneRequest["state"],
+) => {
+    const { first } = contextPlanIdentity(feasible);
+    const sizing = sizingQuestions(feasible, baseState, planning.binding);
+    const related = dependenciesWithin(planning.dependencies, first.sourceIds);
+    const packing = packSourcePartitions(
+        partitionedSources,
+        (slices) =>
+            fitsWith(
+                buildPartitionState(
+                    planning.input,
+                    slices,
+                    planning.detailFocusPolicy,
+                ),
+                sizing,
+                planning.binding,
+            ),
+        related.map(({ from, to }) => [`file:${from}`, `file:${to}`]),
+    );
+    return packing.status === "packed"
+        ? sourcePartitionPlan(
+              planning.input,
+              feasible,
+              sizing,
+              packing.partitions,
+              planning.sourceManifest,
+              planning.contents,
+              planning.binding,
+              planning.detailFocusPolicy,
+              related,
+              planning.ruleFor,
+          )
+        : wholeGroupPlan(
+              feasible,
+              planning,
+              policy,
+              groupReasons(group, [PARTITION_FAILURE_REASONS.unit]),
+          );
 };
 
 /**
- * Re-derives every partition chunk and partitioned state from the immutable
- * input using only recorded byte offsets. Any mismatch fails plan creation.
- * @param partitionPlans Planned partition records.
- * @param input Immutable review input used to build the plan.
- * @param binding Binding whose model identity scopes request hashes.
- * @param detailFocusPolicy Detail policy carried by the plan options.
+ * Plans one delivery group. A group that is not partitionable stays whole.
+ * Otherwise contexts whose question cannot fit even an empty partition stay
+ * whole and inadmissible, and the rest are packed into partitions.
  */
-export const assertPartitionContent = (
-    partitionPlans: readonly ContextPartitionPlan[],
-    input: ReviewInput,
-    binding: SystemOneProviderModelBinding,
-    detailFocusPolicy?: string,
-) => {
-    const contents = sourceContents(input);
-    const dependencies = extractSourceDependencies(input.sourceContext);
-    for (const partitionPlan of partitionPlans) {
-        const expectedDependencies = dependenciesWithin(
-            dependencies,
-            partitionPlan.coverage.map(({ sourceId }) => sourceId),
-        );
-        if (
-            hashJson(
-                partitionPlan.dependencies.edges.map(({ from, to }) => ({
-                    from,
-                    to,
-                })),
-            ) !== hashJson(expectedDependencies)
-        ) {
-            throw new Error(
-                `MECE partition plan ${partitionPlan.id} does not record the snapshot's dependencies.`,
-            );
-        }
-        for (const partition of partitionPlan.partitions) {
-            const slices = partition.chunks.map((chunk) => {
-                const slice = sliceFromChunk(contents, chunk);
-                const source = contentOf(contents, chunk.sourceId);
-                const span = lineSpan(source, chunk.startByte, chunk.endByte);
-                if (
-                    hash(slice.content) !== chunk.contentHash ||
-                    span.startLine !== chunk.startLine ||
-                    span.endLine !== chunk.endLine
-                ) {
-                    throw new Error(
-                        `MECE partition chunk ${chunk.id} does not match the snapshot content.`,
-                    );
-                }
-                return slice;
-            });
-            if (partitionPlan.method !== "source-unit-packing") continue;
-            const state = buildPartitionState(
-                input,
-                slices.filter(({ sourceId }) => sourceId !== "diff"),
-                detailFocusPolicy,
-            );
-            if (stateHashFor(state, binding) !== partition.stateHash) {
-                throw new Error(
-                    `MECE partition ${partition.id} state does not match its chunks.`,
-                );
-            }
-        }
+const planDeliveryGroup = (
+    group: readonly ContextPlan[],
+    planning: PartitionPlanning,
+): PlannedContextPartitions[] => {
+    const { first } = contextPlanIdentity(group);
+    const policy = policyFor(planning, first.ruleId);
+    if (!isPartitionable(first, policy)) {
+        return [
+            wholeGroupPlan(group, planning, policy, groupReasons(group, [])),
+        ];
     }
+    const partitionedSources: PartitionSource[] = first.sourceIds
+        .filter((sourceId) => sourceId !== "diff")
+        .map((sourceId) => ({
+            id: sourceId,
+            path: pathOf(sourceId),
+            content: contentOf(planning.contents, sourceId),
+        }));
+    const baseState = buildPartitionState(
+        planning.input,
+        [],
+        planning.detailFocusPolicy,
+    );
+    const feasible = group.filter(
+        (contextPlan) =>
+            partitionedSources.length > 0 &&
+            fitsWith(baseState, [questionEntry(contextPlan)], planning.binding),
+    );
+    const infeasible = group.filter(
+        (contextPlan) => !feasible.includes(contextPlan),
+    );
+    return [
+        ...(infeasible.length > 0
+            ? [
+                  wholeGroupPlan(
+                      infeasible,
+                      planning,
+                      policy,
+                      groupReasons(group, [PARTITION_FAILURE_REASONS.base]),
+                  ),
+              ]
+            : []),
+        ...(feasible.length > 0
+            ? [
+                  packedGroupPlan(
+                      group,
+                      feasible,
+                      planning,
+                      policy,
+                      partitionedSources,
+                      baseState,
+                  ),
+              ]
+            : []),
+    ];
 };
+
+/**
+ * Plans the provider-neutral delivery of every ContextPlan. Contexts that fit
+ * are sent whole and unchanged. A `source-partitions` context that fails only on
+ * budget is packed into line-aligned partitions sized by the binding's
+ * capability manifest. Anything else stays whole and fails admission explicitly.
+ * @param input Immutable review input that supplies source bytes.
+ * @param contextPlans Original full-context plans, one per obligation.
+ * @param ruleFor Resolves each rule's context policy and anchors.
+ * @param sourceManifest Snapshot identities used as the coverage universe.
+ * @param binding Selected provider/model binding whose limits size partitions.
+ * @param options Detail policy carried into every partition state.
+ */
+export const planContextPartitions = (
+    input: ReviewInput,
+    contextPlans: readonly ContextPlan[],
+    ruleFor: (ruleId: string) => RuleContext,
+    sourceManifest: SourceManifest,
+    binding: SystemOneProviderModelBinding,
+    options: { detailFocusPolicy?: string } = {},
+): PlannedContextPartitions[] => {
+    const planning: PartitionPlanning = {
+        input,
+        contents: sourceContents(input),
+        dependencies: extractSourceDependencies(input.sourceContext),
+        sourceManifest,
+        binding,
+        detailFocusPolicy: options.detailFocusPolicy,
+        ruleFor,
+    };
+    return deliveryGroups(contextPlans, planning).flatMap((group) =>
+        planDeliveryGroup(group, planning),
+    );
+};
+
+export {
+    assertPartitionContent,
+    buildPartitionState,
+    pathOf,
+    sortChunks,
+} from "./partition-content.ts";
+export {
+    type ContextDependencyCoverage,
+    dependenciesWithin,
+    dependencyCoverageFor,
+} from "./partition-dependencies.ts";

@@ -121,32 +121,34 @@ export const createReviewSourceSnapshot = (
     });
 };
 
-/** Rejects missing, altered, or different provider-neutral source snapshots. */
-export const assertReviewSnapshotUnchanged = (
+/** Whether both inputs carry the same unaltered, provider-neutral source snapshot. */
+export const reviewSnapshotsMatch = (
     expected: ReviewInput,
     current: ReviewInput,
 ) => {
     const expectedSnapshot = expected.snapshot;
     const currentSnapshot = current.snapshot;
-    if (expectedSnapshot === undefined || currentSnapshot === undefined) {
+    return (
+        expectedSnapshot !== undefined &&
+        currentSnapshot !== undefined &&
+        expectedSnapshot.inputHash === inputHash(expected) &&
+        currentSnapshot.inputHash === inputHash(current) &&
+        expectedSnapshot.hash === snapshotMetadataHash(expectedSnapshot) &&
+        currentSnapshot.hash === snapshotMetadataHash(currentSnapshot) &&
+        expectedSnapshot.hash === currentSnapshot.hash &&
+        expectedSnapshot.inputHash === currentSnapshot.inputHash
+    );
+};
+
+/** Rejects missing, altered, or different provider-neutral source snapshots. */
+export const assertReviewSnapshotUnchanged = (
+    expected: ReviewInput,
+    current: ReviewInput,
+) => {
+    if (expected.snapshot === undefined || current.snapshot === undefined) {
         throw new Error("Review source snapshot metadata is required.");
     }
-    const expectedMatchesInput =
-        expectedSnapshot.inputHash === inputHash(expected);
-    const currentMatchesInput =
-        currentSnapshot.inputHash === inputHash(current);
-    const expectedMetadataIsValid =
-        expectedSnapshot.hash === snapshotMetadataHash(expectedSnapshot);
-    const currentMetadataIsValid =
-        currentSnapshot.hash === snapshotMetadataHash(currentSnapshot);
-    if (
-        !expectedMatchesInput ||
-        !currentMatchesInput ||
-        !expectedMetadataIsValid ||
-        !currentMetadataIsValid ||
-        expectedSnapshot.hash !== currentSnapshot.hash ||
-        expectedSnapshot.inputHash !== currentSnapshot.inputHash
-    ) {
+    if (!reviewSnapshotsMatch(expected, current)) {
         throw new Error("Review source snapshot changed or was altered.");
     }
 };

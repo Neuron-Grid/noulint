@@ -2,13 +2,14 @@ import {
     requireProviderCredentials,
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
-import type { ReviewClientOptions } from "@/src/type/review/request.ts";
+import type { Fetch, ReviewClientOptions } from "@/src/type/review/request.ts";
 import type {
     ModelCapabilities,
     SystemOneModelDefinition,
     SystemOneModelId,
     SystemOneProvider,
     SystemOneProviderId,
+    SystemOneProviderModelBinding,
 } from "@/src/type/review/system-one.ts";
 import { createCloudflareSystemOneProvider } from "./providers/cloudflare-clef.ts";
 import {
@@ -38,47 +39,76 @@ export const resolveSystemOneModel = (modelId: string) => {
     return definition;
 };
 
+type CredentialedProvider = ReturnType<typeof requireProviderCredentials>;
+type CredentialedProviderOf<Id extends SystemOneProviderId> = Extract<
+    CredentialedProvider,
+    { name: Id }
+>;
+
+/** How one provider's credentialed options select a model and create its adapter. */
+type ProviderAdapter<Id extends SystemOneProviderId> = {
+    modelId: (resolved: CredentialedProviderOf<Id>) => SystemOneModelId;
+    create: (
+        resolved: CredentialedProviderOf<Id>,
+        binding: SystemOneProviderModelBinding,
+        fetch: Fetch | undefined,
+    ) => SystemOneProvider;
+};
+
+/** Registered adapters; adding a provider adds one entry here, not a selection branch. */
+const PROVIDER_ADAPTERS: {
+    [Id in SystemOneProviderId]: ProviderAdapter<Id>;
+} = {
+    typesafe: {
+        modelId: () => "jev",
+        create: (resolved, binding, fetch) =>
+            createTypeSafeSystemOneProvider({
+                apiKey: resolved.apiKey,
+                apiUrl: resolved.apiUrl,
+                binding,
+                ...(fetch === undefined ? {} : { fetch }),
+            }),
+    },
+    cloudflare: {
+        modelId: (resolved) => resolved.model,
+        create: (resolved, binding, fetch) =>
+            createCloudflareSystemOneProvider({
+                accountId: resolved.accountId,
+                apiToken: resolved.apiToken,
+                model: resolved.model,
+                binding,
+                ...(fetch === undefined ? {} : { fetch }),
+            }),
+    },
+};
+
+const selectionWith = <Id extends SystemOneProviderId>(
+    providerId: Id,
+    resolved: CredentialedProviderOf<Id>,
+    fetch: Fetch | undefined,
+) => {
+    const adapter: ProviderAdapter<Id> = PROVIDER_ADAPTERS[providerId];
+    const modelId = adapter.modelId(resolved);
+    const modelDefinition: SystemOneModelDefinition =
+        resolveSystemOneModel(modelId);
+    const binding = resolveSystemOneBinding(modelId, { providerId });
+    const capabilities: ModelCapabilities = binding.capabilities;
+    return {
+        providerId: providerId satisfies SystemOneProviderId,
+        modelId,
+        modelDefinition,
+        binding,
+        capabilities,
+        provider: adapter.create(resolved, binding, fetch),
+    };
+};
+
 /** Resolves credentials, model identity, binding, capability profile, and adapter from review options.
  * @param options Existing review client credentials and optional fetch transport.
  */
 export const resolveSystemOneSelection = (options: ReviewClientOptions) => {
     const resolved = requireProviderCredentials(resolveReviewProvider(options));
-    const providerId: SystemOneProviderId = resolved.name;
-    const modelId: SystemOneModelId =
-        resolved.name === "typesafe" ? "jev" : resolved.model;
-    const modelDefinition: SystemOneModelDefinition =
-        resolveSystemOneModel(modelId);
-    const binding = resolveSystemOneBinding(modelId, { providerId });
-    const capabilities: ModelCapabilities = binding.capabilities;
-
-    const provider: SystemOneProvider =
-        resolved.name === "typesafe"
-            ? createTypeSafeSystemOneProvider({
-                  apiKey: resolved.apiKey,
-                  apiUrl: resolved.apiUrl,
-                  binding,
-                  ...(options.fetch === undefined
-                      ? {}
-                      : { fetch: options.fetch }),
-              })
-            : createCloudflareSystemOneProvider({
-                  accountId: resolved.accountId,
-                  apiToken: resolved.apiToken,
-                  model: resolved.model,
-                  binding,
-                  ...(options.fetch === undefined
-                      ? {}
-                      : { fetch: options.fetch }),
-              });
-
-    return {
-        providerId,
-        modelId,
-        modelDefinition,
-        binding,
-        capabilities,
-        provider,
-    };
+    return selectionWith(resolved.name, resolved, options.fetch);
 };
 
 /** Creates the canonical evaluator for the selected System One provider/model binding.

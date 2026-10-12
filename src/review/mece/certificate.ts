@@ -195,11 +195,14 @@ const aggregationFor = (
     };
 };
 
-/** Certifies exact plan, context, partition, evaluation, aggregation, and request coverage. */
-export const createMeceCertificate = (
+/**
+ * Only a fully answered, admitted plan over supported sources can be certified.
+ * Returns the validated evaluations, all of them answered.
+ */
+const certifiableEvaluations = (
     plan: MecePlan,
     evaluations: readonly AuditEvaluation[],
-): MeceCertificate => {
+) => {
     assertPlanIntegrity(plan);
     if (
         plan.sourceManifest.exclusions.some(
@@ -228,6 +231,47 @@ export const createMeceCertificate = (
             "MECE cannot certify a plan containing an inadmissible request.",
         );
     }
+    return verifiedEvaluations;
+};
+
+/** Usage attempts in request order and their summary; totals must stay safe integers. */
+const usageEvidenceFor = (
+    requestEvidence: readonly MeceCertificateRequest[],
+) => {
+    const attempts = requestEvidence.flatMap(({ usage }) => usage);
+    const summary = summarizeSystemOneUsage(attempts);
+    for (const totals of Object.values(summary.totalsByUnit)) {
+        if (
+            !Number.isSafeInteger(totals.input) ||
+            !Number.isSafeInteger(totals.output)
+        ) {
+            throw new Error("MECE usage totals exceed the safe integer range.");
+        }
+    }
+    return { attempts, summary };
+};
+
+const completeStatuses = (obligationIds: readonly string[]) =>
+    obligationIds.map((id) => ({
+        obligationId: id,
+        evaluation: "complete" as const,
+        aggregation: "complete" as const,
+        certificate: "complete" as const,
+    }));
+
+const localConformanceFor = (plan: MecePlan) => ({
+    provider: structuredClone(plan.binding.capabilities.conformance),
+    localSourceByteCoverage: "complete" as const,
+    localPartitionCoverage: "verified" as const,
+    localRequestHashBinding: "verified" as const,
+});
+
+/** Certifies exact plan, context, partition, evaluation, aggregation, and request coverage. */
+export const createMeceCertificate = (
+    plan: MecePlan,
+    evaluations: readonly AuditEvaluation[],
+): MeceCertificate => {
+    const verifiedEvaluations = certifiableEvaluations(plan, evaluations);
     const answeredEvaluations = answeredOnly(verifiedEvaluations);
     const obligationIds = plan.obligations
         .map(({ id }) => id)
@@ -239,29 +283,7 @@ export const createMeceCertificate = (
         "aggregated obligation IDs",
     );
     const requestEvidence = requestEvidenceFor(plan, answeredEvaluations);
-    const usageAttempts = requestEvidence.flatMap(({ usage }) => usage);
-    const usageSummary = summarizeSystemOneUsage(usageAttempts);
-    for (const totals of Object.values(usageSummary.totalsByUnit)) {
-        if (
-            !Number.isSafeInteger(totals.input) ||
-            !Number.isSafeInteger(totals.output)
-        ) {
-            throw new Error("MECE usage totals exceed the safe integer range.");
-        }
-    }
-    const statuses = obligationIds.map((id) => ({
-        obligationId: id,
-        evaluation: "complete" as const,
-        aggregation: "complete" as const,
-        certificate: "complete" as const,
-    }));
-    const conformance = {
-        provider: structuredClone(plan.binding.capabilities.conformance),
-        localSourceByteCoverage: "complete" as const,
-        localPartitionCoverage: "verified" as const,
-        localRequestHashBinding: "verified" as const,
-    };
-    const readiness = readinessFor(plan.binding);
+    const usage = usageEvidenceFor(requestEvidence);
     const body = {
         version: 2 as const,
         planId: plan.id,
@@ -280,12 +302,9 @@ export const createMeceCertificate = (
         evaluations: verifiedEvaluations.map(evaluationPayload),
         aggregated: obligationIds,
         aggregation,
-        statuses,
+        statuses: completeStatuses(obligationIds),
         requests: requestEvidence,
-        usage: {
-            attempts: usageAttempts,
-            summary: usageSummary,
-        },
+        usage,
         integrity: {
             status: "verified" as const,
             planHash: plan.planHash,
@@ -293,126 +312,196 @@ export const createMeceCertificate = (
             ruleManifestHash: plan.ruleManifestHash,
             questionManifestHash: plan.questionManifestHash,
         },
-        conformance,
-        readiness,
+        conformance: localConformanceFor(plan),
+        readiness: readinessFor(plan.binding),
     };
     const certificate = deepFreeze({
         ...body,
         certificateHash: hashJson(body),
     });
-    if (!verifyMeceCertificate(plan, certificate)) {
-        throw new Error("MECE certificate failed internal verification.");
+    const mismatch = meceCertificateMismatch(plan, certificate);
+    if (mismatch !== null) {
+        throw new Error(
+            `MECE certificate failed internal verification: ${mismatch}`,
+        );
     }
     return certificate;
+};
+
+type CertificateCheck = string | null;
+type Checked<T> = { value: T } | { failure: string };
+
+/** Runs an assertion-style computation, returning its value or its failure message. */
+const checked = <T>(compute: () => T): Checked<T> => {
+    try {
+        return { value: compute() };
+    } catch (error) {
+        return {
+            failure: error instanceof Error ? error.message : String(error),
+        };
+    }
+};
+
+const mismatchOf = (result: Checked<CertificateCheck>): CertificateCheck =>
+    "failure" in result ? result.failure : result.value;
+
+/** The certificate's own hash, identities, manifests, and integrity record must bind the plan. */
+const identityMismatch = (
+    plan: MecePlan,
+    certificate: MeceCertificate,
+): CertificateCheck => {
+    const { certificateHash, ...body } = certificate;
+    return hashJson(body) !== certificateHash ||
+        certificate.planId !== plan.id ||
+        certificate.planHash !== plan.planHash ||
+        certificate.snapshotHash !== plan.snapshotHash ||
+        certificate.ruleManifestHash !== plan.ruleManifestHash ||
+        certificate.questionManifestHash !== plan.questionManifestHash ||
+        hashJson(certificate.snapshotManifest) !==
+            hashJson(plan.sourceManifest) ||
+        hashJson(certificate.ruleManifest) !== hashJson(plan.ruleManifest) ||
+        hashJson(certificate.questionDefinitions) !==
+            hashJson(plan.questionDefinitions) ||
+        hashJson(certificate.obligations) !== hashJson(plan.obligations) ||
+        certificate.integrity.status !== "verified" ||
+        certificate.integrity.planHash !== plan.planHash ||
+        certificate.integrity.snapshotHash !== plan.snapshotHash ||
+        certificate.integrity.ruleManifestHash !== plan.ruleManifestHash ||
+        certificate.integrity.questionManifestHash !==
+            plan.questionManifestHash ||
+        certificate.evaluations.some(({ status }) => status === "ERROR")
+        ? "MECE certificate identity does not bind its plan."
+        : null;
+};
+
+/** Every lifecycle stage must list exactly the plan's obligations. */
+const lifecycleMismatch = (
+    obligationIds: readonly string[],
+    certificate: MeceCertificate,
+): CertificateCheck =>
+    mismatchOf(
+        checked(() => {
+            exactSet(
+                obligationIds,
+                certificate.planned,
+                "certificate planned IDs",
+            );
+            exactSet(
+                obligationIds,
+                certificate.evaluated,
+                "certificate evaluated IDs",
+            );
+            exactSet(
+                obligationIds,
+                certificate.aggregated,
+                "certificate aggregated IDs",
+            );
+            exactSet(
+                obligationIds,
+                certificate.aggregation.obligationIds,
+                "certificate aggregation IDs",
+            );
+            exactSet(
+                obligationIds,
+                certificate.statuses.map(({ obligationId }) => obligationId),
+                "certificate lifecycle IDs",
+            );
+            return null;
+        }),
+    );
+
+/** Aggregation, context and partition records, requests, and usage must re-derive exactly. */
+const evidenceMismatch = (
+    plan: MecePlan,
+    certificate: MeceCertificate,
+    evaluations: readonly AnsweredEvaluation[],
+): CertificateCheck => {
+    if (
+        hashJson(certificate.aggregation) !==
+            hashJson(aggregationFor(plan, evaluations)) ||
+        certificate.aggregation.hash !==
+            hashJson(certificate.aggregation.results) ||
+        hashJson(certificate.contextPlans) !==
+            hashJson(plan.contextPlans.map(contextPlanCertificateRecord)) ||
+        hashJson(certificate.partitionPlans) !== hashJson(plan.partitionPlans)
+    ) {
+        return "MECE certificate aggregation or plan records do not re-derive.";
+    }
+    const expectedRequests = requestEvidenceFor(plan, evaluations);
+    const attempts = expectedRequests.flatMap(({ usage }) => usage);
+    return hashJson(certificate.requests) !== hashJson(expectedRequests) ||
+        hashJson(certificate.usage.attempts) !== hashJson(attempts) ||
+        hashJson(certificate.usage.summary) !==
+            hashJson(summarizeSystemOneUsage(attempts))
+        ? "MECE certificate request or usage evidence does not re-derive."
+        : null;
+};
+
+/** Every obligation is complete, and conformance and readiness match the binding. */
+const completionMismatch = (
+    plan: MecePlan,
+    certificate: MeceCertificate,
+): CertificateCheck =>
+    certificate.statuses.every(
+        (status) =>
+            status.evaluation === "complete" &&
+            status.aggregation === "complete" &&
+            status.certificate === "complete",
+    ) &&
+    hashJson(certificate.conformance.provider) ===
+        hashJson(plan.binding.capabilities.conformance) &&
+    certificate.conformance.localSourceByteCoverage === "complete" &&
+    certificate.conformance.localPartitionCoverage === "verified" &&
+    certificate.conformance.localRequestHashBinding === "verified" &&
+    hashJson(certificate.readiness) === hashJson(readinessFor(plan.binding))
+        ? null
+        : "MECE certificate completion, conformance, or readiness does not match.";
+
+/**
+ * Returns the first way a certificate fails to match its immutable plan and
+ * recorded internal bindings, or `null` when every check passes. A malformed
+ * certificate is reported as a mismatch rather than thrown.
+ */
+export const meceCertificateMismatch = (
+    plan: MecePlan,
+    certificate: MeceCertificate,
+): CertificateCheck => {
+    const integrity = checked(() => assertPlanIntegrity(plan));
+    if ("failure" in integrity) return integrity.failure;
+    const identity = mismatchOf(
+        checked(() => identityMismatch(plan, certificate)),
+    );
+    if (identity !== null) return identity;
+    const evaluations = checked(() =>
+        validateEvaluationSet(plan, certificate.evaluations),
+    );
+    if ("failure" in evaluations) return evaluations.failure;
+    if (
+        evaluations.value.some(
+            (evaluation) => evaluation.questionState !== "answered",
+        )
+    ) {
+        return "MECE certificate contains an unanswered evaluation.";
+    }
+    const obligationIds = plan.obligations
+        .map(({ id }) => id)
+        .toSorted(compareStrings);
+    return mismatchOf(
+        checked(
+            () =>
+                lifecycleMismatch(obligationIds, certificate) ??
+                evidenceMismatch(
+                    plan,
+                    certificate,
+                    answeredOnly(evaluations.value),
+                ) ??
+                completionMismatch(plan, certificate),
+        ),
+    );
 };
 
 /** Verifies a certificate against its immutable plan and all recorded internal bindings. */
 export const verifyMeceCertificate = (
     plan: MecePlan,
     certificate: MeceCertificate,
-): boolean => {
-    try {
-        assertPlanIntegrity(plan);
-        const { certificateHash, ...body } = certificate;
-        if (
-            hashJson(body) !== certificateHash ||
-            certificate.planId !== plan.id ||
-            certificate.planHash !== plan.planHash ||
-            certificate.snapshotHash !== plan.snapshotHash ||
-            certificate.ruleManifestHash !== plan.ruleManifestHash ||
-            certificate.questionManifestHash !== plan.questionManifestHash ||
-            hashJson(certificate.snapshotManifest) !==
-                hashJson(plan.sourceManifest) ||
-            hashJson(certificate.ruleManifest) !==
-                hashJson(plan.ruleManifest) ||
-            hashJson(certificate.questionDefinitions) !==
-                hashJson(plan.questionDefinitions) ||
-            hashJson(certificate.obligations) !== hashJson(plan.obligations) ||
-            certificate.integrity.status !== "verified" ||
-            certificate.integrity.planHash !== plan.planHash ||
-            certificate.integrity.snapshotHash !== plan.snapshotHash ||
-            certificate.integrity.ruleManifestHash !== plan.ruleManifestHash ||
-            certificate.integrity.questionManifestHash !==
-                plan.questionManifestHash ||
-            certificate.evaluations.some(({ status }) => status === "ERROR")
-        ) {
-            return false;
-        }
-        const verifiedEvaluations = validateEvaluationSet(
-            plan,
-            certificate.evaluations,
-        );
-        if (
-            verifiedEvaluations.some(
-                (evaluation) => evaluation.questionState !== "answered",
-            )
-        ) {
-            return false;
-        }
-        const evaluations = answeredOnly(verifiedEvaluations);
-        const obligationIds = plan.obligations
-            .map(({ id }) => id)
-            .toSorted(compareStrings);
-        exactSet(obligationIds, certificate.planned, "certificate planned IDs");
-        exactSet(
-            obligationIds,
-            certificate.evaluated,
-            "certificate evaluated IDs",
-        );
-        exactSet(
-            obligationIds,
-            certificate.aggregated,
-            "certificate aggregated IDs",
-        );
-        exactSet(
-            obligationIds,
-            certificate.aggregation.obligationIds,
-            "certificate aggregation IDs",
-        );
-        exactSet(
-            obligationIds,
-            certificate.statuses.map(({ obligationId }) => obligationId),
-            "certificate lifecycle IDs",
-        );
-        if (
-            hashJson(certificate.aggregation) !==
-                hashJson(aggregationFor(plan, evaluations)) ||
-            certificate.aggregation.hash !==
-                hashJson(certificate.aggregation.results) ||
-            hashJson(certificate.contextPlans) !==
-                hashJson(plan.contextPlans.map(contextPlanCertificateRecord)) ||
-            hashJson(certificate.partitionPlans) !==
-                hashJson(plan.partitionPlans)
-        ) {
-            return false;
-        }
-        const expectedRequests = requestEvidenceFor(plan, evaluations);
-        if (hashJson(certificate.requests) !== hashJson(expectedRequests))
-            return false;
-        const attempts = expectedRequests.flatMap(({ usage }) => usage);
-        if (
-            hashJson(certificate.usage.attempts) !== hashJson(attempts) ||
-            hashJson(certificate.usage.summary) !==
-                hashJson(summarizeSystemOneUsage(attempts))
-        ) {
-            return false;
-        }
-        return (
-            certificate.statuses.every(
-                (status) =>
-                    status.evaluation === "complete" &&
-                    status.aggregation === "complete" &&
-                    status.certificate === "complete",
-            ) &&
-            hashJson(certificate.conformance.provider) ===
-                hashJson(plan.binding.capabilities.conformance) &&
-            certificate.conformance.localSourceByteCoverage === "complete" &&
-            certificate.conformance.localPartitionCoverage === "verified" &&
-            certificate.conformance.localRequestHashBinding === "verified" &&
-            hashJson(certificate.readiness) ===
-                hashJson(readinessFor(plan.binding))
-        );
-    } catch {
-        return false;
-    }
-};
+): boolean => meceCertificateMismatch(plan, certificate) === null;

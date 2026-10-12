@@ -1,4 +1,3 @@
-import { ProviderUsageError } from "@/src/review/decision.ts";
 import {
     type AuditEvaluation,
     createFailedMeceEvaluations,
@@ -6,8 +5,12 @@ import {
     createMeceEvaluation,
     createMeceFailureReport,
     createMecePlan,
+    type MeceCertificate,
+    type MecePlan,
+    type MecePlannedRequest,
     meceEvaluationContext,
 } from "@/src/review/mece.ts";
+import { ProviderUsageError } from "@/src/review/provider-errors.ts";
 import { resolveSystemOneSelection } from "@/src/review/provider-registry.ts";
 import {
     cloneAndFreezeSystemOneValue,
@@ -24,7 +27,11 @@ import type {
     ReviewUsageObservation,
 } from "@/src/type/review/response.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
-import type { SystemOneUsageAttempt } from "@/src/type/review/system-one.ts";
+import type {
+    SystemOneProvider,
+    SystemOneProviderModelBinding,
+    SystemOneUsageAttempt,
+} from "@/src/type/review/system-one.ts";
 
 export type { ReviewClientOptions } from "@/src/type/review/request.ts";
 
@@ -83,6 +90,167 @@ export class MeceExecutionError extends ProviderUsageError {
     }
 }
 
+type PlannedRequestOutcome =
+    | {
+          failed: false;
+          usage: readonly SystemOneUsageAttempt[];
+          evaluations: readonly AuditEvaluation[];
+      }
+    | { failed: true; usage: readonly SystemOneUsageAttempt[]; error: unknown };
+
+/** Sends one admitted request; any provider or answer failure is returned with its usage. */
+const evaluatePlannedRequest = async (
+    plan: MecePlan,
+    planned: MecePlannedRequest,
+    provider: SystemOneProvider,
+): Promise<PlannedRequestOutcome> => {
+    let usage: readonly SystemOneUsageAttempt[] = [];
+    try {
+        const result = await provider.evaluate(
+            structuredClone(planned.request),
+            meceEvaluationContext(plan, planned),
+        );
+        usage = result.usage;
+        return {
+            failed: false,
+            usage,
+            evaluations: createMeceEvaluation(plan, planned, result),
+        };
+    } catch (error) {
+        return {
+            failed: true,
+            usage:
+                error instanceof SystemOneProviderError ? error.usage : usage,
+            error,
+        };
+    }
+};
+
+/**
+ * Executes planned requests in order. An inadmissible request means no request is
+ * sent; after the first failure, the remaining requests are recorded as not sent.
+ * Every attempt is kept, including when evaluation records cannot be built.
+ */
+const executePlan = async (plan: MecePlan, provider: SystemOneProvider) => {
+    const evaluations: AuditEvaluation[] = [];
+    const attempts: SystemOneUsageAttempt[] = [];
+    let auditCannotComplete = plan.requests.some(({ admitted }) => !admitted);
+    try {
+        for (const planned of plan.requests) {
+            if (!planned.admitted) {
+                evaluations.push(
+                    ...createFailedMeceEvaluations(
+                        plan,
+                        planned,
+                        planned.reasons.join(", "),
+                    ),
+                );
+            } else if (auditCannotComplete) {
+                evaluations.push(
+                    ...createFailedMeceEvaluations(
+                        plan,
+                        planned,
+                        "not sent",
+                        [],
+                        { code: "request-not-sent" },
+                    ),
+                );
+            } else {
+                const outcome = await evaluatePlannedRequest(
+                    plan,
+                    planned,
+                    provider,
+                );
+                attempts.push(...outcome.usage);
+                evaluations.push(
+                    ...(outcome.failed
+                        ? createFailedMeceEvaluations(
+                              plan,
+                              planned,
+                              outcome.error,
+                              outcome.usage,
+                          )
+                        : outcome.evaluations),
+                );
+                auditCannotComplete ||= outcome.failed;
+            }
+        }
+    } catch {
+        throw new MeceFinalizationError(attempts);
+    }
+    return { evaluations, attempts };
+};
+
+/** Collapses aggregated obligation results to the review API's per-question answers. */
+const answersFor = (plan: MecePlan, certificate: MeceCertificate) => {
+    const questionIdByObligation = new Map(
+        plan.obligations.map(({ id, questionId }) => [id, questionId]),
+    );
+    const answers = Object.fromEntries(
+        certificate.aggregation.results.map((result) => {
+            const questionId = questionIdByObligation.get(result.obligationId);
+            if (questionId === undefined)
+                throw new Error("Audit has an unresolved obligation.");
+            return [questionId, { noul: result.probability }];
+        }),
+    );
+    // The review API currently exposes global/derived questions; multi-scope
+    // extension users consume the obligation records, not a lossy ID map.
+    if (Object.keys(answers).length !== plan.obligations.length) {
+        throw new Error(
+            "Review summary cannot collapse multiple scoped answers to one question.",
+        );
+    }
+    return answers;
+};
+
+/** Certifies a fully answered execution; any ERROR evaluation fails the audit instead. */
+const certifiedResult = (
+    plan: MecePlan,
+    binding: SystemOneProviderModelBinding,
+    { evaluations, attempts }: Awaited<ReturnType<typeof executePlan>>,
+): ReviewResult => {
+    if (evaluations.some((evaluation) => evaluation.status === "ERROR")) {
+        throw new MeceExecutionError(
+            createMeceFailureReport(plan, evaluations),
+            attempts,
+            evaluations.flatMap((evaluation) =>
+                evaluation.status === "ERROR" ? [evaluation.error.reason] : [],
+            ),
+        );
+    }
+    const certificate = createMeceCertificate(plan, evaluations);
+    const usageBreakdown = reviewUsageForObservations(reportUsage(attempts));
+    return {
+        answers: answersFor(plan, certificate),
+        model: binding.responseModel,
+        usage: {
+            input_tokens: usageBreakdown.evaluation.input_tokens,
+            output_tokens: usageBreakdown.evaluation.output_tokens,
+        },
+        usageBreakdown,
+        certificate,
+    };
+};
+
+const planOptionsFor = (
+    options: ReviewClientOptions,
+    modifiers: ReviewRequestModifiers | undefined,
+) => ({
+    ...(modifiers?.questionOverride === undefined
+        ? {}
+        : { questions: modifiers.questionOverride }),
+    ...(modifiers?.questionAnchors === undefined
+        ? {}
+        : { questionAnchors: modifiers.questionAnchors }),
+    ...(modifiers?.detailFocusPolicy === undefined
+        ? {}
+        : { detailFocusPolicy: modifiers.detailFocusPolicy }),
+    ...(options.experimentalOptIn === undefined
+        ? {}
+        : { experimentalOptIn: options.experimentalOptIn }),
+});
+
 /**
  * Executes a fixed MECE plan through the canonical provider contract.
  * Every request, including each planned context partition, is built from the
@@ -101,129 +269,17 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
                 "Audit scope cannot be narrowed by implicit project partitioning.",
             );
         }
-        const plan = createMecePlan(input, selection.binding, {
-            ...(modifiers?.questionOverride === undefined
-                ? {}
-                : { questions: modifiers.questionOverride }),
-            ...(modifiers?.questionAnchors === undefined
-                ? {}
-                : { questionAnchors: modifiers.questionAnchors }),
-            ...(modifiers?.detailFocusPolicy === undefined
-                ? {}
-                : { detailFocusPolicy: modifiers.detailFocusPolicy }),
-            ...(options.experimentalOptIn === undefined
-                ? {}
-                : { experimentalOptIn: options.experimentalOptIn }),
-        });
-        const evaluations: AuditEvaluation[] = [];
-        const attempts: SystemOneUsageAttempt[] = [];
-        // Once any request is inadmissible or fails, no certificate can be issued;
-        // later admitted requests are recorded as generated-not-sent, not sent.
-        let auditCannotComplete = plan.requests.some(
-            ({ admitted }) => !admitted,
+        const plan = createMecePlan(
+            input,
+            selection.binding,
+            planOptionsFor(options, modifiers),
         );
+        const execution = await executePlan(plan, selection.provider);
         try {
-            for (const planned of plan.requests) {
-                if (!planned.admitted) {
-                    evaluations.push(
-                        ...createFailedMeceEvaluations(
-                            plan,
-                            planned,
-                            planned.reasons.join(", "),
-                        ),
-                    );
-                    continue;
-                }
-                if (auditCannotComplete) {
-                    evaluations.push(
-                        ...createFailedMeceEvaluations(
-                            plan,
-                            planned,
-                            "not sent",
-                            [],
-                            { code: "request-not-sent" },
-                        ),
-                    );
-                    continue;
-                }
-                let observedUsage: readonly SystemOneUsageAttempt[] = [];
-                try {
-                    const result = await selection.provider.evaluate(
-                        structuredClone(planned.request),
-                        meceEvaluationContext(plan, planned),
-                    );
-                    observedUsage = result.usage;
-                    evaluations.push(
-                        ...createMeceEvaluation(plan, planned, result),
-                    );
-                    attempts.push(...result.usage);
-                } catch (error) {
-                    auditCannotComplete = true;
-                    const usage =
-                        error instanceof SystemOneProviderError
-                            ? error.usage
-                            : observedUsage;
-                    attempts.push(...usage);
-                    evaluations.push(
-                        ...createFailedMeceEvaluations(
-                            plan,
-                            planned,
-                            error,
-                            usage,
-                        ),
-                    );
-                }
-            }
-            if (
-                evaluations.some((evaluation) => evaluation.status === "ERROR")
-            ) {
-                throw new MeceExecutionError(
-                    createMeceFailureReport(plan, evaluations),
-                    attempts,
-                    evaluations.flatMap((evaluation) =>
-                        evaluation.status === "ERROR"
-                            ? [evaluation.error.reason]
-                            : [],
-                    ),
-                );
-            }
-            const certificate = createMeceCertificate(plan, evaluations);
-            const questionIdByObligation = new Map(
-                plan.obligations.map(({ id, questionId }) => [id, questionId]),
-            );
-            const answers = Object.fromEntries(
-                certificate.aggregation.results.map((result) => {
-                    const questionId = questionIdByObligation.get(
-                        result.obligationId,
-                    );
-                    if (questionId === undefined)
-                        throw new Error("Audit has an unresolved obligation.");
-                    return [questionId, { noul: result.probability }];
-                }),
-            );
-            // The review API currently exposes global/derived questions; multi-scope
-            // extension users consume the obligation records, not a lossy ID map.
-            if (Object.keys(answers).length !== plan.obligations.length) {
-                throw new Error(
-                    "Review summary cannot collapse multiple scoped answers to one question.",
-                );
-            }
-            const usageBreakdown = reviewUsageForObservations(
-                reportUsage(attempts),
-            );
-            return {
-                answers,
-                model: selection.binding.responseModel,
-                usage: {
-                    input_tokens: usageBreakdown.evaluation.input_tokens,
-                    output_tokens: usageBreakdown.evaluation.output_tokens,
-                },
-                usageBreakdown,
-                certificate,
-            } satisfies ReviewResult;
+            return certifiedResult(plan, selection.binding, execution);
         } catch (error) {
             if (error instanceof MeceExecutionError) throw error;
-            throw new MeceFinalizationError(attempts);
+            throw new MeceFinalizationError(execution.attempts);
         }
     };
     return request;

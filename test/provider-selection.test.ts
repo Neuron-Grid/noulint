@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { resolveApiConfig } from "@/src/config/api-config.ts";
+import { resolveApiConfig } from "@/src/config/environment.ts";
 import type { ReviewOptions } from "@/src/index.ts";
 import {
     ACCOUNT_ID,
@@ -33,7 +33,6 @@ test("environment selects TypeSafe by default and Cloudflare only when named", (
             CLOUDFLARE_API_TOKEN: ` ${CLOUDFLARE_TOKEN} `,
         }),
     ).toEqual({
-        apiKey: undefined,
         provider: {
             name: "cloudflare",
             accountId: ACCOUNT_ID,

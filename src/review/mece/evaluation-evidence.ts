@@ -56,52 +56,59 @@ export type AuditEvaluation = {
       }
 );
 
+const isValidAttempt = (attempt: SystemOneUsageAttempt) => {
+    const validUsage =
+        "input" in attempt.usage
+            ? typeof attempt.usage.unit === "string" &&
+              attempt.usage.unit.length > 0 &&
+              Number.isSafeInteger(attempt.usage.input) &&
+              attempt.usage.input >= 0 &&
+              Number.isSafeInteger(attempt.usage.output) &&
+              attempt.usage.output >= 0
+            : attempt.usage.unit === "unknown";
+    return (
+        (attempt.phase === "evaluation" || attempt.phase === "conformance") &&
+        Number.isSafeInteger(attempt.attempt) &&
+        attempt.attempt >= 1 &&
+        typeof attempt.retry === "boolean" &&
+        (attempt.outcome === "succeeded" ||
+            attempt.outcome === "failed" ||
+            attempt.outcome === "unknown") &&
+        Number.isSafeInteger(attempt.httpStatus) &&
+        (attempt.httpStatus === 0 ||
+            (attempt.httpStatus >= 100 && attempt.httpStatus <= 599)) &&
+        validUsage
+    );
+};
+
+/** Whether every attempt is well-formed and each phase/attempt pair occurs once. */
+export const isValidUsageEvidence = (
+    attempts: readonly SystemOneUsageAttempt[],
+) =>
+    attempts.every(isValidAttempt) &&
+    new Set(attempts.map(({ phase, attempt }) => `${phase}:${attempt}`))
+        .size === attempts.length;
+
+/** Copies valid usage evidence to its canonical fields; invalid evidence throws. */
 export const sanitizeUsage = (attempts: readonly SystemOneUsageAttempt[]) => {
-    const seenAttempts = new Set<string>();
-    return attempts.map((attempt) => {
-        const validUsage =
+    if (!isValidUsageEvidence(attempts)) {
+        throw new Error("MECE usage evidence is invalid.");
+    }
+    return attempts.map((attempt) => ({
+        phase: attempt.phase,
+        attempt: attempt.attempt,
+        retry: attempt.retry,
+        outcome: attempt.outcome,
+        httpStatus: attempt.httpStatus,
+        usage:
             "input" in attempt.usage
-                ? typeof attempt.usage.unit === "string" &&
-                  attempt.usage.unit.length > 0 &&
-                  Number.isSafeInteger(attempt.usage.input) &&
-                  attempt.usage.input >= 0 &&
-                  Number.isSafeInteger(attempt.usage.output) &&
-                  attempt.usage.output >= 0
-                : attempt.usage.unit === "unknown";
-        if (
-            (attempt.phase !== "evaluation" &&
-                attempt.phase !== "conformance") ||
-            !Number.isSafeInteger(attempt.attempt) ||
-            attempt.attempt < 1 ||
-            typeof attempt.retry !== "boolean" ||
-            (attempt.outcome !== "succeeded" &&
-                attempt.outcome !== "failed" &&
-                attempt.outcome !== "unknown") ||
-            !Number.isSafeInteger(attempt.httpStatus) ||
-            (attempt.httpStatus !== 0 &&
-                (attempt.httpStatus < 100 || attempt.httpStatus > 599)) ||
-            !validUsage ||
-            seenAttempts.has(`${attempt.phase}:${attempt.attempt}`)
-        ) {
-            throw new Error("MECE usage evidence is invalid.");
-        }
-        seenAttempts.add(`${attempt.phase}:${attempt.attempt}`);
-        return {
-            phase: attempt.phase,
-            attempt: attempt.attempt,
-            retry: attempt.retry,
-            outcome: attempt.outcome,
-            httpStatus: attempt.httpStatus,
-            usage:
-                "input" in attempt.usage
-                    ? {
-                          unit: attempt.usage.unit,
-                          input: attempt.usage.input,
-                          output: attempt.usage.output,
-                      }
-                    : { unit: "unknown" as const },
-        };
-    });
+                ? {
+                      unit: attempt.usage.unit,
+                      input: attempt.usage.input,
+                      output: attempt.usage.output,
+                  }
+                : { unit: "unknown" as const },
+    }));
 };
 
 export const sanitizeFailureReportUsage = (
@@ -200,90 +207,93 @@ export const plannedEvaluationKeys = (plan: MecePlan) =>
         ),
     );
 
-export const validateEvaluationSet = (
-    plan: MecePlan,
-    evaluations: readonly AuditEvaluation[],
-) => {
-    const obligationIds = plan.obligations.map(({ id }) => id);
-    exactSet(
-        plannedEvaluationKeys(plan),
-        evaluations.map(({ obligationId, partitionId }) =>
-            evaluationKey(obligationId, partitionId),
-        ),
-        "evaluation obligation-partition pairs",
-    );
-    const requestById = new Map(
-        plan.requests.map((request) => [request.id, request]),
-    );
-    const contextByObligation = new Map(
+type AnsweredEvaluation = Extract<
+    AuditEvaluation,
+    { questionState: "answered" }
+>;
+type PlannedRequest = MecePlan["requests"][number];
+
+/** Plan lookups shared by the per-evaluation checks. */
+const planIndex = (plan: MecePlan) => ({
+    requestById: new Map(plan.requests.map((request) => [request.id, request])),
+    contextByObligation: new Map(
         plan.contextPlans.map((contextPlan) => [
             contextPlan.obligationId,
             contextPlan,
         ]),
-    );
-    const obligationById = new Map(
+    ),
+    obligationById: new Map(
         plan.obligations.map((obligation) => [obligation.id, obligation]),
-    );
-    const questionHashById = new Map(
+    ),
+    questionHashById: new Map(
         plan.questionDefinitions.map(({ id, hash }) => [id, hash]),
-    );
-    const partitionIndex = new Map(
-        plan.partitionPlans.flatMap(({ partitions }) =>
-            partitions.map(({ id, index }) => [id, index] as const),
-        ),
-    );
-    for (const evaluation of evaluations) {
-        const contextPlan = contextByObligation.get(evaluation.obligationId);
-        const obligation = obligationById.get(evaluation.obligationId);
-        if (
-            contextPlan === undefined ||
-            obligation === undefined ||
-            !requestById.has(evaluation.requestId) ||
-            evaluation.contextPlanId !== contextPlan.id ||
-            evaluation.questionId !== obligation.questionId ||
-            evaluation.status === "ERROR" ||
-            evaluation.questionState !== "answered" ||
-            evaluation.probability === undefined ||
-            !Number.isFinite(evaluation.probability) ||
-            evaluation.probability < 0 ||
-            evaluation.probability > 1 ||
-            evaluation.status !== classify(evaluation.probability) ||
-            evaluation.evidence.questionHash !==
-                questionHashById.get(evaluation.questionId)
-        ) {
-            throw new Error(
-                "MECE evaluation lifecycle or result evidence is incomplete.",
-            );
-        }
-        const plannedRequest = requestById.get(evaluation.requestId);
-        if (
-            plannedRequest === undefined ||
-            plannedRequest.partitionPlanId !== evaluation.partitionPlanId ||
-            plannedRequest.partitionId !== evaluation.partitionId ||
-            !plannedRequest.obligationIds.includes(evaluation.obligationId) ||
-            !plannedRequest.contextPlanIds.includes(evaluation.contextPlanId) ||
-            hashJson(evaluation.evidence.hashes) !==
-                hashJson(plannedRequest.hashes) ||
-            evaluation.evidence.providerId !== plan.binding.providerId ||
-            evaluation.evidence.modelId !== plan.binding.modelId ||
-            evaluation.evidence.requestedModel !== plan.binding.requestModel ||
-            evaluation.evidence.reportedModel !== plan.binding.responseModel ||
-            evaluation.evidence.capabilityVersion !==
-                plan.binding.capabilities.capabilityVersion
-        ) {
-            throw new Error(
-                "MECE evaluation is not bound to its planned request.",
-            );
-        }
-        sanitizeUsage(evaluation.evidence.usage);
+    ),
+});
+
+/** An evaluation must be an answered, in-range, correctly classified result of its own question. */
+const assertAnsweredResult = (
+    index: ReturnType<typeof planIndex>,
+    evaluation: AuditEvaluation,
+): AnsweredEvaluation => {
+    const contextPlan = index.contextByObligation.get(evaluation.obligationId);
+    const obligation = index.obligationById.get(evaluation.obligationId);
+    if (
+        contextPlan === undefined ||
+        obligation === undefined ||
+        !index.requestById.has(evaluation.requestId) ||
+        evaluation.contextPlanId !== contextPlan.id ||
+        evaluation.questionId !== obligation.questionId ||
+        evaluation.status === "ERROR" ||
+        evaluation.questionState !== "answered" ||
+        evaluation.probability === undefined ||
+        !Number.isFinite(evaluation.probability) ||
+        evaluation.probability < 0 ||
+        evaluation.probability > 1 ||
+        evaluation.status !== classify(evaluation.probability) ||
+        evaluation.evidence.questionHash !==
+            index.questionHashById.get(evaluation.questionId)
+    ) {
+        throw new Error(
+            "MECE evaluation lifecycle or result evidence is incomplete.",
+        );
     }
-    const evaluationsByRequest = new Map<string, AuditEvaluation[]>();
-    for (const evaluation of evaluations) {
-        evaluationsByRequest.set(evaluation.requestId, [
-            ...(evaluationsByRequest.get(evaluation.requestId) ?? []),
-            evaluation,
-        ]);
+    return evaluation;
+};
+
+/** An answer must come from its planned request, partition, hashes, and pinned binding. */
+const assertRequestBinding = (
+    plan: MecePlan,
+    evaluation: AnsweredEvaluation,
+    plannedRequest: PlannedRequest | undefined,
+) => {
+    if (
+        plannedRequest === undefined ||
+        plannedRequest.partitionPlanId !== evaluation.partitionPlanId ||
+        plannedRequest.partitionId !== evaluation.partitionId ||
+        !plannedRequest.obligationIds.includes(evaluation.obligationId) ||
+        !plannedRequest.contextPlanIds.includes(evaluation.contextPlanId) ||
+        hashJson(evaluation.evidence.hashes) !==
+            hashJson(plannedRequest.hashes) ||
+        evaluation.evidence.providerId !== plan.binding.providerId ||
+        evaluation.evidence.modelId !== plan.binding.modelId ||
+        evaluation.evidence.requestedModel !== plan.binding.requestModel ||
+        evaluation.evidence.reportedModel !== plan.binding.responseModel ||
+        evaluation.evidence.capabilityVersion !==
+            plan.binding.capabilities.capabilityVersion
+    ) {
+        throw new Error("MECE evaluation is not bound to its planned request.");
     }
+};
+
+/** Each planned request has exactly its obligations' answers, all sharing one usage record. */
+const assertRequestCompleteness = (
+    plan: MecePlan,
+    evaluations: readonly AuditEvaluation[],
+) => {
+    const evaluationsByRequest = Map.groupBy(
+        evaluations,
+        ({ requestId }) => requestId,
+    );
     for (const plannedRequest of plan.requests) {
         const perRequest = evaluationsByRequest.get(plannedRequest.id) ?? [];
         exactSet(
@@ -300,6 +310,11 @@ export const validateEvaluationSet = (
             );
         }
     }
+};
+
+/** Every obligation has one context plan and appears in at least one planned request. */
+const assertObligationCoverage = (plan: MecePlan) => {
+    const obligationIds = plan.obligations.map(({ id }) => id);
     exactSet(
         obligationIds,
         plan.contextPlans.map(({ obligationId }) => obligationId),
@@ -310,10 +325,48 @@ export const validateEvaluationSet = (
         sortedUnique(plan.requests.flatMap(({ obligationIds: ids }) => ids)),
         "planned request obligation IDs",
     );
-    return evaluations.toSorted(
-        (left, right) =>
-            compareStrings(left.obligationId, right.obligationId) ||
-            (partitionIndex.get(left.partitionId) ?? 0) -
-                (partitionIndex.get(right.partitionId) ?? 0),
+};
+
+const byObligationAndPartition = (plan: MecePlan) => {
+    const partitionIndex = new Map(
+        plan.partitionPlans.flatMap(({ partitions }) =>
+            partitions.map(({ id, index }) => [id, index] as const),
+        ),
     );
+    return (left: AuditEvaluation, right: AuditEvaluation) =>
+        compareStrings(left.obligationId, right.obligationId) ||
+        (partitionIndex.get(left.partitionId) ?? 0) -
+            (partitionIndex.get(right.partitionId) ?? 0);
+};
+
+/**
+ * Validates a complete evaluation set against its plan and returns it in
+ * obligation/partition order. Each check is independent and fails closed:
+ * the exact planned pairs, each answer's result and request binding, its usage
+ * evidence, each request's completeness, and obligation coverage.
+ */
+export const validateEvaluationSet = (
+    plan: MecePlan,
+    evaluations: readonly AuditEvaluation[],
+) => {
+    exactSet(
+        plannedEvaluationKeys(plan),
+        evaluations.map(({ obligationId, partitionId }) =>
+            evaluationKey(obligationId, partitionId),
+        ),
+        "evaluation obligation-partition pairs",
+    );
+    const index = planIndex(plan);
+    for (const evaluation of evaluations) {
+        const answered = assertAnsweredResult(index, evaluation);
+        assertRequestBinding(
+            plan,
+            answered,
+            index.requestById.get(answered.requestId),
+        );
+        sanitizeUsage(answered.evidence.usage);
+    }
+    assertRequestCompleteness(plan, evaluations);
+    assertObligationCoverage(plan);
+    return evaluations.toSorted(byObligationAndPartition(plan));
 };

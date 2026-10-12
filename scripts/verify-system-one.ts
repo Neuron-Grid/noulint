@@ -1,4 +1,4 @@
-import { resolveApiConfig } from "../src/config/api-config.ts";
+import { resolveApiConfig } from "../src/config/environment.ts";
 import {
     createSystemOneProvider,
     resolveSystemOneBinding,
@@ -9,10 +9,12 @@ import {
     SystemOneProviderError,
 } from "../src/review/providers/system-one/core.ts";
 import { summarizeSystemOneUsage } from "../src/review/system-one-usage.ts";
+import type { ReviewConnectionOptions } from "../src/type/api/config.ts";
 import type { Fetch } from "../src/type/review/request.ts";
 import type {
     SystemOneEvaluationContext,
     SystemOneModelId,
+    SystemOneProvider,
     SystemOneRequest,
 } from "../src/type/review/system-one.ts";
 import {
@@ -21,80 +23,82 @@ import {
     readBoundedJson,
 } from "./system-one-verification/diagnostics.ts";
 
-const [runFlag, modelFlag, modelCandidate, ...flags] = process.argv.slice(2);
+const USAGE =
+    "Usage: bun scripts/verify-system-one.ts --run --model jev|clef|clef-flash [--experimental-opt-in] [--diagnose] [--invalid-wire-request] [--invalid-auth]";
+
 const isSystemOneModelId = (
     value: string | undefined,
 ): value is SystemOneModelId =>
     value === "jev" || value === "clef" || value === "clef-flash";
-const allowedFlags = new Set([
+
+const ALLOWED_FLAGS = new Set([
     "--experimental-opt-in",
     "--diagnose",
     "--invalid-wire-request",
     "--invalid-auth",
 ]);
-if (
-    runFlag !== "--run" ||
-    modelFlag !== "--model" ||
-    !isSystemOneModelId(modelCandidate) ||
-    flags.some((flag) => !allowedFlags.has(flag)) ||
-    new Set(flags).size !== flags.length
-) {
-    throw new Error(
-        "Usage: bun scripts/verify-system-one.ts --run --model jev|clef|clef-flash [--experimental-opt-in] [--diagnose] [--invalid-wire-request] [--invalid-auth]",
-    );
-}
-const modelId = modelCandidate;
-const experimentalOptIn = flags.includes("--experimental-opt-in");
-const diagnose = flags.includes("--diagnose");
-const runInvalidWireRequest = flags.includes("--invalid-wire-request");
-const runInvalidAuth = flags.includes("--invalid-auth");
-const runNormalProbe = !runInvalidWireRequest && !runInvalidAuth;
-if (modelId !== "jev" && !experimentalOptIn) {
-    throw new Error("Cloudflare verification requires --experimental-opt-in.");
-}
 
-const providerId = modelId === "jev" ? "typesafe" : "cloudflare";
-const environment = {
-    ...process.env,
-    NOULINT_PROVIDER: providerId,
-    ...(modelId === "jev" ? {} : { NOULINT_CLOUDFLARE_MODEL: modelId }),
+/** Parses the verification command line; any unknown or repeated flag is a usage error. */
+const parseArguments = (args: readonly string[]) => {
+    const [runFlag, modelFlag, modelId, ...flags] = args;
+    if (
+        runFlag !== "--run" ||
+        modelFlag !== "--model" ||
+        !isSystemOneModelId(modelId) ||
+        flags.some((flag) => !ALLOWED_FLAGS.has(flag)) ||
+        new Set(flags).size !== flags.length
+    ) {
+        throw new Error(USAGE);
+    }
+    const experimentalOptIn = flags.includes("--experimental-opt-in");
+    if (modelId !== "jev" && !experimentalOptIn) {
+        throw new Error(
+            "Cloudflare verification requires --experimental-opt-in.",
+        );
+    }
+    const runInvalidWireRequest = flags.includes("--invalid-wire-request");
+    const runInvalidAuth = flags.includes("--invalid-auth");
+    return {
+        modelId,
+        experimentalOptIn,
+        diagnose: flags.includes("--diagnose"),
+        runInvalidWireRequest,
+        runInvalidAuth,
+        runNormalProbe: !runInvalidWireRequest && !runInvalidAuth,
+    };
 };
-const configuration = resolveApiConfig(environment);
-const maxResponseBytes = resolveSystemOneBinding(modelId, { providerId })
-    .capabilities.maxResponseBytes;
-const verificationFetch: Fetch = diagnose
-    ? async (input, init) => {
-          const response = await globalThis.fetch(input, init);
-          if (response.ok) {
-              const body = await readBoundedJson(
-                  response.clone(),
-                  maxResponseBytes,
-              );
-              console.log(
-                  JSON.stringify({
-                      httpStatus: response.status,
-                      answers: answerDiagnostics(body, init),
-                  }),
-              );
-          } else {
-              console.log(JSON.stringify({ httpStatus: response.status }));
-          }
-          return response;
-      }
-    : globalThis.fetch;
-const providerOptions =
-    "provider" in configuration
-        ? { provider: configuration.provider, fetch: verificationFetch }
-        : {
-              ...(configuration.apiKey === undefined
-                  ? {}
-                  : { apiKey: configuration.apiKey }),
-              apiKeyEnvironmentVariable:
-                  configuration.apiKeyEnvironmentVariable,
-              apiUrl: configuration.apiUrl,
-              fetch: verificationFetch,
-          };
-const request: SystemOneRequest = {
+
+type VerificationRun = ReturnType<typeof parseArguments> & {
+    /** The HTTP transport selected by this entrypoint for every check. */
+    transport: Fetch;
+    configuration: ReviewConnectionOptions;
+    providerOptions: ReviewConnectionOptions & { fetch: Fetch };
+    context: SystemOneEvaluationContext;
+};
+
+/** In diagnose mode, logs only HTTP status and answer diagnostics for each response. */
+const diagnosticFetch =
+    (transport: Fetch, maxResponseBytes: number): Fetch =>
+    async (input, init) => {
+        const response = await transport(input, init);
+        if (response.ok) {
+            const body = await readBoundedJson(
+                response.clone(),
+                maxResponseBytes,
+            );
+            console.log(
+                JSON.stringify({
+                    httpStatus: response.status,
+                    answers: answerDiagnostics(body, init),
+                }),
+            );
+        } else {
+            console.log(JSON.stringify({ httpStatus: response.status }));
+        }
+        return response;
+    };
+
+const VERIFICATION_REQUEST: SystemOneRequest = {
     state: "export const add = (a: number, b: number) => a + b;\n// Unicode sample: 雪だるま ☃️",
     questions: {
         "rule:add": {
@@ -119,15 +123,8 @@ const request: SystemOneRequest = {
         },
     },
 };
-const context: SystemOneEvaluationContext = {
-    evaluationId: `system-one-verification-${Date.now()}`,
-    modelId,
-    usagePhase: "conformance",
-    ...(experimentalOptIn ? { experimentalOptIn: true } : {}),
-};
-const selection = resolveSystemOneSelection(providerOptions);
-
-if (runNormalProbe) {
+/** An oversized request must be rejected locally before any HTTP request. */
+const runLocalInvalidCheck = async (run: VerificationRun) => {
     let unexpectedLocalRequests = 0;
     const localOnlyFetch: Fetch = async () => {
         unexpectedLocalRequests += 1;
@@ -135,10 +132,9 @@ if (runNormalProbe) {
             "The local-invalid check must not make an HTTP request.",
         );
     };
-    const localApiUrl =
-        "provider" in configuration ? undefined : configuration.apiUrl;
+    const localApiUrl = run.configuration.apiUrl;
     const localProviderOptions =
-        modelId === "jev"
+        run.modelId === "jev"
             ? {
                   apiKey: "local-only-system-one-check",
                   ...(localApiUrl === undefined ? {} : { apiUrl: localApiUrl }),
@@ -149,14 +145,14 @@ if (runNormalProbe) {
                       name: "cloudflare" as const,
                       accountId: "0123456789abcdef0123456789abcdef",
                       apiToken: "local-only-system-one-check",
-                      model: modelId,
+                      model: run.modelId,
                   },
                   fetch: localOnlyFetch,
               };
     try {
         await createSystemOneProvider(localProviderOptions).evaluate(
-            { ...request, state: "x".repeat(50_000) },
-            context,
+            { ...VERIFICATION_REQUEST, state: "x".repeat(50_000) },
+            run.context,
         );
         throw new Error(
             "The local-invalid request unexpectedly passed its byte budget.",
@@ -174,12 +170,21 @@ if (runNormalProbe) {
             }),
         );
     }
+};
 
+/** Sends the conformance request once; returns whether the probe failed. */
+const runNormalProbe = async (
+    run: VerificationRun,
+    provider: SystemOneProvider,
+) => {
     try {
-        const result = await selection.provider.evaluate(request, context);
+        const result = await provider.evaluate(
+            VERIFICATION_REQUEST,
+            run.context,
+        );
         console.log(
             JSON.stringify(
-                diagnose
+                run.diagnose
                     ? {
                           outcome: "succeeded",
                           usage: summarizeSystemOneUsage(result.usage),
@@ -197,6 +202,7 @@ if (runNormalProbe) {
                       },
             ),
         );
+        return false;
     } catch (error) {
         const usage =
             error instanceof SystemOneProviderError
@@ -204,14 +210,14 @@ if (runNormalProbe) {
                 : undefined;
         console.error(
             JSON.stringify(
-                diagnose
+                run.diagnose
                     ? {
                           outcome: "failed",
                           ...(usage === undefined ? {} : { usage }),
                       }
                     : {
                           outcome: "failed",
-                          modelId,
+                          modelId: run.modelId,
                           error:
                               error instanceof Error
                                   ? error.name
@@ -220,11 +226,12 @@ if (runNormalProbe) {
                       },
             ),
         );
-        process.exitCode = 2;
+        return true;
     }
-}
+};
 
-if (runInvalidWireRequest) {
+/** A request with an invalid wire body must be sent once and rejected with HTTP 422. */
+const runInvalidWireCheck = async (run: VerificationRun) => {
     let invalidWireHttpRequests = 0;
     const invalidWireFetch: Fetch = async (input, init) => {
         if (invalidWireHttpRequests !== 0 || typeof init?.body !== "string") {
@@ -237,24 +244,27 @@ if (runInvalidWireRequest) {
             throw new Error("Invalid-wire conformance body was not an object.");
         const malformedBody = JSON.stringify({ ...body, questions: [] });
         invalidWireHttpRequests += 1;
-        return globalThis.fetch(input, { ...init, body: malformedBody });
+        return run.transport(input, { ...init, body: malformedBody });
     };
     try {
         const invalidWireProvider = createSystemOneProvider({
-            ...providerOptions,
+            ...run.providerOptions,
             fetch: invalidWireFetch,
         });
-        const result = await invalidWireProvider.evaluate(request, context);
+        const result = await invalidWireProvider.evaluate(
+            VERIFICATION_REQUEST,
+            run.context,
+        );
         console.error(
             JSON.stringify({
                 outcome: "invalid-wire-unexpectedly-succeeded",
-                modelId,
+                modelId: run.modelId,
                 httpRequests: invalidWireHttpRequests,
                 httpStatus: null,
                 usage: summarizeSystemOneUsage(result.usage),
             }),
         );
-        process.exitCode = 2;
+        return true;
     } catch (error) {
         const attempts =
             error instanceof SystemOneProviderError ? error.usage : [];
@@ -266,47 +276,54 @@ if (runInvalidWireRequest) {
                 outcome: rejectedWith422
                     ? "invalid-wire-rejected"
                     : "invalid-wire-unexpected-status",
-                modelId,
+                modelId: run.modelId,
                 httpRequests: invalidWireHttpRequests,
                 httpStatus,
                 usage: summarizeSystemOneUsage(attempts),
             }),
         );
-        if (!rejectedWith422) process.exitCode = 2;
+        return !rejectedWith422;
     }
-}
+};
 
-if (runInvalidAuth && process.exitCode !== 2) {
+/** A request with invalid credentials must be rejected; returns whether it was accepted. */
+const runInvalidAuthCheck = async (run: VerificationRun) => {
+    const { configuration } = run;
     const invalidProviderOptions =
-        "provider" in configuration
+        configuration.provider?.name === "cloudflare"
             ? {
                   provider: {
                       ...configuration.provider,
                       apiToken: "invalid-system-one-verification-token",
                   },
-                  fetch: globalThis.fetch,
+                  fetch: run.transport,
               }
             : {
                   apiKey: "invalid-system-one-verification-key",
-                  apiUrl: configuration.apiUrl,
-                  fetch: globalThis.fetch,
+                  ...(configuration.apiUrl === undefined
+                      ? {}
+                      : { apiUrl: configuration.apiUrl }),
+                  fetch: run.transport,
               };
     try {
         const invalidProvider = createSystemOneProvider(invalidProviderOptions);
-        const invalidResult = await invalidProvider.evaluate(request, context);
+        const invalidResult = await invalidProvider.evaluate(
+            VERIFICATION_REQUEST,
+            run.context,
+        );
         console.error(
             JSON.stringify({
                 outcome: "invalid-auth-unexpectedly-succeeded",
                 modelId: invalidResult.modelId,
             }),
         );
-        process.exitCode = 2;
+        return true;
     } catch (error) {
         console.log(
             JSON.stringify({
                 outcome: "invalid-auth-rejected",
-                modelId,
-                ...(diagnose
+                modelId: run.modelId,
+                ...(run.diagnose
                     ? {}
                     : {
                           error:
@@ -324,5 +341,59 @@ if (runInvalidAuth && process.exitCode !== 2) {
                     : {}),
             }),
         );
+        return false;
     }
-}
+};
+
+/**
+ * Runs the selected checks in order. The normal probe runs only without the
+ * invalid-request flags, and invalid authentication runs only if nothing failed.
+ */
+const runVerification = async (run: VerificationRun) => {
+    // Resolving the selection first requires the selected provider's credentials.
+    const selection = resolveSystemOneSelection(run.providerOptions);
+    let failed = false;
+    if (run.runNormalProbe) {
+        await runLocalInvalidCheck(run);
+        failed = (await runNormalProbe(run, selection.provider)) || failed;
+    }
+    if (run.runInvalidWireRequest) {
+        failed = (await runInvalidWireCheck(run)) || failed;
+    }
+    if (run.runInvalidAuth && !failed) {
+        failed = await runInvalidAuthCheck(run);
+    }
+    return failed;
+};
+
+const parsed = parseArguments(process.argv.slice(2));
+const providerId = parsed.modelId === "jev" ? "typesafe" : "cloudflare";
+const configuration = resolveApiConfig({
+    ...process.env,
+    NOULINT_PROVIDER: providerId,
+    ...(parsed.modelId === "jev"
+        ? {}
+        : { NOULINT_CLOUDFLARE_MODEL: parsed.modelId }),
+});
+const maxResponseBytes = resolveSystemOneBinding(parsed.modelId, {
+    providerId,
+}).capabilities.maxResponseBytes;
+const transport: Fetch = globalThis.fetch;
+const run: VerificationRun = {
+    ...parsed,
+    transport,
+    configuration,
+    providerOptions: {
+        ...configuration,
+        fetch: parsed.diagnose
+            ? diagnosticFetch(transport, maxResponseBytes)
+            : transport,
+    },
+    context: {
+        evaluationId: `system-one-verification-${Date.now()}`,
+        modelId: parsed.modelId,
+        usagePhase: "conformance",
+        ...(parsed.experimentalOptIn ? { experimentalOptIn: true } : {}),
+    },
+};
+if (await runVerification(run)) process.exitCode = 2;

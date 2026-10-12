@@ -65,14 +65,16 @@ export type ReviewableFiles = {
     skippedUnsupported: SkippedReviewFile[];
 };
 
+/** The identity bound to a path before it is read, or why it could not be captured. */
+export type ReviewFileIdentityCapture =
+    | { kind: "captured"; identity: ReviewFileIdentity | undefined }
+    | { kind: "failed"; message: string };
+
 export type ReviewFileCollectionDependencies = {
     readFile: ReviewFileReader;
     isSensitivePath: (path: string) => boolean;
     isGeneratedPath: (path: string) => boolean;
-    captureIdentity?: (
-        path: string,
-        cwd: string,
-    ) => ReviewFileIdentity | undefined;
+    captureIdentity?: (path: string, cwd: string) => ReviewFileIdentityCapture;
 };
 
 export type ReviewFileReadResult =

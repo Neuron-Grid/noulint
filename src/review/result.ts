@@ -1,6 +1,5 @@
 import {
     buildDetailReport,
-    buildPartitionReport,
     buildReviewReport,
     buildReviewUsageLines,
 } from "@/src/review/report.ts";
@@ -8,11 +7,7 @@ import type {
     ReviewDetailResult,
     ReviewDetailSelection,
 } from "@/src/type/review/details.ts";
-import type {
-    PartitionCounts,
-    ReviewOutput,
-    ReviewReport,
-} from "@/src/type/review/report.ts";
+import type { ReviewOutput, ReviewReport } from "@/src/type/review/report.ts";
 import type {
     ReviewResult,
     ReviewUsageBreakdown,
@@ -29,7 +24,8 @@ export type {
     ReviewUsageTotals,
 } from "@/src/type/review/result.ts";
 
-const writeToConsole: ReviewOutput = ({ channel, message }) => {
+/** Writes a report line through the matching console method. */
+export const writeToConsole: ReviewOutput = ({ channel, message }) => {
     console[channel](message);
 };
 
@@ -52,24 +48,6 @@ export const printReviewUsageSummary = (
 ) => {
     for (const line of buildReviewUsageLines(usage, "overall")) {
         write(line);
-    }
-};
-
-export const printPartitionSummary = (
-    counts: PartitionCounts,
-    write: ReviewOutput = writeToConsole,
-) => printReport(buildPartitionReport(counts), write);
-
-export const printPartitionScope = (
-    paths: readonly string[],
-    write: ReviewOutput = writeToConsole,
-) => {
-    write({
-        channel: "log",
-        message: `Project partition (${paths.length} file(s)):`,
-    });
-    for (const path of paths) {
-        write({ channel: "log", message: `  ${JSON.stringify(path)}` });
     }
 };
 

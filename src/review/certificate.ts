@@ -31,16 +31,8 @@ export const resolveCertificatePath = (root: string, path: string) => {
     return resolvedTarget;
 };
 
-/**
- * Publishes a validated certificate bundle as a new file, never overwriting an
- * existing destination. The final snapshot check runs after staging the bytes.
- * Path and parent replacement races are not an atomic filesystem audit transaction.
- */
-export const publishCertificates = (
-    path: string,
-    certificates: readonly MeceCertificate[],
-    beforePublish: () => void,
-) => {
+/** Serializes a bundle of verified certificates; a changed or unverified certificate throws. */
+const certificateBundleBytes = (certificates: readonly MeceCertificate[]) => {
     if (certificates.length === 0)
         throw new Error("No completed audit certificates to publish.");
     for (const certificate of certificates) {
@@ -57,66 +49,121 @@ export const publishCertificates = (
         kind: "noulint-mece-certificates",
         certificates,
     };
-    const bytes = `${JSON.stringify({ ...body, bundleHash: hashJson(body) }, null, 2)}\n`;
-    const temporaryDirectory = fs.mkdtempSync(
+    return `${JSON.stringify({ ...body, bundleHash: hashJson(body) }, null, 2)}\n`;
+};
+
+/** Creates a new private file and syncs the bytes before it becomes visible. */
+const writeNewSyncedFile = (path: string, bytes: string) => {
+    const descriptor = fs.openSync(path, "wx", 0o600);
+    try {
+        fs.writeFileSync(descriptor, bytes, "utf8");
+        fs.fsyncSync(descriptor);
+    } finally {
+        fs.closeSync(descriptor);
+    }
+};
+
+/**
+ * Removes a linked destination only while it is still the staged file and
+ * returns the failure to report: the original cause after a rollback, or why
+ * the destination could not be rolled back.
+ */
+const rollbackLinkedCertificate = (
+    staged: string,
+    destination: string,
+    cause: unknown,
+) => {
+    try {
+        const stagedIdentity = fs.lstatSync(staged, { bigint: true });
+        const linkedIdentity = fs.lstatSync(destination, { bigint: true });
+        if (
+            stagedIdentity.dev !== linkedIdentity.dev ||
+            stagedIdentity.ino !== linkedIdentity.ino
+        ) {
+            return new Error(
+                "Certificate publication rollback refused: destination identity changed after linking.",
+            );
+        }
+    } catch (rollbackError) {
+        return new Error(
+            `Certificate publication rollback failed: unable to verify destination identity (${String(rollbackError)}).`,
+        );
+    }
+    try {
+        fs.unlinkSync(destination);
+        return cause;
+    } catch (rollbackError) {
+        return new Error(
+            `Certificate publication rollback failed: ${String(rollbackError)}`,
+        );
+    }
+};
+
+/**
+ * Stages the bytes, checks the snapshot, links the staged file to the new
+ * destination, and checks the snapshot again. Any failure after linking rolls
+ * the link back.
+ */
+const linkStagedCertificate = (
+    destination: string,
+    stagingDirectory: string,
+    bytes: string,
+    beforePublish: () => void,
+): { published: true } | { published: false; error: unknown } => {
+    const staged = join(stagingDirectory, "certificate.json");
+    let linked = false;
+    try {
+        writeNewSyncedFile(staged, bytes);
+        beforePublish();
+        fs.linkSync(staged, destination);
+        linked = true;
+        beforePublish();
+        return { published: true };
+    } catch (error) {
+        return {
+            published: false,
+            error: linked
+                ? rollbackLinkedCertificate(staged, destination, error)
+                : error,
+        };
+    }
+};
+
+/** Removes the staging directory and returns any cleanup failure. */
+const removeStagingDirectory = (directory: string) => {
+    try {
+        fs.rmSync(directory, { recursive: true, force: true });
+        return undefined;
+    } catch (error) {
+        return error;
+    }
+};
+
+/**
+ * Publishes a validated certificate bundle as a new file, never overwriting an
+ * existing destination. The final snapshot check runs after staging the bytes.
+ * A publication failure takes precedence over a staging cleanup failure; after a
+ * successful publication, a cleanup failure is reported but keeps the artifact.
+ * Path and parent replacement races are not an atomic filesystem audit transaction.
+ */
+export const publishCertificates = (
+    path: string,
+    certificates: readonly MeceCertificate[],
+    beforePublish: () => void,
+) => {
+    const bytes = certificateBundleBytes(certificates);
+    const stagingDirectory = fs.mkdtempSync(
         join(dirname(path), ".noulint-certificate-"),
     );
-    const temporaryFile = join(temporaryDirectory, "certificate.json");
-    let published = false;
-    let failed = false;
-    let publicationError: unknown;
-    try {
-        const descriptor = fs.openSync(temporaryFile, "wx", 0o600);
-        try {
-            fs.writeFileSync(descriptor, bytes, "utf8");
-            fs.fsyncSync(descriptor);
-        } finally {
-            fs.closeSync(descriptor);
-        }
-        beforePublish();
-        fs.linkSync(temporaryFile, path);
-        published = true;
-        beforePublish();
-    } catch (error) {
-        failed = true;
-        publicationError = error;
-        if (published) {
-            try {
-                const staged = fs.lstatSync(temporaryFile, { bigint: true });
-                const linked = fs.lstatSync(path, { bigint: true });
-                if (staged.dev !== linked.dev || staged.ino !== linked.ino) {
-                    publicationError = new Error(
-                        "Certificate publication rollback refused: destination identity changed after linking.",
-                    );
-                } else {
-                    try {
-                        fs.unlinkSync(path);
-                        published = false;
-                    } catch (rollbackError) {
-                        publicationError = new Error(
-                            `Certificate publication rollback failed: ${String(rollbackError)}`,
-                        );
-                    }
-                }
-            } catch (rollbackError) {
-                publicationError = new Error(
-                    `Certificate publication rollback failed: unable to verify destination identity (${String(rollbackError)}).`,
-                );
-            }
-        }
-    }
-
-    let cleanupFailed = false;
-    try {
-        fs.rmSync(temporaryDirectory, { recursive: true, force: true });
-    } catch (error) {
-        if (published) {
-            cleanupFailed = true;
-        } else if (!failed) {
-            failed = true;
-            publicationError = error;
-        }
-    }
-    if (failed) throw publicationError;
-    return cleanupFailed ? "published-with-cleanup-failure" : "published";
+    const publication = linkStagedCertificate(
+        path,
+        stagingDirectory,
+        bytes,
+        beforePublish,
+    );
+    const cleanupError = removeStagingDirectory(stagingDirectory);
+    if (!publication.published) throw publication.error;
+    return cleanupError === undefined
+        ? "published"
+        : "published-with-cleanup-failure";
 };

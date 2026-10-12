@@ -8,6 +8,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { buildSourceContext } from "@/src/review/files.ts";
 import { buildLocationCandidates } from "@/src/review/locations.ts";
 import { runReview } from "@/src/review/review.ts";
 import { collectUnanchoredDiffPaths } from "@/src/review/source/git.ts";
@@ -507,6 +508,25 @@ test("an external diff driver is marked unanchorable during initial collection",
     });
 });
 
+test("a caller-supplied GIT_EXTERNAL_DIFF value marks detail diffs unanchored", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 2;\n");
+        expect(
+            collectReviewInput(cwd, "diff", {
+                details: 1,
+                gitExternalDiff: "true",
+            }).unanchoredDiffPaths,
+        ).toEqual(["tracked.ts"]);
+        expect(
+            collectReviewInput(cwd, "diff", {
+                completeContext: true,
+                details: 1,
+                gitExternalDiff: "true",
+            }).unanchoredDiffPaths,
+        ).toEqual([]);
+    });
+});
+
 test("detail snapshots retain raw diff mappings without further Git or file reads", () => {
     withTemporaryRepository((cwd) => {
         writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 2;\n");
@@ -539,6 +559,23 @@ test("detail snapshots retain raw diff mappings without further Git or file read
             unsupported: false,
         });
     });
+});
+
+test("files beyond the total context budget are marked truncated, never omitted", () => {
+    const file = (path: string, bytes: number) => ({
+        path,
+        content: Buffer.alloc(bytes, "a"),
+    });
+    expect(
+        buildSourceContext(
+            [file("a.ts", 4), file("b.ts", 4), file("c.ts", 0)],
+            { maxFileBytes: 8, maxTotalBytes: 4 },
+        ),
+    ).toEqual([
+        { path: "a.ts", content: "aaaa", truncated: false },
+        { path: "b.ts", content: "", truncated: true },
+        { path: "c.ts", content: "", truncated: false },
+    ]);
 });
 
 test("complete context retains source beyond the default byte limits", () => {

@@ -1,20 +1,15 @@
 import { resolveApiUrl } from "@/src/config/api-config.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
-import { parseStrictJson } from "@/src/review/providers/strict-json.ts";
 import {
     cloneAndFreezeSystemOneValue,
     hashSystemOneRequest,
     normalizeSystemOneResponse,
     reportedUsageFrom,
     SystemOneInputLimitError,
-    SystemOneProviderError,
     validateSystemOneRequest,
 } from "@/src/review/providers/system-one/core.ts";
-import {
-    fetchSystemOneResponse,
-    systemOneRetryDelayMs,
-    waitForSystemOneRetry,
-} from "@/src/review/providers/system-one/http.ts";
+import { exchangeSystemOneRequest } from "@/src/review/providers/system-one/exchange.ts";
+import { waitForSystemOneRetry } from "@/src/review/providers/system-one/http.ts";
 import type { TypeSafeClientOptions } from "@/src/type/review/request.ts";
 import type {
     SystemOneEvaluationContext,
@@ -22,7 +17,6 @@ import type {
     SystemOneProvider,
     SystemOneProviderModelBinding,
     SystemOneRequest,
-    SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
 import { SYSTEM_ONE_PROVIDER_DEFINITIONS } from "./system-one/catalog.ts";
 import { isTokenLimitPayload } from "./typesafe/input-limit.ts";
@@ -82,159 +76,49 @@ export const createTypeSafeSystemOneProvider = (
                     `Local request budget exceeded: ${budget.reasons.join(", ")}.`,
                     [],
                 );
-            const body = JSON.stringify({
-                model: requestedModel,
-                state: stableRequest.state,
-                questions: stableRequest.questions,
-            });
             const hashes = hashSystemOneRequest(
                 stableRequest,
                 stableContext.modelId,
             );
-            const usagePhase = stableContext.usagePhase ?? "evaluation";
-            const maxAttempts =
-                usagePhase === "conformance"
-                    ? 1
-                    : capabilities.retry.maxAttempts;
-            const usage: SystemOneUsageAttempt[] = [];
-
-            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-                let httpStatus = 0;
-                let headers = new Headers();
-                let reportedUsage: ReturnType<typeof reportedUsageFrom>;
-                try {
-                    const response = await fetchSystemOneResponse(
-                        requestFetch,
-                        endpoint,
-                        {
-                            method: "POST",
-                            headers: {
-                                Authorization: `Bearer ${options.apiKey}`,
-                                "Content-Type": "application/json",
-                                Accept: "application/json",
-                            },
-                            body,
-                        },
-                        capabilities,
-                    );
-                    httpStatus = response.status;
-                    headers = response.headers;
-                    let payload: unknown;
-                    try {
-                        const text = new TextDecoder("utf-8", {
-                            fatal: true,
-                        }).decode(response.bytes);
-                        payload = parseStrictJson(text);
-                    } catch {
-                        if (response.ok)
-                            throw new Error(
-                                "TypeSafe returned invalid UTF-8 or JSON.",
-                            );
-                        payload = undefined;
-                    }
-                    reportedUsage = reportedUsageFrom(payload);
-                    if (!response.ok) {
-                        const willRetry =
-                            capabilities.retry.statuses.some(
-                                (retryStatus) => retryStatus === httpStatus,
-                            ) && attempt < maxAttempts;
-                        usage.push({
-                            phase: usagePhase,
-                            attempt,
-                            retry: attempt > 1,
-                            outcome: "failed",
-                            httpStatus,
-                            usage: reportedUsage ?? { unit: "unknown" },
-                        });
-                        if (willRetry) {
-                            await waitForSystemOneRetry(
-                                systemOneRetryDelayMs(
-                                    headers,
-                                    attempt,
-                                    capabilities.retry,
-                                ),
-                            );
-                            continue;
-                        }
-                        if (isTokenLimitPayload(httpStatus, payload)) {
-                            throw new SystemOneInputLimitError(
-                                "TypeSafe rejected the request as over its input limit.",
-                                usage,
-                            );
-                        }
-                        throw new SystemOneProviderError(
-                            `TypeSafe request failed (HTTP ${httpStatus}).`,
-                            usage,
-                        );
-                    }
-
+            const exchange = await exchangeSystemOneRequest({
+                providerName: "TypeSafe",
+                url: endpoint,
+                bearerToken: options.apiKey,
+                body: JSON.stringify({
+                    model: requestedModel,
+                    state: stableRequest.state,
+                    questions: stableRequest.questions,
+                }),
+                usagePhase: stableContext.usagePhase ?? "evaluation",
+                capabilities,
+                fetch: requestFetch,
+                wait: waitForSystemOneRetry,
+                usageFrom: reportedUsageFrom,
+                inputLimitMessage: (httpStatus, payload) =>
+                    isTokenLimitPayload(httpStatus, payload)
+                        ? "TypeSafe rejected the request as over its input limit."
+                        : null,
+                accept: (payload) => {
                     const normalized = normalizeSystemOneResponse(
                         payload,
                         stableRequest,
                         binding.responseModel,
                     );
-                    usage.push({
-                        phase: usagePhase,
-                        attempt,
-                        retry: attempt > 1,
-                        outcome: "succeeded",
-                        httpStatus,
-                        usage: normalized.usage,
-                    });
-                    return {
-                        providerId: "typesafe",
-                        modelId: stableContext.modelId,
-                        requestedModel,
-                        reportedModel: normalized.reportedModel,
-                        capabilityVersion: capabilities.capabilityVersion,
-                        questionIds: Object.keys(stableRequest.questions),
-                        answers: normalized.answers,
-                        usage,
-                        hashes,
-                        context: stableContext,
-                    };
-                } catch (error) {
-                    if (error instanceof SystemOneProviderError) throw error;
-                    const status =
-                        error instanceof Error &&
-                        "status" in error &&
-                        typeof error.status === "number"
-                            ? error.status
-                            : httpStatus;
-                    const willRetry =
-                        capabilities.retry.statuses.some(
-                            (retryStatus) => retryStatus === status,
-                        ) && attempt < maxAttempts;
-                    usage.push({
-                        phase: usagePhase,
-                        attempt,
-                        retry: attempt > 1,
-                        outcome: status === 0 ? "unknown" : "failed",
-                        httpStatus: status,
-                        usage: reportedUsage ?? { unit: "unknown" },
-                    });
-                    if (willRetry) {
-                        await waitForSystemOneRetry(
-                            systemOneRetryDelayMs(
-                                headers,
-                                attempt,
-                                capabilities.retry,
-                            ),
-                        );
-                        continue;
-                    }
-                    throw new SystemOneProviderError(
-                        status === 0
-                            ? "TypeSafe request failed or timed out."
-                            : `TypeSafe response was invalid (HTTP ${status}).`,
-                        usage,
-                    );
-                }
-            }
-            throw new SystemOneProviderError(
-                "TypeSafe retry budget was exhausted.",
-                usage,
-            );
+                    return { usage: normalized.usage, value: normalized };
+                },
+            });
+            return {
+                providerId: "typesafe",
+                modelId: stableContext.modelId,
+                requestedModel,
+                reportedModel: exchange.value.reportedModel,
+                capabilityVersion: capabilities.capabilityVersion,
+                questionIds: Object.keys(stableRequest.questions),
+                answers: exchange.value.answers,
+                usage: exchange.usage,
+                hashes,
+                context: stableContext,
+            };
         },
     };
     return provider;

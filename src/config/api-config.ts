@@ -1,4 +1,5 @@
 import type {
+    ApiKeyEnvironmentVariable,
     ResolvedReviewProvider,
     ReviewConnectionOptions,
     ReviewProvider,
@@ -63,86 +64,6 @@ export const resolveApiUrl = (apiUrl?: string) => {
     return parsedUrl.href.replace(/\/+$/u, "");
 };
 
-const resolveCloudflareApiConfig = (environment: NodeJS.ProcessEnv) => {
-    if (
-        environment["NOULINT_API_URL"] !== undefined ||
-        environment["NOULINT_API_KEY"] !== undefined
-    ) {
-        throw new Error(
-            "Cloudflare cannot be combined with NOULINT_API_URL or NOULINT_API_KEY.",
-        );
-    }
-    const accountId = resolveCloudflareAccountId(
-        environment["CLOUDFLARE_ACCOUNT_ID"],
-    );
-    const apiToken = environment["CLOUDFLARE_API_TOKEN"]?.trim();
-    return {
-        apiKey: undefined,
-        provider: {
-            name: "cloudflare" as const,
-            ...(accountId === undefined ? {} : { accountId }),
-            ...(apiToken === undefined ? {} : { apiToken }),
-            model: resolveClefModel(environment["NOULINT_CLOUDFLARE_MODEL"]),
-        } satisfies ReviewProvider,
-    };
-};
-
-const resolveTypesafeApiConfig = (environment: NodeJS.ProcessEnv) => {
-    const customApiUrl = environment["NOULINT_API_URL"];
-
-    if (customApiUrl !== undefined) {
-        return {
-            apiKey: environment["NOULINT_API_KEY"]?.trim(),
-            apiKeyEnvironmentVariable: "NOULINT_API_KEY" as const,
-            apiUrl: resolveApiUrl(customApiUrl),
-        };
-    }
-
-    if (environment["NOULINT_API_KEY"]?.trim()) {
-        throw new Error(
-            "Invalid API configuration. NOULINT_API_KEY requires NOULINT_API_URL.",
-        );
-    }
-
-    return {
-        apiKey: environment["TYPESAFE_API_KEY"]?.trim(),
-        apiKeyEnvironmentVariable: "TYPESAFE_API_KEY" as const,
-        apiUrl: DEFAULT_API_URL,
-    };
-};
-
-const apiConfigResolvers: Record<
-    ReviewProvider["name"],
-    (environment: NodeJS.ProcessEnv) =>
-        | {
-              apiKey: undefined;
-              apiKeyEnvironmentVariable?: never;
-              apiUrl?: never;
-              provider: ReviewProvider;
-          }
-        | {
-              apiKey: string | undefined;
-              apiKeyEnvironmentVariable: NonNullable<
-                  ReviewConnectionOptions["apiKeyEnvironmentVariable"]
-              >;
-              apiUrl: string;
-              provider?: never;
-          }
-> = {
-    typesafe: resolveTypesafeApiConfig,
-    cloudflare: resolveCloudflareApiConfig,
-};
-
-export const resolveApiConfig = (environment: NodeJS.ProcessEnv) => {
-    const provider = environment["NOULINT_PROVIDER"] ?? "typesafe";
-    if (provider !== "typesafe" && provider !== "cloudflare") {
-        throw new Error(
-            "Invalid NOULINT_PROVIDER. Use typesafe or cloudflare.",
-        );
-    }
-    return apiConfigResolvers[provider](environment);
-};
-
 export const resolveCloudflareAccountId = (value?: string) => {
     const accountId = value?.trim();
     if (!accountId) return undefined;
@@ -163,44 +84,78 @@ export const resolveClefModel = (model: string = "clef") => {
     return model;
 };
 
+type TypesafeProvider = Extract<ReviewProvider, { name: "typesafe" }>;
+type CloudflareProvider = Extract<ReviewProvider, { name: "cloudflare" }>;
+
+/**
+ * Normalizes the two accepted option forms to one provider request. Legacy
+ * top-level `apiKey`/`apiUrl` options are the TypeSafe provider; they cannot be
+ * combined with an explicit provider object.
+ */
+const requestedProvider = (
+    options: ReviewConnectionOptions,
+): {
+    provider: ReviewProvider;
+    apiKeyEnvironmentVariable?: ApiKeyEnvironmentVariable;
+} => {
+    const { provider, apiKey, apiUrl, apiKeyEnvironmentVariable } = options;
+    if (provider === undefined) {
+        return {
+            provider: {
+                name: "typesafe",
+                ...(apiKey === undefined ? {} : { apiKey }),
+                ...(apiUrl === undefined ? {} : { apiUrl }),
+            },
+            ...(apiKeyEnvironmentVariable === undefined
+                ? {}
+                : { apiKeyEnvironmentVariable }),
+        };
+    }
+    if (
+        apiKey !== undefined ||
+        apiUrl !== undefined ||
+        apiKeyEnvironmentVariable !== undefined
+    ) {
+        throw new Error(
+            "Do not combine provider options with legacy apiKey, apiUrl, or apiKeyEnvironmentVariable.",
+        );
+    }
+    return { provider };
+};
+
+const resolveTypesafeProvider = (
+    provider: TypesafeProvider,
+    apiKeyEnvironmentVariable: ApiKeyEnvironmentVariable | undefined,
+): ResolvedReviewProvider => ({
+    name: "typesafe",
+    apiKey: provider.apiKey?.trim(),
+    apiUrl: resolveApiUrl(provider.apiUrl),
+    apiKeyEnvironmentVariable:
+        apiKeyEnvironmentVariable ??
+        (provider.apiUrl === undefined
+            ? "TYPESAFE_API_KEY"
+            : "NOULINT_API_KEY"),
+});
+
+const resolveCloudflareProvider = (
+    provider: CloudflareProvider,
+): ResolvedReviewProvider => ({
+    name: "cloudflare",
+    accountId: resolveCloudflareAccountId(provider.accountId),
+    apiToken: provider.apiToken?.trim(),
+    model: resolveClefModel(provider.model),
+});
+
 /** Resolves explicit provider options without reading process environment or requiring credentials. */
 export const resolveReviewProvider = (options: ReviewConnectionOptions) => {
-    const { provider, apiKey, apiUrl, apiKeyEnvironmentVariable } = options;
-    if (provider !== undefined) {
-        if (
-            apiKey !== undefined ||
-            apiUrl !== undefined ||
-            apiKeyEnvironmentVariable !== undefined
-        ) {
-            throw new Error(
-                "Do not combine provider options with legacy apiKey, apiUrl, or apiKeyEnvironmentVariable.",
-            );
-        }
-        if (provider.name === "cloudflare") {
-            return {
-                name: "cloudflare",
-                accountId: resolveCloudflareAccountId(provider.accountId),
-                apiToken: provider.apiToken?.trim(),
-                model: resolveClefModel(provider.model),
-            } satisfies ResolvedReviewProvider;
-        }
-        if (provider.name !== "typesafe") {
-            throw new Error(
-                "Invalid review provider. Use typesafe or cloudflare.",
-            );
-        }
+    const { provider, apiKeyEnvironmentVariable } = requestedProvider(options);
+    if (provider.name === "cloudflare") {
+        return resolveCloudflareProvider(provider);
     }
-    const selectedUrl = provider?.apiUrl ?? apiUrl;
-    return {
-        name: "typesafe",
-        apiKey: (provider?.apiKey ?? apiKey)?.trim(),
-        apiUrl: resolveApiUrl(selectedUrl),
-        apiKeyEnvironmentVariable:
-            apiKeyEnvironmentVariable ??
-            (selectedUrl === undefined
-                ? "TYPESAFE_API_KEY"
-                : "NOULINT_API_KEY"),
-    } satisfies ResolvedReviewProvider;
+    if (provider.name !== "typesafe") {
+        throw new Error("Invalid review provider. Use typesafe or cloudflare.");
+    }
+    return resolveTypesafeProvider(provider, apiKeyEnvironmentVariable);
 };
 
 /** Requires only the selected provider's credentials, immediately before a review is sent. */

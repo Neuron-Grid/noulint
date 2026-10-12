@@ -2,12 +2,13 @@ import { classify } from "@/src/review/analysis.ts";
 import { hash, hashJson } from "@/src/review/audit/value.ts";
 import type { createReviewRequest } from "@/src/review/client.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
-import { assertReviewSnapshotUnchanged } from "@/src/review/snapshot.ts";
+import { reviewSnapshotsMatch } from "@/src/review/snapshot.ts";
 import type {
     ReviewDetailScope,
     ReviewDetailTarget,
 } from "@/src/type/review/details.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
+import type { ReviewSourceSnapshot } from "@/src/type/review/source.ts";
 
 type DetailCertificateQuestion = {
     id: string;
@@ -16,6 +17,11 @@ type DetailCertificateQuestion = {
         target: ReviewDetailTarget;
     };
 };
+
+type DetailInput = ReviewDetailScope["input"];
+type DetailResponse = Awaited<
+    ReturnType<ReturnType<typeof createReviewRequest>>
+>;
 
 const hasExactUniqueStrings = (
     actual: readonly string[],
@@ -29,297 +35,317 @@ const hasExactUniqueStrings = (
     );
 };
 
-export const hasCompleteReviewSnapshot = (
-    input: ReviewDetailScope["input"],
-) => {
-    try {
-        const snapshot = input.snapshot;
-        if (snapshot === undefined) return false;
-        assertReviewSnapshotUnchanged(input, input);
+const byteLengthOf = (content: string) =>
+    new TextEncoder().encode(content).byteLength;
 
-        const contextPaths = input.sourceContext.map(({ path }) => path);
-        const snapshotFilePaths = snapshot.files.map(({ path }) => path);
-        const classifiedSnapshotPaths = [
-            ...snapshotFilePaths,
-            ...snapshot.exclusions.map(({ path }) => path),
-        ];
-        const sensitivePaths = snapshot.exclusions
-            .filter(({ reason }) => reason === "sensitive")
-            .map(({ path }) => path);
-        const generatedPaths = snapshot.exclusions
-            .filter(
-                ({ reason }) => reason === "generated" || reason === "binary",
-            )
-            .map(({ path }) => path);
-        const exclusionsAreExplained = snapshot.exclusions.every(
-            (exclusion) => {
-                switch (exclusion.reason) {
-                    case "gitignore":
-                        return (
-                            exclusion.policy !== undefined &&
-                            exclusion.policy.source.trim().length > 0 &&
-                            Number.isSafeInteger(exclusion.policy.line) &&
-                            exclusion.policy.line > 0 &&
-                            exclusion.policy.pattern.trim().length > 0
-                        );
-                    case "sensitive":
-                        return input.skippedSensitive.includes(exclusion.path);
-                    case "generated":
-                    case "binary":
-                        return input.skippedGenerated.includes(exclusion.path);
-                    case "diff-only":
-                        return (
-                            input.source !== "project" &&
-                            input.changedPaths.includes(exclusion.path)
-                        );
-                    case "unsupported":
-                    case "read-error":
-                        return false;
-                    default:
-                        return false;
-                }
-            },
-        );
-        if (
-            snapshot.source !== input.source ||
-            snapshot.diffHash !== hash(input.diff) ||
-            !exclusionsAreExplained ||
-            input.skippedUnsupported.length > 0 ||
-            !hasExactUniqueStrings(input.skippedSensitive, sensitivePaths) ||
-            !hasExactUniqueStrings(input.skippedGenerated, generatedPaths) ||
-            input.sourceContext.some(({ truncated }) => truncated) ||
-            !hasExactUniqueStrings(input.reviewablePaths, contextPaths) ||
-            !hasExactUniqueStrings(snapshotFilePaths, contextPaths) ||
-            !hasExactUniqueStrings(
-                classifiedSnapshotPaths,
-                snapshot.expectedSources,
-            ) ||
-            input.changedPaths.some(
-                (path) => !snapshot.expectedSources.includes(path),
-            ) ||
-            new Set(input.changedPaths).size !== input.changedPaths.length
-        ) {
-            return false;
-        }
-
-        const snapshotFileByPath = new Map(
-            snapshot.files.map((file) => [file.path, file]),
-        );
-        for (const file of input.sourceContext) {
-            if (
-                snapshotFileByPath.get(file.path)?.contentHash !==
-                hash(file.content)
-            ) {
+/** Every exclusion must have a reason that the collected input explains. */
+const exclusionsAreExplained = (
+    input: DetailInput,
+    snapshot: ReviewSourceSnapshot,
+) =>
+    snapshot.exclusions.every((exclusion) => {
+        switch (exclusion.reason) {
+            case "gitignore":
+                return (
+                    exclusion.policy !== undefined &&
+                    exclusion.policy.source.trim().length > 0 &&
+                    Number.isSafeInteger(exclusion.policy.line) &&
+                    exclusion.policy.line > 0 &&
+                    exclusion.policy.pattern.trim().length > 0
+                );
+            case "sensitive":
+                return input.skippedSensitive.includes(exclusion.path);
+            case "generated":
+            case "binary":
+                return input.skippedGenerated.includes(exclusion.path);
+            case "diff-only":
+                return (
+                    input.source !== "project" &&
+                    input.changedPaths.includes(exclusion.path)
+                );
+            case "unsupported":
+            case "read-error":
                 return false;
-            }
+            default:
+                return false;
         }
-        return true;
-    } catch {
-        return false;
-    }
+    });
+
+/** Snapshot classifications, skip lists, and full untruncated context must agree exactly. */
+const snapshotClassifiesInput = (
+    input: DetailInput,
+    snapshot: ReviewSourceSnapshot,
+) => {
+    const contextPaths = input.sourceContext.map(({ path }) => path);
+    const snapshotFilePaths = snapshot.files.map(({ path }) => path);
+    const exclusionPaths = (reasons: readonly string[]) =>
+        snapshot.exclusions
+            .filter(({ reason }) => reasons.includes(reason))
+            .map(({ path }) => path);
+    return (
+        snapshot.source === input.source &&
+        snapshot.diffHash === hash(input.diff) &&
+        exclusionsAreExplained(input, snapshot) &&
+        input.skippedUnsupported.length === 0 &&
+        hasExactUniqueStrings(
+            input.skippedSensitive,
+            exclusionPaths(["sensitive"]),
+        ) &&
+        hasExactUniqueStrings(
+            input.skippedGenerated,
+            exclusionPaths(["generated", "binary"]),
+        ) &&
+        !input.sourceContext.some(({ truncated }) => truncated) &&
+        hasExactUniqueStrings(input.reviewablePaths, contextPaths) &&
+        hasExactUniqueStrings(snapshotFilePaths, contextPaths) &&
+        hasExactUniqueStrings(
+            [
+                ...snapshotFilePaths,
+                ...snapshot.exclusions.map(({ path }) => path),
+            ],
+            snapshot.expectedSources,
+        ) &&
+        input.changedPaths.every((path) =>
+            snapshot.expectedSources.includes(path),
+        ) &&
+        new Set(input.changedPaths).size === input.changedPaths.length
+    );
+};
+
+/** Each context file's content must hash to its snapshot record. */
+const contextMatchesSnapshotHashes = (
+    input: DetailInput,
+    snapshot: ReviewSourceSnapshot,
+) => {
+    const snapshotFileByPath = new Map(
+        snapshot.files.map((file) => [file.path, file]),
+    );
+    return input.sourceContext.every(
+        (file) =>
+            snapshotFileByPath.get(file.path)?.contentHash ===
+            hash(file.content),
+    );
+};
+
+/** Whether the input carries an unaltered snapshot that classifies all of its sources exactly. */
+export const hasCompleteReviewSnapshot = (input: DetailInput) => {
+    const snapshot = input.snapshot;
+    return (
+        snapshot !== undefined &&
+        reviewSnapshotsMatch(input, input) &&
+        snapshotClassifiesInput(input, snapshot) &&
+        contextMatchesSnapshotHashes(input, snapshot)
+    );
+};
+
+/** The manifest's actual sources must be exactly the input's context files. */
+const actualSourcesMatchInput = (
+    certificate: MeceCertificate,
+    input: DetailInput,
+) => {
+    const actualSources = certificate.snapshotManifest.actualSources;
+    const actualByPath = new Map(
+        actualSources.map((source) => [source.path, source]),
+    );
+    return (
+        hasExactUniqueStrings(
+            actualSources.map(({ path }) => path),
+            input.sourceContext.map(({ path }) => path),
+        ) &&
+        input.sourceContext.every((file) => {
+            const actual = actualByPath.get(file.path);
+            return (
+                actual?.id === `file:${file.path}` &&
+                actual.byteLength === byteLengthOf(file.content) &&
+                actual.contentHash === hash(file.content) &&
+                actual.truncated === file.truncated
+            );
+        })
+    );
+};
+
+/** The manifest's paths, exclusions, snapshot, diff, and own hash must match the input. */
+const manifestRecordsInput = (
+    certificate: MeceCertificate,
+    input: DetailInput,
+    snapshot: ReviewSourceSnapshot,
+) => {
+    const sourceManifest = certificate.snapshotManifest;
+    const expectedDiff =
+        input.source === "project"
+            ? null
+            : {
+                  byteLength: byteLengthOf(input.diff),
+                  contentHash: hash(input.diff),
+              };
+    const { hash: sourceManifestHash, ...sourceManifestBody } = sourceManifest;
+    return (
+        hasExactUniqueStrings(
+            sourceManifest.expectedSources,
+            snapshot.expectedSources,
+        ) &&
+        hasExactUniqueStrings(
+            sourceManifest.changedPaths,
+            input.changedPaths,
+        ) &&
+        hashJson(sourceManifest.exclusions) ===
+            hashJson(
+                snapshot.exclusions.map(({ path, reason }) => ({
+                    path,
+                    reason,
+                })),
+            ) &&
+        sourceManifest.source === input.source &&
+        sourceManifest.snapshotHash === snapshot.hash &&
+        certificate.snapshotHash === snapshot.hash &&
+        hashJson(sourceManifest.snapshot) === hashJson(snapshot) &&
+        hashJson(sourceManifest.diff) === hashJson(expectedDiff) &&
+        sourceManifestHash === hashJson(sourceManifestBody)
+    );
+};
+
+/** Every context plan must require and include each input source as one whole, hashed chunk. */
+const contextPlansCoverInput = (
+    certificate: MeceCertificate,
+    input: DetailInput,
+) => {
+    const sourceById = new Map<
+        string,
+        { path: string | null; content: string }
+    >([
+        ...(input.source === "project"
+            ? []
+            : [["diff", { path: null, content: input.diff }] as const]),
+        ...input.sourceContext.map(
+            (file) =>
+                [
+                    `file:${file.path}`,
+                    { path: file.path, content: file.content },
+                ] as const,
+        ),
+    ]);
+    const expectedSourceIds = [...sourceById.keys()];
+    const expectedRequiredSources = [
+        ...input.sourceContext.map(({ path }) => path),
+        ...(input.source === "project" ? [] : ["@diff"]),
+    ];
+    const plans = certificate.contextPlans;
+    const coversSources = (plan: (typeof plans)[number]) => {
+        const chunkBytes = plan.includedChunks.map((chunk) => {
+            const source = sourceById.get(chunk.sourceId);
+            if (source === undefined) return null;
+            const byteLength = byteLengthOf(source.content);
+            return chunk.path === source.path &&
+                chunk.startByte === 0 &&
+                chunk.endByte === byteLength &&
+                chunk.byteLength === byteLength &&
+                chunk.contentHash === hash(source.content)
+                ? byteLength
+                : null;
+        });
+        if (chunkBytes.some((bytes) => bytes === null)) return false;
+        const coveredBytes = chunkBytes.reduce<number>(
+            (total, bytes) => total + (bytes ?? 0),
+            0,
+        );
+        return (
+            plan.missingSources.length === 0 &&
+            plan.byteCoverage.complete &&
+            hasExactUniqueStrings(
+                plan.requiredSources,
+                expectedRequiredSources,
+            ) &&
+            hasExactUniqueStrings(plan.sourceIds, expectedSourceIds) &&
+            hasExactUniqueStrings(
+                plan.includedChunks.map(({ sourceId }) => sourceId),
+                expectedSourceIds,
+            ) &&
+            plan.byteCoverage.coveredBytes === coveredBytes &&
+            plan.byteCoverage.totalBytes === coveredBytes
+        );
+    };
+    return (
+        hasExactUniqueStrings(
+            plans.map(({ questionId }) => questionId),
+            certificate.questionDefinitions.map(({ id }) => id),
+        ) && plans.every(coversSources)
+    );
 };
 
 const sourceManifestMatchesInput = (
     certificate: MeceCertificate,
-    input: ReviewDetailScope["input"],
+    input: DetailInput,
 ) => {
-    try {
-        const snapshot = input.snapshot;
-        if (snapshot === undefined || !hasCompleteReviewSnapshot(input))
-            return false;
-
-        const changedPaths = input.changedPaths;
-        const expectedSources = snapshot.expectedSources;
-
-        const expectedActualSources = input.sourceContext.map((file) => ({
-            id: `file:${file.path}`,
-            path: file.path,
-            byteLength: new TextEncoder().encode(file.content).byteLength,
-            contentHash: hash(file.content),
-            truncated: file.truncated,
-        }));
-        const sourceManifest = certificate.snapshotManifest;
-        const actualSources = sourceManifest.actualSources;
-        if (
-            !hasExactUniqueStrings(
-                actualSources.map(({ path }) => path),
-                expectedActualSources.map(({ path }) => path),
-            )
-        ) {
-            return false;
-        }
-        const actualByPath = new Map(
-            actualSources.map((source) => [source.path, source]),
-        );
-        for (const expected of expectedActualSources) {
-            const actual = actualByPath.get(expected.path);
-            if (
-                actual?.id !== expected.id ||
-                actual.byteLength !== expected.byteLength ||
-                actual.contentHash !== expected.contentHash ||
-                actual.truncated !== expected.truncated
-            ) {
-                return false;
-            }
-        }
-
-        const expectedDiff =
-            input.source === "project"
-                ? null
-                : {
-                      byteLength: new TextEncoder().encode(input.diff)
-                          .byteLength,
-                      contentHash: hash(input.diff),
-                  };
-        const { hash: sourceManifestHash, ...sourceManifestBody } =
-            sourceManifest;
-        const expectedExclusions = snapshot.exclusions.map(
-            ({ path, reason }) => ({
-                path,
-                reason,
-            }),
-        );
-        if (
-            !hasExactUniqueStrings(
-                sourceManifest.expectedSources,
-                expectedSources,
-            ) ||
-            !hasExactUniqueStrings(sourceManifest.changedPaths, changedPaths) ||
-            hashJson(sourceManifest.exclusions) !==
-                hashJson(expectedExclusions) ||
-            sourceManifest.source !== input.source ||
-            sourceManifest.snapshotHash !== snapshot.hash ||
-            certificate.snapshotHash !== snapshot.hash ||
-            hashJson(sourceManifest.snapshot) !== hashJson(snapshot) ||
-            hashJson(sourceManifest.diff) !== hashJson(expectedDiff) ||
-            sourceManifestHash !== hashJson(sourceManifestBody)
-        ) {
-            return false;
-        }
-
-        const sourceById = new Map<
-            string,
-            { path: string | null; content: string }
-        >();
-        if (input.source !== "project") {
-            sourceById.set("diff", { path: null, content: input.diff });
-        }
-        for (const file of input.sourceContext) {
-            sourceById.set(`file:${file.path}`, {
-                path: file.path,
-                content: file.content,
-            });
-        }
-        const expectedSourceIds = [...sourceById.keys()];
-        const expectedRequiredSources = [
-            ...input.sourceContext.map(({ path }) => path),
-            ...(input.source === "project" ? [] : ["@diff"]),
-        ];
-        const plans = certificate.contextPlans;
-        if (
-            !hasExactUniqueStrings(
-                plans.map(({ questionId }) => questionId),
-                certificate.questionDefinitions.map(({ id }) => id),
-            )
-        ) {
-            return false;
-        }
-        for (const plan of plans) {
-            if (
-                plan.missingSources.length > 0 ||
-                !plan.byteCoverage.complete ||
-                !hasExactUniqueStrings(
-                    plan.requiredSources,
-                    expectedRequiredSources,
-                ) ||
-                !hasExactUniqueStrings(plan.sourceIds, expectedSourceIds) ||
-                !hasExactUniqueStrings(
-                    plan.includedChunks.map(({ sourceId }) => sourceId),
-                    expectedSourceIds,
-                )
-            ) {
-                return false;
-            }
-            let coveredBytes = 0;
-            for (const chunk of plan.includedChunks) {
-                const source = sourceById.get(chunk.sourceId);
-                if (source === undefined) return false;
-                const byteLength = new TextEncoder().encode(
-                    source.content,
-                ).byteLength;
-                if (
-                    chunk.path !== source.path ||
-                    chunk.startByte !== 0 ||
-                    chunk.endByte !== byteLength ||
-                    chunk.byteLength !== byteLength ||
-                    chunk.contentHash !== hash(source.content)
-                ) {
-                    return false;
-                }
-                coveredBytes += byteLength;
-            }
-            if (
-                plan.byteCoverage.coveredBytes !== coveredBytes ||
-                plan.byteCoverage.totalBytes !== coveredBytes
-            ) {
-                return false;
-            }
-        }
-        return true;
-    } catch {
-        return false;
-    }
+    const snapshot = input.snapshot;
+    return (
+        snapshot !== undefined &&
+        hasCompleteReviewSnapshot(input) &&
+        actualSourcesMatchInput(certificate, input) &&
+        manifestRecordsInput(certificate, input, snapshot) &&
+        contextPlansCoverInput(certificate, input)
+    );
 };
 
-export const validateDetailCertificate = (
-    response: Awaited<ReturnType<ReturnType<typeof createReviewRequest>>>,
-    scope: ReviewDetailScope,
-    batch: readonly DetailCertificateQuestion[],
+/** A detail certificate must answer exactly the requested questions, once per partition pair. */
+const detailCoverageMismatch = (
+    certificate: MeceCertificate,
+    response: DetailResponse,
+    expectedQuestionIds: readonly string[],
 ) => {
-    const certificate = response.certificate;
-    if (certificate === undefined) {
-        throw new Error("Detail evaluation has no canonical certificate.");
-    }
-    const expectedQuestionIds = batch.map(({ id }) => id);
-    const definitionIds = certificate.questionDefinitions.map(({ id }) => id);
     const questionIdByObligation = new Map(
         certificate.obligations.map(({ id, questionId }) => [id, questionId]),
     );
-    const aggregatedByQuestionId = new Map(
-        certificate.aggregation.results.map((result) => [
-            questionIdByObligation.get(result.obligationId) ?? "",
-            result,
-        ]),
-    );
-    const evaluationQuestionIds = [
-        ...new Set(certificate.evaluations.map(({ questionId }) => questionId)),
-    ];
     // An anchored question can be evaluated in more than one partition, but
     // each (obligation, partition) pair must occur exactly once.
     const evaluationPairs = certificate.evaluations.map(
         ({ obligationId, partitionId }) =>
             `${obligationId}\u0000${partitionId}`,
     );
-    const answerIds = Object.keys(response.answers);
     if (
         new Set(evaluationPairs).size !== evaluationPairs.length ||
-        !hasExactUniqueStrings(definitionIds, expectedQuestionIds) ||
-        !hasExactUniqueStrings(evaluationQuestionIds, expectedQuestionIds) ||
         !hasExactUniqueStrings(
-            [...aggregatedByQuestionId.keys()],
+            certificate.questionDefinitions.map(({ id }) => id),
             expectedQuestionIds,
         ) ||
-        !hasExactUniqueStrings(answerIds, expectedQuestionIds) ||
+        !hasExactUniqueStrings(
+            [
+                ...new Set(
+                    certificate.evaluations.map(({ questionId }) => questionId),
+                ),
+            ],
+            expectedQuestionIds,
+        ) ||
+        !hasExactUniqueStrings(
+            [
+                ...new Set(
+                    certificate.aggregation.results.map(
+                        (result) =>
+                            questionIdByObligation.get(result.obligationId) ??
+                            "",
+                    ),
+                ),
+            ],
+            expectedQuestionIds,
+        ) ||
+        !hasExactUniqueStrings(
+            Object.keys(response.answers),
+            expectedQuestionIds,
+        ) ||
         !hasExactUniqueStrings(
             certificate.contextPlans.map(({ questionId }) => questionId),
             expectedQuestionIds,
         )
     ) {
-        throw new Error(
-            "Detail certificate does not exactly cover its requested questions.",
-        );
+        return "Detail certificate does not exactly cover its requested questions.";
     }
+    return null;
+};
 
+/** The certificate must be verified, self-consistent, and bound to the detail input's sources. */
+const detailIntegrityMismatch = (
+    certificate: MeceCertificate,
+    input: DetailInput,
+) => {
     const { certificateHash, ...certificateBody } = certificate;
     if (
         certificateHash !== hashJson(certificateBody) ||
@@ -330,59 +356,98 @@ export const validateDetailCertificate = (
             certificate.ruleManifestHash ||
         certificate.integrity.questionManifestHash !==
             certificate.questionManifestHash ||
-        !sourceManifestMatchesInput(certificate, scope.input)
+        !sourceManifestMatchesInput(certificate, input)
     ) {
-        throw new Error(
-            "Detail certificate integrity or source identity is invalid.",
-        );
+        return "Detail certificate integrity or source identity is invalid.";
     }
+    return null;
+};
 
-    const definitionsById = new Map(
-        certificate.questionDefinitions.map((definition) => [
-            definition.id,
-            definition,
-        ]),
+/** Each answer must be the classified maximum of its question's answered partition evaluations. */
+const detailAnswerMismatch = (
+    certificate: MeceCertificate,
+    response: DetailResponse,
+    question: DetailCertificateQuestion,
+) => {
+    const definition = certificate.questionDefinitions.find(
+        ({ id }) => id === question.id,
     );
-    for (const question of batch) {
-        const definition = definitionsById.get(question.id);
-        const aggregated = aggregatedByQuestionId.get(question.id);
-        const probability = response.answers[question.id]?.noul;
-        const evaluations = certificate.evaluations.filter(
-            (evaluation) => evaluation.questionId === question.id,
-        );
-        const evaluatedProbabilities = evaluations.flatMap((evaluation) =>
-            evaluation.questionState === "answered" &&
-            evaluation.status === classify(evaluation.probability)
-                ? [evaluation.probability]
-                : [],
-        );
-        if (
-            definition === undefined ||
-            definition.version !== 1 ||
-            definition.hash !==
-                hashJson({
-                    id: question.id,
-                    version: 1,
-                    question: question.question,
-                }) ||
-            definition.parentRule.id !== question.work.target.row.rule ||
-            definition.parentRule.version !== 1 ||
-            aggregated === undefined ||
-            evaluations.length === 0 ||
-            evaluatedProbabilities.length !== evaluations.length ||
-            aggregated.partitionCount !== evaluations.length ||
-            aggregated.probability !== Math.max(...evaluatedProbabilities) ||
-            typeof probability !== "number" ||
-            !Number.isFinite(probability) ||
-            probability < 0 ||
-            probability > 1 ||
-            aggregated.probability !== probability ||
-            aggregated.status !== classify(probability)
-        ) {
-            throw new Error(
-                "Detail answer does not match its canonical question evaluation.",
-            );
-        }
+    const obligationIds = new Set(
+        certificate.obligations
+            .filter(({ questionId }) => questionId === question.id)
+            .map(({ id }) => id),
+    );
+    const aggregated = certificate.aggregation.results.findLast(
+        ({ obligationId }) => obligationIds.has(obligationId),
+    );
+    const probability = response.answers[question.id]?.noul;
+    const evaluations = certificate.evaluations.filter(
+        (evaluation) => evaluation.questionId === question.id,
+    );
+    const evaluatedProbabilities = evaluations.flatMap((evaluation) =>
+        evaluation.questionState === "answered" &&
+        evaluation.status === classify(evaluation.probability)
+            ? [evaluation.probability]
+            : [],
+    );
+    if (
+        definition === undefined ||
+        definition.version !== 1 ||
+        definition.hash !==
+            hashJson({
+                id: question.id,
+                version: 1,
+                question: question.question,
+            }) ||
+        definition.parentRule.id !== question.work.target.row.rule ||
+        definition.parentRule.version !== 1 ||
+        aggregated === undefined ||
+        evaluations.length === 0 ||
+        evaluatedProbabilities.length !== evaluations.length ||
+        aggregated.partitionCount !== evaluations.length ||
+        aggregated.probability !== Math.max(...evaluatedProbabilities) ||
+        typeof probability !== "number" ||
+        !Number.isFinite(probability) ||
+        probability < 0 ||
+        probability > 1 ||
+        aggregated.probability !== probability ||
+        aggregated.status !== classify(probability)
+    ) {
+        return "Detail answer does not match its canonical question evaluation.";
     }
-    return certificate;
+    return null;
+};
+
+/**
+ * Checks a detail response's certificate against its scope and requested
+ * question batch. Returns the certificate, or why it cannot be accepted; a
+ * structurally malformed certificate is a failure, not an exception.
+ */
+export const checkDetailCertificate = (
+    response: DetailResponse,
+    scope: ReviewDetailScope,
+    batch: readonly DetailCertificateQuestion[],
+): { certificate: MeceCertificate } | { failure: string } => {
+    const certificate = response.certificate;
+    if (certificate === undefined) {
+        return { failure: "Detail evaluation has no canonical certificate." };
+    }
+    try {
+        const failure =
+            detailCoverageMismatch(
+                certificate,
+                response,
+                batch.map(({ id }) => id),
+            ) ??
+            detailIntegrityMismatch(certificate, scope.input) ??
+            batch
+                .map((question) =>
+                    detailAnswerMismatch(certificate, response, question),
+                )
+                .find((mismatch) => mismatch !== null) ??
+            null;
+        return failure === null ? { certificate } : { failure };
+    } catch {
+        return { failure: "Detail certificate is malformed." };
+    }
 };

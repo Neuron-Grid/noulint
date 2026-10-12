@@ -5,7 +5,10 @@ import {
     collectProjectPaths,
 } from "@/src/git/repository.ts";
 import type { collectReviewableFiles } from "@/src/review/files.ts";
-import { capturePathIdentity } from "@/src/review/snapshot/filesystem.ts";
+import {
+    capturePathIdentity,
+    UnsupportedPathAncestorError,
+} from "@/src/review/snapshot/filesystem.ts";
 import type {
     GitIndexSnapshot,
     ReadDiffOptions,
@@ -15,6 +18,7 @@ import type { SourcePaths } from "@/src/type/git.ts";
 import type {
     ReviewDirectoryIdentity,
     ReviewFileIdentity,
+    ReviewFileIdentityCapture,
     SourceContextLimits,
 } from "@/src/type/review/files.ts";
 import type {
@@ -119,16 +123,6 @@ export const inventoryFor = (
         ...new Set([...collectedPaths.ignoredPaths, ...additionalIgnored]),
     ];
     const ignored = new Set(ignoredPaths);
-    const paths: SourcePaths = {
-        ...collectedPaths,
-        changedPaths: collectedPaths.changedPaths.filter(
-            (path) => !ignored.has(path),
-        ),
-        contextPaths: collectedPaths.contextPaths.filter(
-            (path) => !ignored.has(path),
-        ),
-        ignoredPaths,
-    };
     const expectedSources = [
         ...new Set([
             ...(collectedPaths.expectedPaths ?? [
@@ -138,7 +132,17 @@ export const inventoryFor = (
             ...additionalIgnored,
         ]),
     ];
-    paths.expectedPaths = expectedSources;
+    const paths: SourcePaths = {
+        ...collectedPaths,
+        changedPaths: collectedPaths.changedPaths.filter(
+            (path) => !ignored.has(path),
+        ),
+        contextPaths: collectedPaths.contextPaths.filter(
+            (path) => !ignored.has(path),
+        ),
+        ignoredPaths,
+        expectedPaths: expectedSources,
+    };
     const ignorePolicies = completeContext
         ? collectIgnoredPathPolicies(paths.ignoredPaths, cwd).toSorted(
               (left, right) =>
@@ -150,32 +154,32 @@ export const inventoryFor = (
     return { paths, expectedSources, ignorePolicies };
 };
 
+/** Classifies why a working-tree path identity could not be captured. */
+const pathProblemFor = (error: unknown): NonNullable<PathState["problem"]> => {
+    const code =
+        error instanceof Error && "code" in error ? error.code : undefined;
+    if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+    if (error instanceof UnsupportedPathAncestorError) return "unsafe";
+    return "unavailable";
+};
+
 const pathStateFor = (
     root: string,
     path: string,
     source: ReviewSourceName,
     index: GitIndexSnapshot | undefined,
-) => {
+): PathState => {
     if (source === "staged") {
         const identity =
             index === undefined ? undefined : gitIdentityForPath(index, path);
         return identity === undefined
-            ? ({ path, problem: "missing" } satisfies PathState)
-            : ({ path, identity } satisfies PathState);
+            ? { path, problem: "missing" }
+            : { path, identity };
     }
     try {
         return { path, identity: capturePathIdentity(root, path) };
     } catch (error) {
-        const code =
-            error instanceof Error && "code" in error ? error.code : undefined;
-        const message = error instanceof Error ? error.message : "";
-        const problem: "missing" | "unsafe" | "unavailable" =
-            code === "ENOENT" || code === "ENOTDIR"
-                ? "missing"
-                : message.includes("unsupported ancestor")
-                  ? "unsafe"
-                  : "unavailable";
-        return { path, problem } satisfies PathState;
+        return { path, problem: pathProblemFor(error) };
     }
 };
 
@@ -189,23 +193,31 @@ export const pathStatesFor = (
 const stateIdentity = (states: readonly PathState[], path: string) =>
     states.find((state) => state.path === path)?.identity;
 
+/** Captures each path's pre-read identity from the index or the recorded path states. */
 export const identityCaptureFor =
     (
         source: ReviewSourceName,
         index: GitIndexSnapshot | undefined,
         states: readonly PathState[],
     ) =>
-    (path: string) => {
+    (path: string): ReviewFileIdentityCapture => {
         if (source === "staged") {
-            return index === undefined
-                ? undefined
-                : gitIdentityForPath(index, path);
+            return {
+                kind: "captured",
+                identity:
+                    index === undefined
+                        ? undefined
+                        : gitIdentityForPath(index, path),
+            };
         }
         const state = states.find((item) => item.path === path);
         if (state?.problem === "unsafe" || state?.problem === "unavailable") {
-            throw new Error("Source path identity could not be captured.");
+            return {
+                kind: "failed",
+                message: "Source path identity could not be captured.",
+            };
         }
-        return stateIdentity(states, path);
+        return { kind: "captured", identity: stateIdentity(states, path) };
     };
 
 export const collectionState = (
@@ -238,57 +250,73 @@ export const assertCollectionStable = (before: unknown, after: unknown) => {
 const parseIgnorePolicies = (inventory: SourceInventory) =>
     new Map(inventory.ignorePolicies.map((policy) => [policy.path, policy]));
 
+/** Every ignored path is excluded with the Git ignore policy that matched it. */
+const ignoredExclusions = (
+    inventory: SourceInventory,
+    states: readonly PathState[],
+) => {
+    const policies = parseIgnorePolicies(inventory);
+    return [...new Set(inventory.paths.ignoredPaths)].map(
+        (path): ReviewSnapshotExclusion => {
+            const policy = policies.get(path);
+            if (policy === undefined) {
+                throw new Error(
+                    "Git ignore policy changed while collecting the snapshot.",
+                );
+            }
+            const identity = stateIdentity(states, path);
+            return {
+                path,
+                reason: "gitignore",
+                policy: {
+                    source: policy.source,
+                    line: policy.line,
+                    pattern: policy.pattern,
+                },
+                ...(identity === undefined ? {} : { identity }),
+            };
+        },
+    );
+};
+
+/**
+ * Classifies every expected source exactly once: collected files and their
+ * exclusions, Git-ignored paths, and, in diff modes, changed paths that exist
+ * only in the diff. Any remaining path throws.
+ */
 export const snapshotExclusions = (
     source: ReviewSourceName,
     inventory: SourceInventory,
     reviewable: ReturnType<typeof collectReviewableFiles>,
     states: readonly PathState[],
 ) => {
-    const ignoredPaths = new Set(inventory.paths.ignoredPaths);
-    const policies = parseIgnorePolicies(inventory);
-    const exclusions: ReviewSnapshotExclusion[] = [...reviewable.exclusions];
-    for (const path of ignoredPaths) {
-        const policy = policies.get(path);
-        if (policy === undefined) {
-            throw new Error(
-                "Git ignore policy changed while collecting the snapshot.",
-            );
-        }
-        const identity = stateIdentity(states, path);
-        exclusions.push({
-            path,
-            reason: "gitignore",
-            policy: {
-                source: policy.source,
-                line: policy.line,
-                pattern: policy.pattern,
-            },
-            ...(identity === undefined ? {} : { identity }),
-        });
-    }
-
+    const exclusions = [
+        ...reviewable.exclusions,
+        ...ignoredExclusions(inventory, states),
+    ];
     const classified = new Set([
         ...reviewable.files.map(({ path }) => path),
         ...exclusions.map(({ path }) => path),
     ]);
-    for (const path of inventory.expectedSources) {
-        if (classified.has(path)) continue;
-        if (
-            source !== "project" &&
-            !inventory.paths.contextPaths.includes(path)
-        ) {
+    const diffOnly = inventory.expectedSources
+        .filter((path) => !classified.has(path))
+        .map((path): ReviewSnapshotExclusion => {
+            if (
+                source === "project" ||
+                inventory.paths.contextPaths.includes(path)
+            ) {
+                throw new Error(
+                    "A source path was not classified during collection.",
+                );
+            }
             const identity = stateIdentity(states, path);
-            exclusions.push({
+            return {
                 path,
                 reason: "diff-only",
                 ...(identity === undefined ? {} : { identity }),
-            });
-            classified.add(path);
-            continue;
-        }
-        throw new Error("A source path was not classified during collection.");
-    }
-    return exclusions;
+            };
+        });
+    return [...exclusions, ...diffOnly];
 };
 
 export const directoriesFor = (

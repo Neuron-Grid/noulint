@@ -71,65 +71,85 @@ export type ContextPlan = {
     };
 };
 
+type CapabilityCheckedPlan = Pick<
+    ContextPlan,
+    "request" | "missingSources" | "byteCoverage" | "binding"
+>;
+
+/** The plan must name the selected binding, whose capabilities must describe that same binding. */
+const bindingReasons = (
+    contextPlan: CapabilityCheckedPlan,
+    binding: SystemOneProviderModelBinding,
+    experimentalOptIn: boolean,
+) => [
+    ...(binding.capabilities.readiness.eligibility === "experimental-opt-in" &&
+    !experimentalOptIn
+        ? ["experimental-provider-requires-opt-in"]
+        : []),
+    ...(contextPlan.binding.providerId !== binding.providerId ||
+    contextPlan.binding.modelId !== binding.modelId ||
+    contextPlan.binding.capabilityVersion !==
+        binding.capabilities.capabilityVersion
+        ? ["binding-mismatch"]
+        : []),
+    ...(binding.capabilities.providerId !== binding.providerId ||
+    binding.capabilities.modelId !== binding.modelId
+        ? ["capability-binding-mismatch"]
+        : []),
+];
+
+/** The binding must declare every required capability, JSON text input, and each question type. */
+const featureReasons = (
+    request: SystemOneRequest,
+    binding: SystemOneProviderModelBinding,
+) => [
+    ...REQUIRED_CAPABILITIES.filter(
+        (capability) =>
+            !binding.capabilities.requiredCapabilities.includes(capability),
+    ).map((capability) => `missing-capability:${capability}`),
+    ...(binding.capabilities.inputFormats.includes("json")
+        ? []
+        : ["unsupported-input-format"]),
+    ...(binding.capabilities.modalities.includes("text")
+        ? []
+        : ["unsupported-modality"]),
+    ...(Object.values(request.questions).some(
+        (question) =>
+            !binding.capabilities.supportedQuestionTypes.includes(
+                question.type,
+            ),
+    )
+        ? ["unsupported-question-type"]
+        : []),
+];
+
+/** Every required source must be available and covered byte for byte. */
+const sourceReasons = (contextPlan: CapabilityCheckedPlan) => [
+    ...(contextPlan.missingSources.length > 0
+        ? ["required-source-unavailable"]
+        : []),
+    ...(contextPlan.byteCoverage.complete
+        ? []
+        : ["incomplete-source-byte-coverage"]),
+];
+
 /** Checks whether this exact context can be sent through the explicitly selected binding. */
 export const filterSystemOneCapability = (
-    contextPlan: Pick<
-        ContextPlan,
-        "request" | "missingSources" | "byteCoverage" | "binding"
-    >,
+    contextPlan: CapabilityCheckedPlan,
     binding: SystemOneProviderModelBinding,
     options: { experimentalOptIn?: boolean } = {},
 ) => {
-    const reasons = new Set<string>();
-    if (
-        binding.capabilities.readiness.eligibility === "experimental-opt-in" &&
-        options.experimentalOptIn !== true
-    ) {
-        reasons.add("experimental-provider-requires-opt-in");
-    }
-    if (
-        contextPlan.binding.providerId !== binding.providerId ||
-        contextPlan.binding.modelId !== binding.modelId ||
-        contextPlan.binding.capabilityVersion !==
-            binding.capabilities.capabilityVersion
-    ) {
-        reasons.add("binding-mismatch");
-    }
-    if (
-        binding.capabilities.providerId !== binding.providerId ||
-        binding.capabilities.modelId !== binding.modelId
-    ) {
-        reasons.add("capability-binding-mismatch");
-    }
-    for (const capability of REQUIRED_CAPABILITIES) {
-        if (!binding.capabilities.requiredCapabilities.includes(capability)) {
-            reasons.add(`missing-capability:${capability}`);
-        }
-    }
-    if (!binding.capabilities.inputFormats.includes("json")) {
-        reasons.add("unsupported-input-format");
-    }
-    if (!binding.capabilities.modalities.includes("text")) {
-        reasons.add("unsupported-modality");
-    }
-    if (
-        Object.values(contextPlan.request.questions).some(
-            (question) =>
-                !binding.capabilities.supportedQuestionTypes.includes(
-                    question.type,
-                ),
-        )
-    ) {
-        reasons.add("unsupported-question-type");
-    }
-    if (contextPlan.missingSources.length > 0) {
-        reasons.add("required-source-unavailable");
-    }
-    if (!contextPlan.byteCoverage.complete) {
-        reasons.add("incomplete-source-byte-coverage");
-    }
     const budget = assessSystemOneRequestBudget(contextPlan.request, binding);
-    for (const reason of budget.reasons) reasons.add(reason);
+    const reasons = new Set([
+        ...bindingReasons(
+            contextPlan,
+            binding,
+            options.experimentalOptIn === true,
+        ),
+        ...featureReasons(contextPlan.request, binding),
+        ...sourceReasons(contextPlan),
+        ...budget.reasons,
+    ]);
     return {
         admitted: reasons.size === 0,
         reasons: [...reasons].toSorted(),
@@ -137,43 +157,55 @@ export const filterSystemOneCapability = (
     };
 };
 
-/** Builds one full-byte, provider-neutral context plan for a single obligation. */
-export const createContextPlan = (
-    input: ReviewInput,
-    values: {
-        obligationId: string;
-        ruleId: string;
-        questionId: string;
-        scopeId: string;
-        requiredSources: readonly string[];
-        sourceIds: readonly string[];
-        missingSources: readonly string[];
-        dependencyRelations: readonly AuditDependencyRelation[];
-        question: NoulQuestion;
-        partitioned: boolean;
-    },
-    binding: SystemOneProviderModelBinding,
-    options: { detailFocusPolicy?: string; experimentalOptIn?: boolean } = {},
-) => {
-    const sourceById = new Map<string, ContextPlanSource>();
-    if (input.source !== "project") {
-        sourceById.set("diff", {
-            id: "diff",
-            path: null,
-            content: input.diff,
-            truncated: false,
-        });
-    }
-    for (const file of input.sourceContext) {
-        sourceById.set(`file:${file.path}`, {
-            id: `file:${file.path}`,
-            path: file.path,
-            content: file.content,
-            truncated: file.truncated,
-        });
-    }
+type ContextPlanValues = {
+    obligationId: string;
+    ruleId: string;
+    questionId: string;
+    scopeId: string;
+    requiredSources: readonly string[];
+    sourceIds: readonly string[];
+    missingSources: readonly string[];
+    dependencyRelations: readonly AuditDependencyRelation[];
+    question: NoulQuestion;
+    partitioned: boolean;
+};
 
-    const selectedSources = values.sourceIds.map((sourceId) => {
+const compareIds = (left: string, right: string) =>
+    left < right ? -1 : left > right ? 1 : 0;
+
+/** Resolves source IDs against the input; the diff and each collected file are sources. */
+const selectContextSources = (
+    input: ReviewInput,
+    sourceIds: readonly string[],
+) => {
+    const sourceById = new Map<string, ContextPlanSource>([
+        ...(input.source === "project"
+            ? []
+            : [
+                  [
+                      "diff",
+                      {
+                          id: "diff",
+                          path: null,
+                          content: input.diff,
+                          truncated: false,
+                      },
+                  ] as const,
+              ]),
+        ...input.sourceContext.map(
+            (file) =>
+                [
+                    `file:${file.path}`,
+                    {
+                        id: `file:${file.path}`,
+                        path: file.path,
+                        content: file.content,
+                        truncated: file.truncated,
+                    },
+                ] as const,
+        ),
+    ]);
+    return sourceIds.map((sourceId) => {
         const source = sourceById.get(sourceId);
         if (source === undefined)
             throw new Error(
@@ -181,44 +213,59 @@ export const createContextPlan = (
             );
         return source;
     });
+};
+
+/** Narrows review input to the selected file paths; the diff, if any, is retained. */
+const scopedInputFor = (
+    input: ReviewInput,
+    selectedPaths: readonly string[],
+): ReviewInput => ({
+    ...input,
+    changedPaths: input.changedPaths.filter((path) =>
+        selectedPaths.includes(path),
+    ),
+    reviewablePaths: [...selectedPaths],
+    sourceContext: input.sourceContext.filter((file) =>
+        selectedPaths.includes(file.path),
+    ),
+    ...(input.unanchoredDiffPaths === undefined
+        ? {}
+        : {
+              unanchoredDiffPaths: input.unanchoredDiffPaths.filter((path) =>
+                  selectedPaths.includes(path),
+              ),
+          }),
+});
+
+/** Builds the single-question request whose state carries exactly the selected sources. */
+const contextRequestFor = (
+    input: ReviewInput,
+    selectedSources: readonly ContextPlanSource[],
+    values: ContextPlanValues,
+    relations: AuditDependencyRelation[],
+    detailFocusPolicy: string | undefined,
+): SystemOneRequest => {
     const selectedPaths = selectedSources.flatMap((source) =>
         source.path === null ? [] : [source.path],
     );
-    const scopedInput: ReviewInput = {
-        ...input,
-        changedPaths: input.changedPaths.filter((path) =>
-            selectedPaths.includes(path),
-        ),
-        reviewablePaths: selectedPaths,
-        sourceContext: input.sourceContext.filter((file) =>
-            selectedPaths.includes(file.path),
-        ),
-        ...(input.unanchoredDiffPaths === undefined
-            ? {}
-            : {
-                  unanchoredDiffPaths: input.unanchoredDiffPaths.filter(
-                      (path) => selectedPaths.includes(path),
-                  ),
-              }),
-    };
     const scope: ReviewRequestScope = { partitioned: values.partitioned };
     const state = buildReviewState(
-        scopedInput,
+        scopedInputFor(input, selectedPaths),
         scope,
-        options.detailFocusPolicy,
+        detailFocusPolicy,
     );
-    const relations = [...values.dependencyRelations].toSorted((left, right) =>
-        left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
-    );
-    const requestState =
-        relations.length === 0
-            ? state
-            : { ...state, dependency_relations: relations };
-    const request: SystemOneRequest = {
-        state: requestState,
+    return {
+        state:
+            relations.length === 0
+                ? state
+                : { ...state, dependency_relations: relations },
         questions: { [values.questionId]: values.question },
     };
-    const includedChunks = selectedSources
+};
+
+/** Each selected source is included as one whole chunk. */
+const wholeSourceChunks = (sources: readonly ContextPlanSource[]) =>
+    sources
         .map((source) => {
             const byteLength = new TextEncoder().encode(
                 source.content,
@@ -233,29 +280,55 @@ export const createContextPlan = (
                 contentHash: hash(source.content),
             } satisfies ContextPlanChunk;
         })
-        .toSorted((left, right) =>
-            left.sourceId < right.sourceId
-                ? -1
-                : left.sourceId > right.sourceId
-                  ? 1
-                  : 0,
-        );
-    const coveredBytes = includedChunks.reduce(
+        .toSorted((left, right) => compareIds(left.sourceId, right.sourceId));
+
+/** Coverage is complete only when no source is missing or truncated and every chunk is whole. */
+const byteCoverageFor = (
+    sources: readonly ContextPlanSource[],
+    chunks: readonly ContextPlanChunk[],
+    missingSources: readonly string[],
+) => {
+    const coveredBytes = chunks.reduce(
         (total, chunk) => total + chunk.byteLength,
         0,
     );
-    const totalBytes = coveredBytes;
-    const byteCoverage = {
+    return {
         complete:
-            values.missingSources.length === 0 &&
-            selectedSources.every((source) => !source.truncated) &&
-            includedChunks.every(
+            missingSources.length === 0 &&
+            sources.every((source) => !source.truncated) &&
+            chunks.every(
                 (chunk) =>
                     chunk.startByte === 0 && chunk.endByte === chunk.byteLength,
             ),
         coveredBytes,
-        totalBytes,
+        totalBytes: coveredBytes,
     };
+};
+
+/** Builds one full-byte, provider-neutral context plan for a single obligation. */
+export const createContextPlan = (
+    input: ReviewInput,
+    values: ContextPlanValues,
+    binding: SystemOneProviderModelBinding,
+    options: { detailFocusPolicy?: string; experimentalOptIn?: boolean } = {},
+) => {
+    const selectedSources = selectContextSources(input, values.sourceIds);
+    const relations = [...values.dependencyRelations].toSorted((left, right) =>
+        compareIds(left.id, right.id),
+    );
+    const request = contextRequestFor(
+        input,
+        selectedSources,
+        values,
+        relations,
+        options.detailFocusPolicy,
+    );
+    const includedChunks = wholeSourceChunks(selectedSources);
+    const byteCoverage = byteCoverageFor(
+        selectedSources,
+        includedChunks,
+        values.missingSources,
+    );
     const hashes = hashSystemOneRequest(request, binding.modelId);
     const planIdentity = {
         obligationId: values.obligationId,

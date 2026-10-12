@@ -95,7 +95,16 @@ const hasVerifiedDiffDeletion = (diff: string, path: string) => {
     );
 };
 
-export const buildSourceManifest = (input: ReviewInput) => {
+type ActualSource = SourceManifest["actualSources"][number];
+type ManifestExclusion = SourceManifest["exclusions"][number];
+type ManifestSnapshot = NonNullable<SourceManifest["snapshot"]>;
+
+const compareExclusions = (left: ManifestExclusion, right: ManifestExclusion) =>
+    compareStrings(left.path, right.path) ||
+    compareStrings(left.reason, right.reason);
+
+/** Describes each collected file; paths must be nonblank, unique, and exactly the reviewable paths. */
+const actualSourcesFor = (input: ReviewInput) => {
     const actualSources = input.sourceContext
         .map((file) => ({
             id: `file:${file.path}`,
@@ -115,7 +124,14 @@ export const buildSourceManifest = (input: ReviewInput) => {
             "MECE actual sources do not match the reviewable source paths.",
         );
     }
+    return actualSources;
+};
 
+/** A project review needs source files and no diff; a change review needs a diff. */
+const assertReviewTarget = (
+    input: ReviewInput,
+    actualSources: readonly ActualSource[],
+) => {
     if (input.source === "project") {
         if (actualSources.length === 0 || input.diff.length > 0) {
             throw new Error(
@@ -125,10 +141,9 @@ export const buildSourceManifest = (input: ReviewInput) => {
     } else if (input.diff.length === 0) {
         throw new Error("MECE change review requires a non-empty diff target.");
     }
+};
 
-    const snapshot =
-        input.snapshot === undefined ? null : structuredClone(input.snapshot);
-    const exclusions = exclusionsFor(input);
+const changedPathsFor = (input: ReviewInput) => {
     const changedPaths = sortedUnique(input.changedPaths);
     if (
         changedPaths.length !== input.changedPaths.length ||
@@ -136,114 +151,167 @@ export const buildSourceManifest = (input: ReviewInput) => {
     ) {
         throw new Error("MECE changed source paths are empty or duplicated.");
     }
-    const classifiedBeforeDeletion = new Set([
-        ...actualPaths,
-        ...exclusions.map(({ path }) => path),
-    ]);
-    if (snapshot === null) {
-        for (const path of changedPaths) {
-            if (classifiedBeforeDeletion.has(path)) continue;
+    return changedPaths;
+};
+
+/** Without a snapshot, an unclassified changed path is accepted only as a verified diff deletion. */
+const diffOnlyExclusions = (
+    input: ReviewInput,
+    changedPaths: readonly string[],
+    classified: ReadonlySet<string>,
+) =>
+    changedPaths
+        .filter((path) => !classified.has(path))
+        .map((path): ManifestExclusion => {
             if (
                 input.source !== "project" &&
                 hasVerifiedDiffDeletion(input.diff, path)
             ) {
-                exclusions.push({ path, reason: "diff-only" });
-                classifiedBeforeDeletion.add(path);
-                continue;
+                return { path, reason: "diff-only" };
             }
             throw new Error(
                 `MECE changed source ${path} is not collected or verifiably deleted.`,
             );
-        }
-    }
-    exclusions.sort(
-        (left, right) =>
-            compareStrings(left.path, right.path) ||
-            compareStrings(left.reason, right.reason),
-    );
+        });
+
+const manifestExclusionsFor = (
+    input: ReviewInput,
+    snapshot: ManifestSnapshot | null,
+    changedPaths: readonly string[],
+    actualSources: readonly ActualSource[],
+) => {
+    const collected = exclusionsFor(input);
+    if (snapshot !== null) return collected;
+    const classified = new Set([
+        ...actualSources.map(({ path }) => path),
+        ...collected.map(({ path }) => path),
+    ]);
+    return [
+        ...collected,
+        ...diffOnlyExclusions(input, changedPaths, classified),
+    ].toSorted(compareExclusions);
+};
+
+const expectedSourcesFor = (
+    snapshot: ManifestSnapshot | null,
+    classifiedPaths: readonly string[],
+) => {
     const expectedSources =
         snapshot === null
-            ? sortedUnique([
-                  ...changedPaths,
-                  ...actualPaths,
-                  ...exclusions.map(({ path }) => path),
-              ])
+            ? sortedUnique(classifiedPaths)
             : [...snapshot.expectedSources].toSorted(compareStrings);
     if (new Set(expectedSources).size !== expectedSources.length) {
         throw new Error("MECE expected source paths contain duplicates.");
     }
-    if (snapshot !== null) {
-        assertReviewSnapshotUnchanged(input, input);
-        if (
-            snapshot.source !== input.source ||
-            snapshot.diffHash !== hash(input.diff)
-        ) {
-            throw new Error(
-                "MECE source snapshot does not match the supplied input.",
-            );
-        }
-        const snapshotFiles = snapshot.files.toSorted((left, right) =>
-            compareStrings(left.path, right.path),
+    return expectedSources;
+};
+
+/** An attached snapshot must be unaltered and bind this input's target and file hashes. */
+const assertSnapshotMatchesInput = (
+    input: ReviewInput,
+    snapshot: ManifestSnapshot,
+    actualSources: readonly ActualSource[],
+) => {
+    assertReviewSnapshotUnchanged(input, input);
+    if (
+        snapshot.source !== input.source ||
+        snapshot.diffHash !== hash(input.diff)
+    ) {
+        throw new Error(
+            "MECE source snapshot does not match the supplied input.",
         );
-        if (
-            !sameStringSet(
-                snapshotFiles.map(({ path }) => path),
-                actualPaths,
-            )
-        ) {
+    }
+    if (
+        !sameStringSet(
+            snapshot.files.map(({ path }) => path),
+            actualSources.map(({ path }) => path),
+        )
+    ) {
+        throw new Error(
+            "MECE snapshot actual files do not match the supplied source context.",
+        );
+    }
+    const snapshotHashByPath = new Map(
+        snapshot.files.map(({ path, contentHash }) => [path, contentHash]),
+    );
+    for (const file of actualSources) {
+        if (snapshotHashByPath.get(file.path) !== file.contentHash) {
             throw new Error(
-                "MECE snapshot actual files do not match the supplied source context.",
-            );
-        }
-        for (const file of actualSources) {
-            const snapshotFile = snapshotFiles.find(
-                ({ path }) => path === file.path,
-            );
-            if (
-                snapshotFile === undefined ||
-                snapshotFile.contentHash !== file.contentHash
-            ) {
-                throw new Error(
-                    `MECE snapshot content hash does not match ${file.path}.`,
-                );
-            }
-        }
-        const classifications = [
-            ...snapshot.files.map(({ path }) => path),
-            ...snapshot.exclusions.map(({ path }) => path),
-        ];
-        if (
-            !changedPaths.every((path) => expectedSources.includes(path)) ||
-            !sameStringSet(expectedSources, classifications) ||
-            classifications.length !== expectedSources.length
-        ) {
-            throw new Error(
-                "MECE snapshot expected sources are not classified exactly once.",
-            );
-        }
-    } else {
-        const classifications = [
-            ...actualPaths,
-            ...exclusions.map(({ path }) => path),
-        ];
-        if (
-            !changedPaths.every((path) => expectedSources.includes(path)) ||
-            !sameStringSet(expectedSources, classifications) ||
-            classifications.length !== expectedSources.length
-        ) {
-            throw new Error(
-                "MECE expected sources are not classified exactly once.",
+                `MECE snapshot content hash does not match ${file.path}.`,
             );
         }
     }
+};
 
-    const diff =
-        input.source === "project"
-            ? null
-            : {
-                  byteLength: new TextEncoder().encode(input.diff).byteLength,
-                  contentHash: hash(input.diff),
-              };
+/** Every expected source, including each changed path, is classified exactly once. */
+const assertClassifiedExactlyOnce = (
+    expectedSources: readonly string[],
+    changedPaths: readonly string[],
+    classifications: readonly string[],
+    message: string,
+) => {
+    if (
+        !changedPaths.every((path) => expectedSources.includes(path)) ||
+        !sameStringSet(expectedSources, classifications) ||
+        classifications.length !== expectedSources.length
+    ) {
+        throw new Error(message);
+    }
+};
+
+const diffEvidenceFor = (input: ReviewInput) =>
+    input.source === "project"
+        ? null
+        : {
+              byteLength: new TextEncoder().encode(input.diff).byteLength,
+              contentHash: hash(input.diff),
+          };
+
+/**
+ * Builds the source manifest that binds one review input: collected files,
+ * exclusions, changed paths, and the attached snapshot when one exists. Every
+ * expected source must be classified exactly once; anything else throws.
+ */
+export const buildSourceManifest = (input: ReviewInput) => {
+    const actualSources = actualSourcesFor(input);
+    assertReviewTarget(input, actualSources);
+    const snapshot =
+        input.snapshot === undefined ? null : structuredClone(input.snapshot);
+    const changedPaths = changedPathsFor(input);
+    const actualPaths = actualSources.map(({ path }) => path);
+    const exclusions = manifestExclusionsFor(
+        input,
+        snapshot,
+        changedPaths,
+        actualSources,
+    );
+    const excludedPaths = exclusions.map(({ path }) => path);
+    const expectedSources = expectedSourcesFor(snapshot, [
+        ...changedPaths,
+        ...actualPaths,
+        ...excludedPaths,
+    ]);
+    if (snapshot === null) {
+        assertClassifiedExactlyOnce(
+            expectedSources,
+            changedPaths,
+            [...actualPaths, ...excludedPaths],
+            "MECE expected sources are not classified exactly once.",
+        );
+    } else {
+        assertSnapshotMatchesInput(input, snapshot, actualSources);
+        assertClassifiedExactlyOnce(
+            expectedSources,
+            changedPaths,
+            [
+                ...snapshot.files.map(({ path }) => path),
+                ...snapshot.exclusions.map(({ path }) => path),
+            ],
+            "MECE snapshot expected sources are not classified exactly once.",
+        );
+    }
+
+    const diff = diffEvidenceFor(input);
     const manifestBody = {
         source: input.source,
         snapshot,

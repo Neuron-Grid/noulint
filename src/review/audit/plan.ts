@@ -170,65 +170,51 @@ const fullRange = (byteLength: number): CoreRange[] => [
  * Project `ruleScopes` values are source paths; change inputs use the single `"diff"` scope.
  * Incomplete plans throw `AuditIntegrityError` without including source text.
  */
-export const createAuditPlan = (
-    input: ReviewInput,
-    questions: Record<string, NoulQuestion>,
-    ruleScopes?: Readonly<Record<string, readonly string[]>>,
-) => {
-    const snapshotInput = cloneInput(input);
-    if (snapshotInput.skippedUnsupported.length > 0) {
+/** A complete audit input has unique, untruncated, supported sources and a target for its mode. */
+const assertCompleteAuditInput = (input: ReviewInput) => {
+    if (input.skippedUnsupported.length > 0) {
         fail(
             "snapshot",
             "unsupported or unreadable source files were skipped.",
         );
     }
-    if (snapshotInput.sourceContext.some((file) => file.truncated)) {
+    if (input.sourceContext.some((file) => file.truncated)) {
         fail(
             "snapshot",
             "truncated source cannot produce a complete audit plan.",
         );
     }
-
-    const seenPaths = new Set<string>();
-    for (const file of snapshotInput.sourceContext) {
-        if (file.path.length === 0 || seenPaths.has(file.path)) {
-            fail("snapshot", "source paths must be non-empty and unique.");
-        }
-        seenPaths.add(file.path);
+    const sourcePaths = input.sourceContext.map((file) => file.path);
+    if (
+        sourcePaths.some((path) => path.length === 0) ||
+        new Set(sourcePaths).size !== sourcePaths.length
+    ) {
+        fail("snapshot", "source paths must be non-empty and unique.");
     }
-
-    const sourcePaths = snapshotInput.sourceContext.map((file) => file.path);
-    if (!sameStringSet(snapshotInput.reviewablePaths, sourcePaths)) {
+    if (!sameStringSet(input.reviewablePaths, sourcePaths)) {
         fail(
             "snapshot",
             "reviewable paths do not match the supplied source files.",
         );
     }
-    if (snapshotInput.source === "project") {
-        if (
-            snapshotInput.sourceContext.length === 0 ||
-            snapshotInput.diff.length > 0
-        ) {
+    if (input.source === "project") {
+        if (input.sourceContext.length === 0 || input.diff.length > 0) {
             fail(
                 "snapshot",
                 "project mode requires source files and no diff target.",
             );
         }
-    } else if (snapshotInput.diff.length === 0) {
+    } else if (input.diff.length === 0) {
         fail("snapshot", "change mode requires a non-empty diff target.");
     }
+    return sourcePaths;
+};
 
-    const rules = buildRuleManifest(snapshotInput.source, questions);
-    const ruleScopesByQuestion = normalizeRuleScopes(
-        snapshotInput.source,
-        rules.map(({ id }) => id),
-        sourcePaths,
-        ruleScopes,
-    );
-    const files = snapshotInput.sourceContext.map((file) => {
+const fileSnapshotsFor = (input: ReviewInput) =>
+    input.sourceContext.map((file) => {
         const byteLength = utf8Length(file.content);
         const ranges = fullRange(byteLength);
-        const role = snapshotInput.source === "project" ? "core" : "context";
+        const role = input.source === "project" ? "core" : "context";
         validateCoreRanges(byteLength, ranges);
         return {
             scopeId: `file:${hash(file.path)}`,
@@ -239,37 +225,38 @@ export const createAuditPlan = (
             ranges,
         } satisfies FileSnapshot;
     });
-    const diff =
-        snapshotInput.source === "project"
-            ? undefined
-            : ({
-                  kind: "diff" as const,
-                  role: "core" as const,
-                  scopeId: "diff" as const,
-                  byteLength: utf8Length(snapshotInput.diff),
-                  contentHash: hash(snapshotInput.diff),
-                  ranges: fullRange(utf8Length(snapshotInput.diff)),
-              } satisfies DiffSnapshot);
-    if (diff) {
-        validateCoreRanges(diff.byteLength, diff.ranges);
-    }
 
-    const snapshot = {
-        source: snapshotInput.source,
-        files,
-        ...(diff === undefined ? {} : { diff }),
-    };
-    const snapshotHash = hashJson(snapshotInput);
-    const ruleManifestHash = hashJson(rules);
+const diffSnapshotFor = (input: ReviewInput) => {
+    if (input.source === "project") return undefined;
+    const diff = {
+        kind: "diff" as const,
+        role: "core" as const,
+        scopeId: "diff" as const,
+        byteLength: utf8Length(input.diff),
+        contentHash: hash(input.diff),
+        ranges: fullRange(utf8Length(input.diff)),
+    } satisfies DiffSnapshot;
+    validateCoreRanges(diff.byteLength, diff.ranges);
+    return diff;
+};
+
+/** Each core scope (a project file, or the diff) times each rule scoped to it. */
+const obligationsFor = (
+    source: ReviewInput["source"],
+    files: readonly FileSnapshot[],
+    diff: DiffSnapshot | undefined,
+    rules: readonly { id: string }[],
+    ruleScopes: Readonly<Record<string, readonly string[]>>,
+) => {
     const obligationScopes =
-        snapshotInput.source === "project"
+        source === "project"
             ? files.map(({ scopeId, path }) => ({ scopeId, key: path }))
             : diff === undefined
               ? []
               : [{ scopeId: diff.scopeId, key: "diff" }];
-    const obligations = obligationScopes.flatMap(({ scopeId, key }) =>
+    return obligationScopes.flatMap(({ scopeId, key }) =>
         rules
-            .filter(({ id }) => ruleScopesByQuestion[id]?.includes(key))
+            .filter(({ id }) => ruleScopes[id]?.includes(key))
             .map(
                 ({ id: ruleId }) =>
                     ({
@@ -278,6 +265,38 @@ export const createAuditPlan = (
                         ruleId,
                     }) satisfies AuditObligation,
             ),
+    );
+};
+
+export const createAuditPlan = (
+    input: ReviewInput,
+    questions: Record<string, NoulQuestion>,
+    ruleScopes?: Readonly<Record<string, readonly string[]>>,
+) => {
+    const snapshotInput = cloneInput(input);
+    const sourcePaths = assertCompleteAuditInput(snapshotInput);
+    const rules = buildRuleManifest(snapshotInput.source, questions);
+    const ruleScopesByQuestion = normalizeRuleScopes(
+        snapshotInput.source,
+        rules.map(({ id }) => id),
+        sourcePaths,
+        ruleScopes,
+    );
+    const files = fileSnapshotsFor(snapshotInput);
+    const diff = diffSnapshotFor(snapshotInput);
+    const snapshot = {
+        source: snapshotInput.source,
+        files,
+        ...(diff === undefined ? {} : { diff }),
+    };
+    const snapshotHash = hashJson(snapshotInput);
+    const ruleManifestHash = hashJson(rules);
+    const obligations = obligationsFor(
+        snapshotInput.source,
+        files,
+        diff,
+        rules,
+        ruleScopesByQuestion,
     );
     const auditPlanHash = hashJson({
         snapshotHash,

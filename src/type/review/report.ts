@@ -11,10 +11,4 @@ export type ReviewReport = {
     outcome: ReviewOutcome;
 };
 
-export type PartitionCounts = {
-    completed: number;
-    incomplete: number;
-    blocked: number;
-};
-
 export type ReviewOutput = (line: ReviewReportLine) => void;

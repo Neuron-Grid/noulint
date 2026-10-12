@@ -78,47 +78,53 @@ const assertPartitionShape = (
     }
 };
 
-const assertDelivery = (
+const contextReasonsOf = (contexts: readonly ContextPlan[]) =>
+    sortedUnique(contexts.flatMap(({ capability }) => capability.reasons));
+
+/** A whole-context plan sends one ContextPlan unchanged; extra reasons only record partitioning failures. */
+const assertWholeContextDelivery = (
     partitionPlan: ContextPartitionPlan,
     contexts: readonly ContextPlan[],
     first: ContextPlan,
 ) => {
-    const contextReasons = sortedUnique(
-        contexts.flatMap(({ capability }) => capability.reasons),
+    const contextReasons = contextReasonsOf(contexts);
+    const partition = partitionPlan.partitions[0];
+    const extraReasons = partitionPlan.reasons.filter(
+        (reason) => !contextReasons.includes(reason),
     );
-    if (partitionPlan.method === "whole-context") {
-        const partition = partitionPlan.partitions[0];
-        const extraReasons = partitionPlan.reasons.filter(
-            (reason) => !contextReasons.includes(reason),
+    const projectedChunks = sortChunks(partition?.chunks ?? []).map(
+        ({ startLine: _startLine, endLine: _endLine, ...chunk }) => chunk,
+    );
+    const expectedChunks = first.includedChunks.toSorted((left, right) =>
+        compareStrings(left.sourceId, right.sourceId),
+    );
+    if (
+        partitionPlan.evaluationScope !== "whole-context" ||
+        partitionPlan.partitions.length !== 1 ||
+        partition === undefined ||
+        partition.stateHash !== first.stateHash ||
+        partitionPlan.sizingQuestionIds.length !== 0 ||
+        hashJson(projectedChunks) !== hashJson(expectedChunks) ||
+        !contextReasons.every((reason) =>
+            partitionPlan.reasons.includes(reason),
+        ) ||
+        !extraReasons.every((reason) => failureReasons.includes(reason)) ||
+        (extraReasons.length > 0 &&
+            (partitionPlan.contextPolicy !== "source-partitions" ||
+                !contexts.every(isBudgetOnlyFailure))) ||
+        partitionPlan.admitted !== (partitionPlan.reasons.length === 0)
+    ) {
+        throw new Error(
+            "MECE whole-context partition plan does not preserve its ContextPlan.",
         );
-        const projectedChunks = sortChunks(partition?.chunks ?? []).map(
-            ({ startLine: _startLine, endLine: _endLine, ...chunk }) => chunk,
-        );
-        const expectedChunks = first.includedChunks.toSorted((left, right) =>
-            compareStrings(left.sourceId, right.sourceId),
-        );
-        if (
-            partitionPlan.evaluationScope !== "whole-context" ||
-            partitionPlan.partitions.length !== 1 ||
-            partition === undefined ||
-            partition.stateHash !== first.stateHash ||
-            partitionPlan.sizingQuestionIds.length !== 0 ||
-            hashJson(projectedChunks) !== hashJson(expectedChunks) ||
-            !contextReasons.every((reason) =>
-                partitionPlan.reasons.includes(reason),
-            ) ||
-            !extraReasons.every((reason) => failureReasons.includes(reason)) ||
-            (extraReasons.length > 0 &&
-                (partitionPlan.contextPolicy !== "source-partitions" ||
-                    !contexts.every(isBudgetOnlyFailure))) ||
-            partitionPlan.admitted !== (partitionPlan.reasons.length === 0)
-        ) {
-            throw new Error(
-                "MECE whole-context partition plan does not preserve its ContextPlan.",
-            );
-        }
-        return;
     }
+};
+
+/** A packed plan is admitted and justified only by budget-only failures of its contexts. */
+const assertPackedDelivery = (
+    partitionPlan: ContextPartitionPlan,
+    contexts: readonly ContextPlan[],
+) => {
     const questionIds = contexts.map(({ questionId }) => questionId);
     if (
         partitionPlan.method !== "source-unit-packing" ||
@@ -135,6 +141,98 @@ const assertDelivery = (
     ) {
         throw new Error(
             "MECE source partition plan is not justified by its ContextPlans.",
+        );
+    }
+};
+
+/** Resolves each obligation's verified ContextPlan; an unknown obligation throws. */
+const contextsOf = (
+    partitionPlan: ContextPartitionPlan,
+    contextByObligation: ReadonlyMap<string, ContextPlan>,
+) =>
+    partitionPlan.obligationIds.map((obligationId) => {
+        const contextPlan = contextByObligation.get(obligationId);
+        if (contextPlan === undefined)
+            throw new Error(
+                "MECE partition plan references an unknown obligation.",
+            );
+        return contextPlan;
+    });
+
+/** The plan must list its sorted obligations and context plans, which share one context and policy. */
+const assertPlanMatchesContexts = (
+    partitionPlan: ContextPartitionPlan,
+    contexts: readonly ContextPlan[],
+    ruleById: ReadonlyMap<string, MecePlan["ruleManifest"]["rules"][number]>,
+) => {
+    const first = contexts[0];
+    if (
+        first === undefined ||
+        hashJson(partitionPlan.obligationIds) !==
+            hashJson(partitionPlan.obligationIds.toSorted(compareStrings)) ||
+        hashJson(partitionPlan.contextPlanIds) !==
+            hashJson(contexts.map(({ id }) => id).toSorted(compareStrings)) ||
+        partitionPlan.scopeId !== first.scopeId ||
+        !contexts.every(
+            (contextPlan) =>
+                sameContext(contextPlan, first) &&
+                ruleById.get(contextPlan.ruleId) !== undefined &&
+                contextPolicyFor(ruleById.get(contextPlan.ruleId) ?? {}) ===
+                    partitionPlan.contextPolicy,
+        )
+    ) {
+        throw new Error(
+            "MECE partition plan does not match its ContextPlans or rule policy.",
+        );
+    }
+    return first;
+};
+
+/** The coverage record must equal the coverage proven from the plan's chunks. */
+const assertCoverageRecord = (
+    plan: MecePlan,
+    partitionPlan: ContextPartitionPlan,
+    first: ContextPlan,
+) => {
+    const pinned =
+        partitionPlan.method === "source-unit-packing"
+            ? first.sourceIds.filter((sourceId) => sourceId === "diff")
+            : [];
+    const coverage = verifyPartitionCoverage(
+        coverageSourcesFor(plan.sourceManifest, first.sourceIds, pinned),
+        partitionPlan.partitions.map(({ chunks }) => chunks),
+    );
+    if (hashJson(coverage) !== hashJson(partitionPlan.coverage)) {
+        throw new Error(
+            "MECE partition coverage record does not match its chunks.",
+        );
+    }
+};
+
+/** Dependency edges are sorted, unique, internal to the plan, and co-located as recorded. */
+const assertDependencyRecord = (
+    partitionPlan: ContextPartitionPlan,
+    first: ContextPlan,
+) => {
+    const edges = partitionPlan.dependencies.edges.map(({ from, to }) => ({
+        from,
+        to,
+    }));
+    const edgeKeys = edges.map(({ from, to }) => `${from}\u0000${to}`);
+    if (
+        new Set(edgeKeys).size !== edgeKeys.length ||
+        hashJson(edgeKeys) !== hashJson(edgeKeys.toSorted(compareStrings)) ||
+        edges.some(
+            ({ from, to }) =>
+                from === to ||
+                !first.sourceIds.includes(`file:${from}`) ||
+                !first.sourceIds.includes(`file:${to}`),
+        ) ||
+        hashJson(partitionPlan.dependencies) !==
+            hashJson(dependencyCoverageFor(edges, partitionPlan.partitions))
+    ) {
+        throw new Error(
+            "MECE partition dependency record does not match its partitions.",
         );
     }
 };
@@ -174,74 +272,17 @@ export const assertPartitionPlansIntegrity = (
                 "MECE partition plan ID does not bind its contents.",
             );
         }
-        const contexts = partitionPlan.obligationIds.map((obligationId) => {
-            const contextPlan = contextByObligation.get(obligationId);
-            if (contextPlan === undefined)
-                throw new Error(
-                    "MECE partition plan references an unknown obligation.",
-                );
-            return contextPlan;
-        });
-        const first = contexts[0];
-        if (
-            first === undefined ||
-            hashJson(partitionPlan.obligationIds) !==
-                hashJson(
-                    partitionPlan.obligationIds.toSorted(compareStrings),
-                ) ||
-            hashJson(partitionPlan.contextPlanIds) !==
-                hashJson(
-                    contexts.map(({ id }) => id).toSorted(compareStrings),
-                ) ||
-            partitionPlan.scopeId !== first.scopeId ||
-            !contexts.every(
-                (contextPlan) =>
-                    sameContext(contextPlan, first) &&
-                    ruleById.get(contextPlan.ruleId) !== undefined &&
-                    contextPolicyFor(ruleById.get(contextPlan.ruleId) ?? {}) ===
-                        partitionPlan.contextPolicy,
-            )
-        ) {
-            throw new Error(
-                "MECE partition plan does not match its ContextPlans or rule policy.",
-            );
-        }
-        assertDelivery(partitionPlan, contexts, first);
-        const pinned =
-            partitionPlan.method === "source-unit-packing"
-                ? first.sourceIds.filter((sourceId) => sourceId === "diff")
-                : [];
-        const coverage = verifyPartitionCoverage(
-            coverageSourcesFor(plan.sourceManifest, first.sourceIds, pinned),
-            partitionPlan.partitions.map(({ chunks }) => chunks),
+        const contexts = contextsOf(partitionPlan, contextByObligation);
+        const first = assertPlanMatchesContexts(
+            partitionPlan,
+            contexts,
+            ruleById,
         );
-        if (hashJson(coverage) !== hashJson(partitionPlan.coverage)) {
-            throw new Error(
-                "MECE partition coverage record does not match its chunks.",
-            );
-        }
-        const edges = partitionPlan.dependencies.edges.map(({ from, to }) => ({
-            from,
-            to,
-        }));
-        const edgeKeys = edges.map(({ from, to }) => `${from}\u0000${to}`);
-        if (
-            new Set(edgeKeys).size !== edgeKeys.length ||
-            hashJson(edgeKeys) !==
-                hashJson(edgeKeys.toSorted(compareStrings)) ||
-            edges.some(
-                ({ from, to }) =>
-                    from === to ||
-                    !first.sourceIds.includes(`file:${from}`) ||
-                    !first.sourceIds.includes(`file:${to}`),
-            ) ||
-            hashJson(partitionPlan.dependencies) !==
-                hashJson(dependencyCoverageFor(edges, partitionPlan.partitions))
-        ) {
-            throw new Error(
-                "MECE partition dependency record does not match its partitions.",
-            );
-        }
+        if (partitionPlan.method === "whole-context")
+            assertWholeContextDelivery(partitionPlan, contexts, first);
+        else assertPackedDelivery(partitionPlan, contexts);
+        assertCoverageRecord(plan, partitionPlan, first);
+        assertDependencyRecord(partitionPlan, first);
         const assignments = assignmentsFor(
             contexts,
             partitionPlan.partitions,

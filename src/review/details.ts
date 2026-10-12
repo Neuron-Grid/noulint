@@ -1,8 +1,8 @@
 import { analyzeReviewResult, classify } from "@/src/review/analysis.ts";
 import type { createReviewRequest } from "@/src/review/client.ts";
 import {
+    checkDetailCertificate,
     hasCompleteReviewSnapshot,
-    validateDetailCertificate,
 } from "@/src/review/details/integrity.ts";
 import { buildLocationCandidates } from "@/src/review/locations.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
@@ -73,8 +73,8 @@ type DetailWork = {
     question: string;
     sourceQuestion: ReturnType<typeof questionForSource>;
     candidates: ReviewLocationCandidate[];
-    locations: ReviewLocalResult[];
     unsupported: boolean;
+    /** The rule has no question to locate; the detail cannot be evaluated. */
     failed: boolean;
 };
 
@@ -121,7 +121,6 @@ const buildDetailWork = (target: ReviewDetailTarget): DetailWork => {
         question: typeof question === "string" ? question : "",
         sourceQuestion,
         candidates: coverage.candidates,
-        locations: [],
         unsupported: coverage.unsupported,
         failed: typeof question !== "string",
     };
@@ -184,54 +183,140 @@ const questionAnchorsFor = (questions: readonly DetailQuestion[]) =>
         ),
     );
 
+type LocatedCandidate = { work: DetailWork; location: ReviewLocalResult };
+
+/**
+ * Evaluates one batch. A request, certificate, or answer failure fails the
+ * whole batch; locations read before a missing answer are still returned.
+ */
 const evaluateBatch = async (
     scope: ReviewDetailScope,
     batch: readonly DetailQuestion[],
     request: ReturnType<typeof createReviewRequest>,
     strictCoverage: boolean,
 ) => {
-    const questionOverride = questionOverrideFor(batch);
-
+    const failed = (located: readonly LocatedCandidate[]) => ({
+        failed: true,
+        certificate: undefined,
+        located,
+    });
+    let response: Awaited<ReturnType<typeof request>>;
     try {
-        const response = await request(
+        response = await request(
             scope.input,
             { partitioned: scope.partitioned },
             {
-                questionOverride,
+                questionOverride: questionOverrideFor(batch),
                 questionAnchors: questionAnchorsFor(batch),
                 detailFocusPolicy: DETAIL_FOCUS_POLICY,
             },
         );
-        const certificate = strictCoverage
-            ? validateDetailCertificate(response, scope, batch)
-            : undefined;
-
-        for (const question of batch) {
-            const probability = response.answers[question.id]?.noul;
-            if (typeof probability !== "number") {
-                throw new Error(
-                    "Detail answer was not associated with its question.",
-                );
-            }
-            question.work.locations.push({
+    } catch {
+        return failed([]);
+    }
+    const checked = strictCoverage
+        ? checkDetailCertificate(response, scope, batch)
+        : { certificate: undefined };
+    if ("failure" in checked) return failed([]);
+    const located: LocatedCandidate[] = [];
+    for (const question of batch) {
+        const probability = response.answers[question.id]?.noul;
+        if (typeof probability !== "number") return failed(located);
+        located.push({
+            work: question.work,
+            location: {
                 candidate: question.candidate,
                 probability,
                 status: classify(probability),
-            });
-        }
-        return certificate;
-    } catch {
-        for (const question of batch) {
-            question.work.failed = true;
-        }
-        return undefined;
+            },
+        });
     }
+    return { failed: false, certificate: checked.certificate, located };
 };
+
+type ScopeDetails = { work: DetailWork[]; questions: DetailQuestion[] };
+
+/** Groups work and its planned candidate questions by scope, in first-seen order. */
+const detailsByScope = (work: readonly DetailWork[]) => {
+    const groups = new Map<ReviewDetailScope, ScopeDetails>();
+    for (const item of work) {
+        const group = groups.get(item.target.scope) ?? {
+            work: [],
+            questions: [],
+        };
+        groups.set(item.target.scope, {
+            work: [...group.work, item],
+            questions: [...group.questions, ...plannedQuestions(item)],
+        });
+    }
+    return groups;
+};
+
+/** Question IDs that occur more than once in the list. */
+const duplicateQuestionIds = (questions: readonly DetailQuestion[]) => {
+    const counts = Map.groupBy(questions, ({ id }) => id);
+    return new Set(
+        [...counts].flatMap(([id, copies]) => (copies.length > 1 ? [id] : [])),
+    );
+};
+
+/**
+ * A strict detail audit requires every scope to be one complete, unpartitioned
+ * snapshot whose work is supported and whose candidate questions are present
+ * and unique, both within and across scopes.
+ */
+const strictPreflightPasses = (
+    groups: ReadonlyMap<ReviewDetailScope, ScopeDetails>,
+) =>
+    [...groups].every(
+        ([scope, group]) =>
+            !scope.partitioned &&
+            !group.work.some(
+                ({ unsupported, failed }) => unsupported || failed,
+            ) &&
+            !scope.input.sourceContext.some(({ truncated }) => truncated) &&
+            hasCompleteReviewSnapshot(scope.input) &&
+            group.questions.length > 0 &&
+            duplicateQuestionIds(group.questions).size === 0,
+    ) &&
+    duplicateQuestionIds(
+        [...groups.values()].flatMap(({ questions }) => questions),
+    ).size === 0;
+
+const batchesOf = (questions: readonly DetailQuestion[]) =>
+    Array.from(
+        { length: Math.ceil(questions.length / DETAIL_QUESTION_BATCH_SIZE) },
+        (_, index) =>
+            questions.slice(
+                index * DETAIL_QUESTION_BATCH_SIZE,
+                (index + 1) * DETAIL_QUESTION_BATCH_SIZE,
+            ),
+    );
+
+const detailResultFor = (
+    item: DetailWork,
+    locations: readonly ReviewLocalResult[],
+    failed: boolean,
+): ReviewDetailResult => ({
+    target: item.target,
+    question: item.question,
+    locations: [...locations],
+    status: failed
+        ? "error"
+        : locations.some((location) => location.status !== "PASS")
+          ? "located"
+          : item.unsupported
+            ? "unsupported"
+            : "unlocated",
+    unsupported: item.unsupported,
+});
 
 /**
  * Evaluates the selected rules against snapshot-bound location candidates.
  * Reuses the workflow's request function, preserves the original scope as context,
  * and records API or invalid-response failures without exposing their raw details.
+ * Duplicate candidate questions fail their details; with strict coverage, any
+ * incomplete scope fails every detail before a request is sent.
  * @param targets Selected scope/rule judgments to locate.
  * @param request The reusable request function created by `createReviewRequest`.
  * @param onCertificate Optional callback invoked once with all verified request certificates.
@@ -248,129 +333,39 @@ export const evaluateReviewDetails = async (
     const strictCoverage =
         onCertificate !== undefined || requireCompleteCoverage;
     const work = targets.map(buildDetailWork);
-    const workByScope = new Map<ReviewDetailScope, DetailWork[]>();
-    const questionsByScope = new Map<ReviewDetailScope, DetailQuestion[]>();
-
-    for (const item of work) {
-        const scope = item.target.scope;
-        const scopeWork = workByScope.get(scope) ?? [];
-        scopeWork.push(item);
-        workByScope.set(scope, scopeWork);
-
-        const planned = plannedQuestions(item);
-        const scopeQuestions = questionsByScope.get(scope) ?? [];
-        scopeQuestions.push(...planned);
-        questionsByScope.set(scope, scopeQuestions);
+    const groups = detailsByScope(work);
+    if (strictCoverage && !strictPreflightPasses(groups)) {
+        return work.map((item) => detailResultFor(item, [], true));
     }
 
-    const results = () =>
-        work.map((item) => {
-            const hasLocation = item.locations.some(
-                (location) => location.status !== "PASS",
-            );
-            const status = item.failed
-                ? "error"
-                : hasLocation
-                  ? "located"
-                  : item.unsupported
-                    ? "unsupported"
-                    : "unlocated";
-
-            return {
-                target: item.target,
-                question: item.question,
-                locations: item.locations,
-                status,
-                unsupported: item.unsupported,
-            } satisfies ReviewDetailResult;
-        });
-
-    const uniqueQuestionsByScope = new Map<
-        ReviewDetailScope,
-        DetailQuestion[]
-    >();
-    const selectedQuestionsById = new Map<string, DetailQuestion>();
-    let preflightComplete = true;
-    for (const [scope, scopeWork] of workByScope) {
-        const scopeQuestions = questionsByScope.get(scope) ?? [];
-        const firstQuestionById = new Map<string, DetailQuestion>();
-        const duplicateIds = new Set<string>();
-        for (const question of scopeQuestions) {
-            const existing = firstQuestionById.get(question.id);
-            if (existing !== undefined) {
-                duplicateIds.add(question.id);
-                existing.work.failed = true;
-                question.work.failed = true;
-            } else {
-                firstQuestionById.set(question.id, question);
-            }
-        }
-        const uniqueQuestions = scopeQuestions.filter(
-            (question) => !duplicateIds.has(question.id),
-        );
-        uniqueQuestionsByScope.set(scope, uniqueQuestions);
-
-        const incompleteCoverage =
-            scope.partitioned ||
-            scopeWork.some(
-                ({ unsupported, failed }) => unsupported || failed,
-            ) ||
-            scope.input.sourceContext.some(({ truncated }) => truncated) ||
-            (strictCoverage && !hasCompleteReviewSnapshot(scope.input));
-        const missingQuestions = scopeQuestions.length === 0;
-        if (
-            strictCoverage &&
-            (incompleteCoverage || missingQuestions || duplicateIds.size > 0)
-        ) {
-            preflightComplete = false;
-            for (const item of scopeWork) item.failed = true;
-        }
-
-        if (strictCoverage) {
-            for (const question of uniqueQuestions) {
-                const existing = selectedQuestionsById.get(question.id);
-                if (existing !== undefined) {
-                    existing.work.failed = true;
-                    question.work.failed = true;
-                    preflightComplete = false;
-                } else {
-                    selectedQuestionsById.set(question.id, question);
-                }
-            }
-        }
-    }
-
-    if (strictCoverage && !preflightComplete) {
-        for (const item of work) item.failed = true;
-        return results();
-    }
-
+    const failed = new Set(work.filter((item) => item.failed));
+    const locations = new Map<DetailWork, ReviewLocalResult[]>();
     const certificates: MeceCertificate[] = [];
     let expectedBatchCount = 0;
-    for (const scope of workByScope.keys()) {
-        const scopeQuestions = uniqueQuestionsByScope.get(scope) ?? [];
-        const batches: DetailQuestion[][] = [];
-        for (
-            let offset = 0;
-            offset < scopeQuestions.length;
-            offset += DETAIL_QUESTION_BATCH_SIZE
-        ) {
-            batches.push(
-                scopeQuestions.slice(
-                    offset,
-                    offset + DETAIL_QUESTION_BATCH_SIZE,
-                ),
-            );
+    for (const [scope, group] of groups) {
+        const duplicates = duplicateQuestionIds(group.questions);
+        for (const question of group.questions) {
+            if (duplicates.has(question.id)) failed.add(question.work);
         }
-        for (const batch of batches) {
+        const uniqueQuestions = group.questions.filter(
+            ({ id }) => !duplicates.has(id),
+        );
+        for (const batch of batchesOf(uniqueQuestions)) {
             expectedBatchCount += 1;
-            const certificate = await evaluateBatch(
+            const outcome = await evaluateBatch(
                 scope,
                 batch,
                 request,
                 strictCoverage,
             );
-            if (certificate !== undefined) certificates.push(certificate);
+            for (const { work: item, location } of outcome.located) {
+                locations.set(item, [...(locations.get(item) ?? []), location]);
+            }
+            if (outcome.failed) {
+                for (const question of batch) failed.add(question.work);
+            }
+            if (outcome.certificate !== undefined)
+                certificates.push(outcome.certificate);
         }
     }
 
@@ -378,10 +373,12 @@ export const evaluateReviewDetails = async (
         onCertificate !== undefined &&
         certificates.length === expectedBatchCount &&
         expectedBatchCount > 0 &&
-        !work.some(({ failed }) => failed)
+        failed.size === 0
     ) {
         onCertificate(Object.freeze(certificates));
     }
 
-    return results();
+    return work.map((item) =>
+        detailResultFor(item, locations.get(item) ?? [], failed.has(item)),
+    );
 };

@@ -62,6 +62,14 @@ const pathType = (stats: {
     return "other" as const;
 };
 
+/** A source path crosses a symbolic link or non-directory ancestor; it is never followed. */
+export class UnsupportedPathAncestorError extends Error {
+    constructor() {
+        super("Source path has an unsupported ancestor.");
+        this.name = "UnsupportedPathAncestorError";
+    }
+}
+
 /** Captures bigint lstat identity without opening or reading the target. */
 export const captureAbsoluteFileVersion = (path: string) => {
     const stats = lstatSync(path, { bigint: true });
@@ -108,7 +116,7 @@ export const capturePathIdentity = (root: string, path: string) => {
         const isLast = index === components.length - 1;
         if (!isLast) {
             if (stats.isSymbolicLink() || !stats.isDirectory()) {
-                throw new Error("Source path has an unsupported ancestor.");
+                throw new UnsupportedPathAncestorError();
             }
             ancestors.push(
                 directoryIdentity(

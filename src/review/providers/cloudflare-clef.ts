@@ -3,20 +3,15 @@ import {
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
-import { parseStrictJson } from "@/src/review/providers/strict-json.ts";
 import { validateSystemOneRequest } from "@/src/review/providers/system-one/contract.ts";
+import { exchangeSystemOneRequest } from "@/src/review/providers/system-one/exchange.ts";
 import {
     cloneAndFreezeSystemOneValue,
     hashSystemOneRequest,
     SystemOneInputLimitError,
-    SystemOneProviderError,
     SystemOneReadinessError,
 } from "@/src/review/providers/system-one/foundation.ts";
-import {
-    fetchSystemOneResponse,
-    systemOneRetryDelayMs,
-    waitForSystemOneRetry,
-} from "@/src/review/providers/system-one/http.ts";
+import { waitForSystemOneRetry } from "@/src/review/providers/system-one/http.ts";
 import type {
     ClefModel,
     CloudflareCredentials,
@@ -28,7 +23,6 @@ import type {
     SystemOneProvider,
     SystemOneProviderModelBinding,
     SystemOneRequest,
-    SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
 import {
     cloudflareUsageFrom,
@@ -141,92 +135,29 @@ export const createCloudflareSystemOneProvider = (
                 state: stableRequest.state,
                 questions: wireQuestions,
             };
-            const body = JSON.stringify({
-                model: binding.requestModel,
-                state: stableRequest.state,
-                questions: wireRequest.questions,
-            });
             const hashes = hashSystemOneRequest(
                 stableRequest,
                 stableContext.modelId,
             );
-            const usagePhase = stableContext.usagePhase ?? "evaluation";
-            const maxAttempts =
-                usagePhase === "conformance"
-                    ? 1
-                    : capabilities.retry.maxAttempts;
-            const usage: SystemOneUsageAttempt[] = [];
-
-            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-                let httpStatus = 0;
-                let headers = new Headers();
-                let reportedUsage: ReturnType<typeof cloudflareUsageFrom>;
-                try {
-                    const response = await fetchSystemOneResponse(
-                        requestFetch,
-                        url,
-                        {
-                            method: "POST",
-                            headers: {
-                                Authorization: `Bearer ${resolved.apiToken}`,
-                                "Content-Type": "application/json",
-                                Accept: "application/json",
-                            },
-                            body,
-                        },
-                        capabilities,
-                    );
-                    httpStatus = response.status;
-                    headers = response.headers;
-                    let payload: unknown;
-                    try {
-                        const text = new TextDecoder("utf-8", {
-                            fatal: true,
-                        }).decode(response.bytes);
-                        payload = parseStrictJson(text);
-                    } catch {
-                        if (response.ok)
-                            throw new Error(
-                                "Cloudflare returned invalid UTF-8 or JSON.",
-                            );
-                        payload = undefined;
-                    }
-                    reportedUsage = cloudflareUsageFrom(payload);
-                    if (!response.ok) {
-                        const willRetry =
-                            capabilities.retry.statuses.some(
-                                (retryStatus) => retryStatus === httpStatus,
-                            ) && attempt < maxAttempts;
-                        usage.push({
-                            phase: usagePhase,
-                            attempt,
-                            retry: attempt > 1,
-                            outcome: "failed",
-                            httpStatus,
-                            usage: reportedUsage ?? { unit: "unknown" },
-                        });
-                        if (willRetry) {
-                            await waitForSystemOneRetry(
-                                systemOneRetryDelayMs(
-                                    headers,
-                                    attempt,
-                                    capabilities.retry,
-                                ),
-                            );
-                            continue;
-                        }
-                        if (httpStatus === 413) {
-                            throw new SystemOneInputLimitError(
-                                "Cloudflare rejected the request as over its input or body limit.",
-                                usage,
-                            );
-                        }
-                        throw new SystemOneProviderError(
-                            `Cloudflare request failed (HTTP ${httpStatus}).`,
-                            usage,
-                        );
-                    }
-
+            const exchange = await exchangeSystemOneRequest({
+                providerName: "Cloudflare",
+                url,
+                bearerToken: resolved.apiToken,
+                body: JSON.stringify({
+                    model: binding.requestModel,
+                    state: stableRequest.state,
+                    questions: wireRequest.questions,
+                }),
+                usagePhase: stableContext.usagePhase ?? "evaluation",
+                capabilities,
+                fetch: requestFetch,
+                wait: waitForSystemOneRetry,
+                usageFrom: cloudflareUsageFrom,
+                inputLimitMessage: (httpStatus) =>
+                    httpStatus === 413
+                        ? "Cloudflare rejected the request as over its input or body limit."
+                        : null,
+                accept: (payload) => {
                     const normalized = normalizeCloudflareEnvelope(
                         payload,
                         wireRequest,
@@ -245,68 +176,27 @@ export const createCloudflareSystemOneProvider = (
                             );
                         return [id, answer] as const;
                     });
-                    usage.push({
-                        phase: usagePhase,
-                        attempt,
-                        retry: attempt > 1,
-                        outcome: "succeeded",
-                        httpStatus,
-                        usage: normalized.usage,
-                    });
                     return {
-                        providerId: "cloudflare",
-                        modelId: stableContext.modelId,
-                        requestedModel,
-                        reportedModel: normalized.reportedModel,
-                        capabilityVersion: capabilities.capabilityVersion,
-                        questionIds: questionEntries.map(([id]) => id),
-                        answers: Object.fromEntries(answerEntries),
-                        usage,
-                        hashes,
-                        context: stableContext,
+                        usage: normalized.usage,
+                        value: {
+                            reportedModel: normalized.reportedModel,
+                            answers: Object.fromEntries(answerEntries),
+                        },
                     };
-                } catch (error) {
-                    if (error instanceof SystemOneProviderError) throw error;
-                    const status =
-                        error instanceof Error &&
-                        "status" in error &&
-                        typeof error.status === "number"
-                            ? error.status
-                            : httpStatus;
-                    const willRetry =
-                        capabilities.retry.statuses.some(
-                            (retryStatus) => retryStatus === status,
-                        ) && attempt < maxAttempts;
-                    usage.push({
-                        phase: usagePhase,
-                        attempt,
-                        retry: attempt > 1,
-                        outcome: status === 0 ? "unknown" : "failed",
-                        httpStatus: status,
-                        usage: reportedUsage ?? { unit: "unknown" },
-                    });
-                    if (willRetry) {
-                        await waitForSystemOneRetry(
-                            systemOneRetryDelayMs(
-                                headers,
-                                attempt,
-                                capabilities.retry,
-                            ),
-                        );
-                        continue;
-                    }
-                    throw new SystemOneProviderError(
-                        status === 0
-                            ? "Cloudflare request failed or timed out."
-                            : `Cloudflare response was invalid (HTTP ${status}).`,
-                        usage,
-                    );
-                }
-            }
-            throw new SystemOneProviderError(
-                "Cloudflare retry budget was exhausted.",
-                usage,
-            );
+                },
+            });
+            return {
+                providerId: "cloudflare",
+                modelId: stableContext.modelId,
+                requestedModel,
+                reportedModel: exchange.value.reportedModel,
+                capabilityVersion: capabilities.capabilityVersion,
+                questionIds: questionEntries.map(([id]) => id),
+                answers: exchange.value.answers,
+                usage: exchange.usage,
+                hashes,
+                context: stableContext,
+            };
         },
     };
     return provider;

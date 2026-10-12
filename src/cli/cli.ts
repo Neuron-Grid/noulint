@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 import packageMetadata from "@/package.json" with { type: "json" };
 import { HELP, parseCliOptions } from "@/src/cli/options.ts";
-import { resolveApiConfig } from "@/src/config/api-config.ts";
+import { resolveApiConfig } from "@/src/config/environment.ts";
 import { resolveGitRoot, runReview } from "@/src/review/review.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 
@@ -42,15 +42,14 @@ export const main = async (
     }
 
     try {
-        const { apiKey, ...apiConfig } = resolveApiConfig(environment);
+        const connection = resolveApiConfig(environment);
         const requestedCwd = resolve(processCwd, parsed.options.cwd);
         const repositoryRoot = resolveGitRoot(requestedCwd);
 
         return await review({
             cwd: repositoryRoot,
             source: parsed.options.source,
-            ...apiConfig,
-            ...(apiKey === undefined ? {} : { apiKey }),
+            ...connection,
             ...(parsed.options.details === undefined
                 ? {}
                 : { details: parsed.options.details }),

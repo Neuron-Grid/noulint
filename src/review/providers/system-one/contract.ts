@@ -15,7 +15,7 @@ import {
     nonEmptyString,
     probabilitySumIsOne,
     safeCount,
-} from "./foundation.ts";
+} from "./json-shape.ts";
 
 const hasExpectedIds = (
     value: unknown,

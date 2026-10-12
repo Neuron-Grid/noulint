@@ -1,40 +1,116 @@
 import type { SystemOneUsageAttempt } from "@/src/type/review/system-one.ts";
 
-const addUsageTotals = (
-    totals: Map<string, { input: number; output: number }>,
-    unit: string,
-    input: number,
-    output: number,
-) => {
+type KnownUsage = { unit: string; input: number; output: number };
+
+/** One validated attempt and its known usage, or `undefined` for explicitly unknown usage. */
+type CheckedAttempt = {
+    attempt: SystemOneUsageAttempt;
+    isRetry: boolean;
+    usage: KnownUsage | undefined;
+};
+
+/** Validates numbering, retry marker, phase, outcome, and usage shape and counts of one attempt. */
+const checkAttempt = (attempt: SystemOneUsageAttempt): CheckedAttempt => {
+    if (!Number.isSafeInteger(attempt.attempt) || attempt.attempt < 1) {
+        throw new Error(
+            "System One usage attempt numbers must be positive safe integers.",
+        );
+    }
+    const isRetry = attempt.attempt > 1;
+    if (attempt.retry !== isRetry)
+        throw new Error(
+            "System One retry marker does not match its attempt number.",
+        );
+    if (attempt.phase !== "evaluation" && attempt.phase !== "conformance")
+        throw new Error("System One usage phase is invalid.");
+    if (attempt.phase === "conformance" && isRetry)
+        throw new Error("System One conformance attempts cannot be retried.");
+    if (
+        attempt.outcome !== "failed" &&
+        attempt.outcome !== "unknown" &&
+        attempt.outcome !== "succeeded"
+    )
+        throw new Error("System One usage outcome is invalid.");
+
+    const { usage } = attempt;
+    if (usage.unit === "unknown" && !("input" in usage) && !("output" in usage))
+        return { attempt, isRetry, usage: undefined };
+    if (!("input" in usage) || !("output" in usage))
+        throw new Error("System One usage entry is incomplete.");
     const countsAreValid =
-        typeof unit === "string" &&
-        unit.trim().length > 0 &&
-        Number.isFinite(input) &&
-        input >= 0 &&
-        Number.isFinite(output) &&
-        output >= 0;
+        typeof usage.unit === "string" &&
+        usage.unit.trim().length > 0 &&
+        Number.isFinite(usage.input) &&
+        usage.input >= 0 &&
+        Number.isFinite(usage.output) &&
+        usage.output >= 0;
     if (!countsAreValid)
         throw new Error(
             "System One usage counts must be finite and nonnegative.",
         );
-    const previous = totals.get(unit) ?? { input: 0, output: 0 };
-    const inputTotal = previous.input + input;
-    const outputTotal = previous.output + output;
-    const sumsAreValid =
-        Number.isFinite(inputTotal) &&
-        Number.isFinite(outputTotal) &&
-        (!Number.isInteger(inputTotal) || Number.isSafeInteger(inputTotal)) &&
-        (!Number.isInteger(outputTotal) || Number.isSafeInteger(outputTotal));
-    if (!sumsAreValid)
-        throw new Error(
-            "System One usage total overflowed its safe numeric range.",
-        );
-    totals.set(unit, { input: inputTotal, output: outputTotal });
+    return {
+        attempt,
+        isRetry,
+        usage: { unit: usage.unit, input: usage.input, output: usage.output },
+    };
 };
 
-const usageTotalsObject = (
-    totals: Map<string, { input: number; output: number }>,
-) => Object.fromEntries(totals);
+const isSafeSum = (value: number) =>
+    Number.isFinite(value) &&
+    (!Number.isInteger(value) || Number.isSafeInteger(value));
+
+/** Sums usage per unit in attempt order; a sum outside the safe numeric range throws. */
+const totalsByUnitOf = (attempts: readonly CheckedAttempt[]) => {
+    const totals = new Map<string, { input: number; output: number }>();
+    for (const { usage } of attempts) {
+        if (usage === undefined) continue;
+        const previous = totals.get(usage.unit) ?? { input: 0, output: 0 };
+        const next = {
+            input: previous.input + usage.input,
+            output: previous.output + usage.output,
+        };
+        if (!isSafeSum(next.input) || !isSafeSum(next.output))
+            throw new Error(
+                "System One usage total overflowed its safe numeric range.",
+            );
+        totals.set(usage.unit, next);
+    }
+    return Object.fromEntries(totals);
+};
+
+const isPhase =
+    (phase: SystemOneUsageAttempt["phase"]) =>
+    ({ attempt }: CheckedAttempt) =>
+        attempt.phase === phase;
+
+const hasOutcome =
+    (outcome: SystemOneUsageAttempt["outcome"]) =>
+    ({ attempt }: CheckedAttempt) =>
+        attempt.outcome === outcome;
+
+const isRetryAttempt = ({ isRetry }: CheckedAttempt) => isRetry;
+
+/** Counts attempts by phase, retry, outcome, and unknown usage. */
+const attemptCounts = (checked: readonly CheckedAttempt[]) => ({
+    evaluationAttempts: checked.filter(isPhase("evaluation")).length,
+    conformanceAttempts: checked.filter(isPhase("conformance")).length,
+    retryAttempts: checked.filter(isRetryAttempt).length,
+    failedAttempts: checked.filter(hasOutcome("failed")).length,
+    unknownAttempts: checked.filter(hasOutcome("unknown")).length,
+    unknownUsageAttempts: checked.filter(({ usage }) => usage === undefined)
+        .length,
+});
+
+/** Sums known usage overall, by phase, and separately for retries and failures. */
+const usageTotals = (checked: readonly CheckedAttempt[]) => ({
+    totalsByUnit: totalsByUnitOf(checked),
+    totalsByPhase: {
+        evaluation: totalsByUnitOf(checked.filter(isPhase("evaluation"))),
+        conformance: totalsByUnitOf(checked.filter(isPhase("conformance"))),
+    },
+    retryUsageByUnit: totalsByUnitOf(checked.filter(isRetryAttempt)),
+    failedUsageByUnit: totalsByUnitOf(checked.filter(hasOutcome("failed"))),
+});
 
 /** Summarizes attempts by phase and unit while preserving retry and failure usage separately.
  * @param attempts Provider-reported evaluation and conformance attempts.
@@ -42,118 +118,6 @@ const usageTotalsObject = (
 export const summarizeSystemOneUsage = (
     attempts: readonly SystemOneUsageAttempt[],
 ) => {
-    let evaluationAttempts = 0;
-    let conformanceAttempts = 0;
-    let retryAttempts = 0;
-    let failedAttempts = 0;
-    let unknownAttempts = 0;
-    let unknownUsageAttempts = 0;
-    const totalsByUnit = new Map<string, { input: number; output: number }>();
-    const evaluationTotalsByUnit = new Map<
-        string,
-        { input: number; output: number }
-    >();
-    const conformanceTotalsByUnit = new Map<
-        string,
-        { input: number; output: number }
-    >();
-    const retryUsageByUnit = new Map<
-        string,
-        { input: number; output: number }
-    >();
-    const failedUsageByUnit = new Map<
-        string,
-        { input: number; output: number }
-    >();
-
-    for (const attempt of attempts) {
-        if (!Number.isSafeInteger(attempt.attempt) || attempt.attempt < 1) {
-            throw new Error(
-                "System One usage attempt numbers must be positive safe integers.",
-            );
-        }
-        const isRetry = attempt.attempt > 1;
-        if (attempt.retry !== isRetry)
-            throw new Error(
-                "System One retry marker does not match its attempt number.",
-            );
-        switch (attempt.phase) {
-            case "evaluation":
-                evaluationAttempts += 1;
-                break;
-            case "conformance":
-                if (isRetry)
-                    throw new Error(
-                        "System One conformance attempts cannot be retried.",
-                    );
-                conformanceAttempts += 1;
-                break;
-            default:
-                throw new Error("System One usage phase is invalid.");
-        }
-        if (isRetry) retryAttempts += 1;
-        if (attempt.outcome === "failed") failedAttempts += 1;
-        else if (attempt.outcome === "unknown") unknownAttempts += 1;
-        else if (attempt.outcome !== "succeeded")
-            throw new Error("System One usage outcome is invalid.");
-
-        if (
-            attempt.usage.unit === "unknown" &&
-            !("input" in attempt.usage) &&
-            !("output" in attempt.usage)
-        ) {
-            unknownUsageAttempts += 1;
-            continue;
-        }
-        if (!("input" in attempt.usage) || !("output" in attempt.usage)) {
-            throw new Error("System One usage entry is incomplete.");
-        }
-        const unit = attempt.usage.unit;
-        addUsageTotals(
-            totalsByUnit,
-            unit,
-            attempt.usage.input,
-            attempt.usage.output,
-        );
-        const phaseTotals =
-            attempt.phase === "evaluation"
-                ? evaluationTotalsByUnit
-                : conformanceTotalsByUnit;
-        addUsageTotals(
-            phaseTotals,
-            unit,
-            attempt.usage.input,
-            attempt.usage.output,
-        );
-        if (isRetry)
-            addUsageTotals(
-                retryUsageByUnit,
-                unit,
-                attempt.usage.input,
-                attempt.usage.output,
-            );
-        if (attempt.outcome === "failed")
-            addUsageTotals(
-                failedUsageByUnit,
-                unit,
-                attempt.usage.input,
-                attempt.usage.output,
-            );
-    }
-
-    return {
-        evaluationAttempts,
-        conformanceAttempts,
-        retryAttempts,
-        failedAttempts,
-        unknownAttempts,
-        unknownUsageAttempts,
-        totalsByUnit: usageTotalsObject(totalsByUnit),
-        totalsByPhase: {
-            evaluation: usageTotalsObject(evaluationTotalsByUnit),
-            conformance: usageTotalsObject(conformanceTotalsByUnit),
-        },
-        retryUsageByUnit: usageTotalsObject(retryUsageByUnit),
-        failedUsageByUnit: usageTotalsObject(failedUsageByUnit),
-    };
+    const checked = attempts.map(checkAttempt);
+    return { ...attemptCounts(checked), ...usageTotals(checked) };
 };

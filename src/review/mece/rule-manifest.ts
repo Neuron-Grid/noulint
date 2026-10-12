@@ -99,120 +99,149 @@ const derivedRulesFor = (
         });
 };
 
-const validateRuleDefinitions = (rules: readonly AuditRuleDefinition[]) => {
-    if (rules.length === 0) throw new Error("MECE rule set is empty.");
-    const ids = new Set<string>();
-    const questionIds = new Set<string>();
-    for (const rule of rules) {
-        if (
-            rule.id.trim().length === 0 ||
-            !Number.isSafeInteger(rule.version) ||
-            rule.version < 1 ||
-            rule.questionId.trim().length === 0 ||
-            rule.parentRuleId.trim().length === 0 ||
-            ids.has(rule.id) ||
-            questionIds.has(rule.questionId) ||
-            !Array.isArray(rule.requiredSources) ||
-            !Array.isArray(rule.dependencyRelations)
-        ) {
-            throw new Error(
-                "MECE rule definitions must have unique, complete identities.",
-            );
-        }
-        if (
-            !rule.enabled &&
-            (!rule.exclusionReason || rule.exclusionReason.trim().length === 0)
-        ) {
-            throw new Error(
-                `Disabled MECE rule ${rule.id} requires an exclusion reason.`,
-            );
-        }
-        if (rule.enabled && rule.exclusionReason !== undefined) {
-            throw new Error(
-                `Enabled MECE rule ${rule.id} cannot have an exclusion reason.`,
-            );
-        }
-        if (rule.scope === "global" && rule.requiredSources.length === 0) {
-            throw new Error(
-                `Global MECE rule ${rule.id} must declare required sources.`,
-            );
-        }
-        if (
-            rule.scope === "relation" &&
-            (rule.requiredSources.length === 0 ||
-                rule.dependencyRelations.length === 0)
-        ) {
-            throw new Error(
-                `Relation MECE rule ${rule.id} requires sources and dependency relations.`,
-            );
-        }
-        if (
-            rule.contextPolicy !== undefined &&
-            rule.contextPolicy !== "whole-context" &&
-            rule.contextPolicy !== "source-partitions"
-        ) {
-            throw new Error(
-                `MECE rule ${rule.id} declares an unknown context policy.`,
-            );
-        }
-        if (
-            rule.scope === "relation" &&
-            rule.contextPolicy === "source-partitions"
-        ) {
-            throw new Error(
-                `Relation MECE rule ${rule.id} cannot partition its dependency context.`,
-            );
-        }
-        if (
-            rule.contextAnchors !== undefined &&
-            (contextPolicyFor(rule) !== "source-partitions" ||
-                rule.scope === "relation" ||
-                rule.contextAnchors.length === 0 ||
-                rule.contextAnchors.some(
-                    (anchor) =>
-                        anchor.path.trim().length === 0 ||
-                        !Number.isSafeInteger(anchor.startLine) ||
-                        !Number.isSafeInteger(anchor.endLine) ||
-                        anchor.startLine < 1 ||
-                        anchor.endLine < anchor.startLine,
-                ))
-        ) {
-            throw new Error(
-                `MECE rule ${rule.id} declares invalid context anchors.`,
-            );
-        }
-        if (rule.scope !== "relation" && rule.dependencyRelations.length > 0) {
-            throw new Error(
-                `MECE rule ${rule.id} declares relations outside relation scope.`,
-            );
-        }
-        if (
-            new Set(rule.requiredSources).size !==
-                rule.requiredSources.length ||
-            rule.requiredSources.some((source) => source.trim().length === 0)
-        ) {
-            throw new Error(
-                `MECE rule ${rule.id} has empty or duplicate required sources.`,
-            );
-        }
-        const relationIds = new Set<string>();
-        for (const relation of rule.dependencyRelations) {
-            if (
+/** IDs and versions must be present, and rule and question IDs unique across the set. */
+const assertRuleIdentity = (
+    rule: AuditRuleDefinition,
+    seenRuleIds: ReadonlySet<string>,
+    seenQuestionIds: ReadonlySet<string>,
+) => {
+    if (
+        rule.id.trim().length === 0 ||
+        !Number.isSafeInteger(rule.version) ||
+        rule.version < 1 ||
+        rule.questionId.trim().length === 0 ||
+        rule.parentRuleId.trim().length === 0 ||
+        seenRuleIds.has(rule.id) ||
+        seenQuestionIds.has(rule.questionId) ||
+        !Array.isArray(rule.requiredSources) ||
+        !Array.isArray(rule.dependencyRelations)
+    ) {
+        throw new Error(
+            "MECE rule definitions must have unique, complete identities.",
+        );
+    }
+};
+
+/** Only a disabled rule carries an exclusion reason, and it must carry one. */
+const assertExclusionReason = (rule: AuditRuleDefinition) => {
+    if (
+        !rule.enabled &&
+        (!rule.exclusionReason || rule.exclusionReason.trim().length === 0)
+    ) {
+        throw new Error(
+            `Disabled MECE rule ${rule.id} requires an exclusion reason.`,
+        );
+    }
+    if (rule.enabled && rule.exclusionReason !== undefined) {
+        throw new Error(
+            `Enabled MECE rule ${rule.id} cannot have an exclusion reason.`,
+        );
+    }
+};
+
+/** Global rules need sources; relation rules need sources and dependency relations. */
+const assertScopeSources = (rule: AuditRuleDefinition) => {
+    if (rule.scope === "global" && rule.requiredSources.length === 0) {
+        throw new Error(
+            `Global MECE rule ${rule.id} must declare required sources.`,
+        );
+    }
+    if (
+        rule.scope === "relation" &&
+        (rule.requiredSources.length === 0 ||
+            rule.dependencyRelations.length === 0)
+    ) {
+        throw new Error(
+            `Relation MECE rule ${rule.id} requires sources and dependency relations.`,
+        );
+    }
+};
+
+const isValidAnchor = (anchor: AuditContextAnchor) =>
+    anchor.path.trim().length > 0 &&
+    Number.isSafeInteger(anchor.startLine) &&
+    Number.isSafeInteger(anchor.endLine) &&
+    anchor.startLine >= 1 &&
+    anchor.endLine >= anchor.startLine;
+
+/** A known context policy; relation context is never partitioned; anchors need partitions. */
+const assertContextPolicy = (rule: AuditRuleDefinition) => {
+    if (
+        rule.contextPolicy !== undefined &&
+        rule.contextPolicy !== "whole-context" &&
+        rule.contextPolicy !== "source-partitions"
+    ) {
+        throw new Error(
+            `MECE rule ${rule.id} declares an unknown context policy.`,
+        );
+    }
+    if (
+        rule.scope === "relation" &&
+        rule.contextPolicy === "source-partitions"
+    ) {
+        throw new Error(
+            `Relation MECE rule ${rule.id} cannot partition its dependency context.`,
+        );
+    }
+    if (
+        rule.contextAnchors !== undefined &&
+        (contextPolicyFor(rule) !== "source-partitions" ||
+            rule.scope === "relation" ||
+            rule.contextAnchors.length === 0 ||
+            !rule.contextAnchors.every(isValidAnchor))
+    ) {
+        throw new Error(
+            `MECE rule ${rule.id} declares invalid context anchors.`,
+        );
+    }
+};
+
+/** Required sources are nonblank and unique; every relation joins two of them, once. */
+const assertSourcesAndRelations = (rule: AuditRuleDefinition) => {
+    if (rule.scope !== "relation" && rule.dependencyRelations.length > 0) {
+        throw new Error(
+            `MECE rule ${rule.id} declares relations outside relation scope.`,
+        );
+    }
+    if (
+        new Set(rule.requiredSources).size !== rule.requiredSources.length ||
+        rule.requiredSources.some((source) => source.trim().length === 0)
+    ) {
+        throw new Error(
+            `MECE rule ${rule.id} has empty or duplicate required sources.`,
+        );
+    }
+    const relationIds = rule.dependencyRelations.map(({ id }) => id);
+    if (
+        new Set(relationIds).size !== relationIds.length ||
+        rule.dependencyRelations.some(
+            (relation) =>
                 relation.id.trim().length === 0 ||
                 relation.from.trim().length === 0 ||
                 relation.to.trim().length === 0 ||
                 relation.relation.trim().length === 0 ||
-                relationIds.has(relation.id) ||
                 !rule.requiredSources.includes(relation.from) ||
-                !rule.requiredSources.includes(relation.to)
-            ) {
-                throw new Error(
-                    `MECE relation rule ${rule.id} has an incomplete or undeclared dependency.`,
-                );
-            }
-            relationIds.add(relation.id);
-        }
-        ids.add(rule.id);
+                !rule.requiredSources.includes(relation.to),
+        )
+    ) {
+        throw new Error(
+            `MECE relation rule ${rule.id} has an incomplete or undeclared dependency.`,
+        );
+    }
+};
+
+/** Validates every rule in order and returns the set sorted by rule ID. */
+const validateRuleDefinitions = (rules: readonly AuditRuleDefinition[]) => {
+    if (rules.length === 0) throw new Error("MECE rule set is empty.");
+    const ruleIds = new Set<string>();
+    const questionIds = new Set<string>();
+    for (const rule of rules) {
+        assertRuleIdentity(rule, ruleIds, questionIds);
+        assertExclusionReason(rule);
+        assertScopeSources(rule);
+        assertContextPolicy(rule);
+        assertSourcesAndRelations(rule);
+        ruleIds.add(rule.id);
         questionIds.add(rule.questionId);
     }
     return rules.toSorted((left, right) => compareStrings(left.id, right.id));
@@ -227,26 +256,17 @@ export type CreateMecePlanOptions = {
     experimentalOptIn?: boolean;
 };
 
-export const questionsAndRules = (
-    input: ReviewInput,
-    options: CreateMecePlanOptions,
-) => {
-    const isDefaultUniverse =
-        options.rules === undefined && options.questions === undefined;
-    const declaresBuiltinUniverse =
-        options.rules !== undefined &&
-        options.rules.length > 0 &&
-        options.rules.every(({ origin }) => origin === "builtin");
-    const rules =
-        options.rules === undefined
-            ? options.questions === undefined
-                ? DEFAULT_AUDIT_RULES.map((rule) => cloneRule(rule, "builtin"))
-                : derivedRulesFor(
-                      options.questions,
-                      input,
-                      options.questionAnchors,
-                  )
-            : options.rules.map((rule) => cloneRule(rule, "custom"));
+/** The default built-in rules, rules derived from supplied questions, or supplied custom rules. */
+const rulesFor = (input: ReviewInput, options: CreateMecePlanOptions) => {
+    if (options.rules !== undefined)
+        return options.rules.map((rule) => cloneRule(rule, "custom"));
+    if (options.questions === undefined)
+        return DEFAULT_AUDIT_RULES.map((rule) => cloneRule(rule, "builtin"));
+    return derivedRulesFor(options.questions, input, options.questionAnchors);
+};
+
+/** Anchors locate derived questions only, so each must name a supplied question. */
+const assertAnchorsNameSuppliedQuestions = (options: CreateMecePlanOptions) => {
     const anchoredIds = Object.keys(options.questionAnchors ?? {});
     if (
         anchoredIds.length > 0 &&
@@ -260,7 +280,19 @@ export const questionsAndRules = (
             "MECE question anchors must name supplied derived questions.",
         );
     }
-    const sortedRules = validateRuleDefinitions(rules);
+};
+
+/** The default or a declared built-in universe must load exactly the built-in rule IDs. */
+const expectedRuleIdsFor = (
+    options: CreateMecePlanOptions,
+    sortedRules: readonly AuditRuleDefinition[],
+) => {
+    const isDefaultUniverse =
+        options.rules === undefined && options.questions === undefined;
+    const declaresBuiltinUniverse =
+        options.rules !== undefined &&
+        options.rules.length > 0 &&
+        options.rules.every(({ origin }) => origin === "builtin");
     const expectedRuleIds =
         isDefaultUniverse || declaresBuiltinUniverse
             ? DEFAULT_AUDIT_RULE_IDS
@@ -270,30 +302,37 @@ export const questionsAndRules = (
         sortedRules.map(({ id }) => id),
         "expected rule IDs",
     );
+    return expectedRuleIds;
+};
 
+/**
+ * Loads exactly one valid Noul question per enabled rule: the supplied questions,
+ * or the canonical questions for the input's source mode.
+ */
+const questionsFor = (
+    input: ReviewInput,
+    options: CreateMecePlanOptions,
+    sortedRules: readonly AuditRuleDefinition[],
+) => {
+    const enabledRules = sortedRules.filter(({ enabled }) => enabled);
     const canonicalQuestions: Record<string, NoulQuestion> = structuredClone(
         questionsForSource(input.source),
     );
     const questions =
         options.questions ??
         Object.fromEntries(
-            sortedRules
-                .filter(({ enabled }) => enabled)
-                .map((rule) => {
-                    const question = canonicalQuestions[rule.questionId];
-                    if (question === undefined) {
-                        throw new Error(
-                            `MECE rule ${rule.id} references an unloaded question ${rule.questionId}.`,
-                        );
-                    }
-                    return [rule.questionId, question];
-                }),
+            enabledRules.map((rule) => {
+                const question = canonicalQuestions[rule.questionId];
+                if (question === undefined) {
+                    throw new Error(
+                        `MECE rule ${rule.id} references an unloaded question ${rule.questionId}.`,
+                    );
+                }
+                return [rule.questionId, question];
+            }),
         );
-    const expectedQuestionIds = sortedRules
-        .filter(({ enabled }) => enabled)
-        .map(({ questionId }) => questionId);
     exactSet(
-        expectedQuestionIds,
+        enabledRules.map(({ questionId }) => questionId),
         Object.keys(questions),
         "loaded question IDs",
     );
@@ -304,9 +343,21 @@ export const questionsAndRules = (
             );
         }
     }
+    return questions;
+};
+
+/** Selects, validates, and loads the rule and question universe for one plan. */
+export const questionsAndRules = (
+    input: ReviewInput,
+    options: CreateMecePlanOptions,
+) => {
+    const rules = rulesFor(input, options);
+    assertAnchorsNameSuppliedQuestions(options);
+    const sortedRules = validateRuleDefinitions(rules);
+    const expectedRuleIds = expectedRuleIdsFor(options, sortedRules);
     return {
         expectedRuleIds: [...expectedRuleIds],
         rules: sortedRules,
-        questions,
+        questions: questionsFor(input, options, sortedRules),
     };
 };

@@ -1,10 +1,10 @@
 import { APIError, APITimeoutError, TypeSafeClient } from "@typesafe-ai/sdk";
 import { resolveApiUrl } from "@/src/config/api-config.ts";
+import { validateDecisionResponse } from "@/src/review/decision.ts";
 import {
     InputLimitError,
     ProviderUsageError,
-    validateDecisionResponse,
-} from "@/src/review/decision.ts";
+} from "@/src/review/provider-errors.ts";
 import { reviewUsageForObservations } from "@/src/review/usage.ts";
 import type {
     EvaluateDecision,

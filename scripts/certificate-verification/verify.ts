@@ -11,7 +11,9 @@ import type {
  * core cannot also hide itself here. Only types are imported from `src`.
  */
 
-type SourceReader = (path: string) => Uint8Array | undefined;
+/** A checkout read: bytes, `undefined` for a missing file, or why the file could not be read. */
+export type CheckoutRead = Uint8Array | undefined | { problem: string };
+type SourceReader = (path: string) => CheckoutRead;
 type Evaluation = MeceCertificate["evaluations"][number];
 type Partition = ContextPartitionPlan["partitions"][number];
 
@@ -80,182 +82,200 @@ const assignedTo = (plan: ContextPartitionPlan, obligationId: string) =>
     plan.assignments.find((item) => item.obligationId === obligationId)
         ?.partitionIds ?? plan.partitions.map(({ id }) => id);
 
+type Chunk = Partition["chunks"][number];
+type Coverage = ContextPartitionPlan["coverage"][number];
+
+type SourceRead =
+    | { kind: "issue"; issue: string }
+    | { kind: "read"; id: string; bytes: Uint8Array };
+
+/** Reads each actual source; a missing or changed source is an issue and has no bytes. */
 const verifySources = (
     certificate: MeceCertificate,
     readSource: SourceReader,
-    issues: string[],
 ) => {
-    const bytesById = new Map<string, Uint8Array>();
-    for (const source of certificate.snapshotManifest.actualSources) {
-        const bytes = readSource(source.path);
-        if (bytes === undefined) {
-            issues.push(`source is missing: ${source.path}`);
-            continue;
-        }
+    const read = certificate.snapshotManifest.actualSources.map(
+        (source): SourceRead => {
+            const bytes = readSource(source.path);
+            if (bytes !== undefined && "problem" in bytes)
+                return {
+                    kind: "issue",
+                    issue: `source ${bytes.problem}: ${source.path}`,
+                };
+            if (bytes === undefined)
+                return {
+                    kind: "issue",
+                    issue: `source is missing: ${source.path}`,
+                };
+            if (
+                bytes.byteLength !== source.byteLength ||
+                sha256(bytes) !== source.contentHash
+            )
+                return {
+                    kind: "issue",
+                    issue: `source differs from the certificate: ${source.path}`,
+                };
+            return { kind: "read", id: source.id, bytes };
+        },
+    );
+    return {
+        issues: read.flatMap((item) =>
+            item.kind === "issue" ? [item.issue] : [],
+        ),
+        bytesById: new Map(
+            read.flatMap((item) =>
+                item.kind === "read" ? [[item.id, item.bytes] as const] : [],
+            ),
+        ),
+    };
+};
+
+/** A chunk must be a known, well-formed range whose bytes and first line match its source. */
+const chunkIssues = (
+    certificate: MeceCertificate,
+    label: string,
+    plan: ContextPartitionPlan,
+    chunk: Chunk,
+    bytesById: ReadonlyMap<string, Uint8Array>,
+) => {
+    if (!plan.coverage.some(({ sourceId }) => sourceId === chunk.sourceId))
+        return [`${label} has an unknown chunk ${chunk.id}`];
+    const issues: string[] = [];
+    if (
+        chunk.byteLength !== chunk.endByte - chunk.startByte ||
+        chunk.id !== `${chunk.sourceId}:${chunk.startByte}-${chunk.endByte}`
+    )
+        issues.push(`${label} chunk ${chunk.id} has an invalid range`);
+    const bytes = bytesById.get(chunk.sourceId);
+    if (bytes !== undefined) {
+        const slice = bytes.subarray(chunk.startByte, chunk.endByte);
         if (
-            bytes.byteLength !== source.byteLength ||
-            sha256(bytes) !== source.contentHash
-        ) {
-            issues.push(`source differs from the certificate: ${source.path}`);
-            continue;
-        }
-        bytesById.set(source.id, bytes);
+            slice.byteLength !== chunk.byteLength ||
+            sha256(slice) !== chunk.contentHash
+        )
+            issues.push(`${label} chunk ${chunk.id} hash differs`);
+        if (
+            chunk.byteLength > 0 &&
+            lineOf(bytes, chunk.startByte) !== chunk.startLine
+        )
+            issues.push(`${label} chunk ${chunk.id} line differs`);
+    } else if (
+        chunk.sourceId === "diff" &&
+        (chunk.contentHash !== certificate.snapshotManifest.diff?.contentHash ||
+            chunk.startByte !== 0)
+    ) {
+        issues.push(`${label} diff chunk is not the whole diff`);
     }
-    return bytesById;
+    return issues;
+};
+
+/** A pinned source must be whole in every partition; a partitioned one covered without gaps or overlaps. */
+const coverageIssues = (
+    label: string,
+    plan: ContextPartitionPlan,
+    covered: Coverage,
+) => {
+    if (covered.mode === "pinned") {
+        const whole = plan.partitions.every(({ chunks }) =>
+            chunks.some(
+                (chunk) =>
+                    chunk.sourceId === covered.sourceId &&
+                    chunk.startByte === 0 &&
+                    chunk.endByte === covered.byteLength,
+            ),
+        );
+        return whole
+            ? []
+            : [`${label} pinned ${covered.sourceId} is not whole`];
+    }
+    const ordered = plan.partitions
+        .flatMap(({ chunks }) => chunks)
+        .filter(({ sourceId }) => sourceId === covered.sourceId)
+        .map(({ startByte, endByte }) => [startByte, endByte] as const)
+        .toSorted((left, right) => left[0] - right[0]);
+    const issues: string[] = [];
+    let cursor = 0;
+    for (const [start, end] of ordered) {
+        if (start !== cursor)
+            issues.push(
+                `${label} ${start > cursor ? "gap" : "overlap"} in ${covered.sourceId} at byte ${cursor}`,
+            );
+        cursor = Math.max(cursor, end);
+    }
+    if (
+        cursor !== covered.byteLength ||
+        ordered.length === 0 ||
+        (covered.byteLength === 0 && ordered.length !== 1)
+    )
+        issues.push(`${label} does not cover ${covered.sourceId}`);
+    return issues;
+};
+
+/** Each recorded dependency's co-location, and the split count, must match the partitions. */
+const dependencyIssues = (label: string, plan: ContextPartitionPlan) => {
+    const holding = (path: string) =>
+        new Set(
+            plan.partitions.flatMap(({ chunks }, index) =>
+                chunks.some((chunk) => chunk.path === path) ? [index] : [],
+            ),
+        );
+    const edgeIssues = plan.dependencies.edges.flatMap((edge) => {
+        const from = holding(edge.from);
+        const colocated = [...holding(edge.to)].some((index) =>
+            from.has(index),
+        );
+        return colocated === edge.colocated
+            ? []
+            : [
+                  `${label} dependency ${edge.from} -> ${edge.to} co-location differs`,
+              ];
+    });
+    const splitCount = plan.dependencies.edges.filter(
+        ({ colocated }) => !colocated,
+    ).length;
+    return plan.dependencies.splitCount === splitCount
+        ? edgeIssues
+        : [...edgeIssues, `${label} split dependency count differs`];
 };
 
 const verifyPartitionPlan = (
     certificate: MeceCertificate,
     plan: ContextPartitionPlan,
     bytesById: ReadonlyMap<string, Uint8Array>,
-    issues: string[],
 ) => {
     const label = `partition plan ${plan.id}`;
     const { id, ...body } = plan;
-    if (id !== `partition-plan:${digest(body)}`)
-        issues.push(`${label} ID does not bind its contents`);
-    const ranges = new Map<string, [number, number][]>();
-    plan.partitions.forEach((partition: Partition, index) => {
-        if (partition.index !== index)
-            issues.push(`${label} partition ${index} is out of order`);
-        for (const chunk of partition.chunks) {
-            const covered = plan.coverage.find(
-                ({ sourceId }) => sourceId === chunk.sourceId,
-            );
-            if (covered === undefined) {
-                issues.push(`${label} has an unknown chunk ${chunk.id}`);
-                continue;
-            }
-            if (
-                chunk.byteLength !== chunk.endByte - chunk.startByte ||
-                chunk.id !==
-                    `${chunk.sourceId}:${chunk.startByte}-${chunk.endByte}`
-            )
-                issues.push(`${label} chunk ${chunk.id} has an invalid range`);
-            const bytes = bytesById.get(chunk.sourceId);
-            if (bytes !== undefined) {
-                const slice = bytes.subarray(chunk.startByte, chunk.endByte);
-                if (
-                    slice.byteLength !== chunk.byteLength ||
-                    sha256(slice) !== chunk.contentHash
-                )
-                    issues.push(`${label} chunk ${chunk.id} hash differs`);
-                if (
-                    chunk.byteLength > 0 &&
-                    lineOf(bytes, chunk.startByte) !== chunk.startLine
-                )
-                    issues.push(`${label} chunk ${chunk.id} line differs`);
-            } else if (
-                chunk.sourceId === "diff" &&
-                (chunk.contentHash !==
-                    certificate.snapshotManifest.diff?.contentHash ||
-                    chunk.startByte !== 0)
-            ) {
-                issues.push(`${label} diff chunk is not the whole diff`);
-            }
-            if (covered.mode === "partitioned") {
-                ranges.set(chunk.sourceId, [
-                    ...(ranges.get(chunk.sourceId) ?? []),
-                    [chunk.startByte, chunk.endByte],
-                ]);
-            }
-        }
-    });
-    for (const covered of plan.coverage) {
-        if (covered.mode === "pinned") {
-            const whole = plan.partitions.every(({ chunks }) =>
-                chunks.some(
-                    (chunk) =>
-                        chunk.sourceId === covered.sourceId &&
-                        chunk.startByte === 0 &&
-                        chunk.endByte === covered.byteLength,
-                ),
-            );
-            if (!whole)
-                issues.push(`${label} pinned ${covered.sourceId} is not whole`);
-            continue;
-        }
-        const ordered = (ranges.get(covered.sourceId) ?? []).toSorted(
-            (left, right) => left[0] - right[0],
-        );
-        let cursor = 0;
-        for (const [start, end] of ordered) {
-            if (start !== cursor)
-                issues.push(
-                    `${label} ${start > cursor ? "gap" : "overlap"} in ${covered.sourceId} at byte ${cursor}`,
-                );
-            cursor = Math.max(cursor, end);
-        }
-        if (
-            cursor !== covered.byteLength ||
-            ordered.length === 0 ||
-            (covered.byteLength === 0 && ordered.length !== 1)
-        )
-            issues.push(`${label} does not cover ${covered.sourceId}`);
-    }
-    for (const edge of plan.dependencies.edges) {
-        const holding = (path: string) =>
-            new Set(
-                plan.partitions.flatMap(({ chunks }, index) =>
-                    chunks.some((chunk) => chunk.path === path) ? [index] : [],
-                ),
-            );
-        const from = holding(edge.from);
-        const colocated = [...holding(edge.to)].some((index) =>
-            from.has(index),
-        );
-        if (colocated !== edge.colocated)
-            issues.push(
-                `${label} dependency ${edge.from} -> ${edge.to} co-location differs`,
-            );
-    }
-    if (
-        plan.dependencies.splitCount !==
-        plan.dependencies.edges.filter(({ colocated }) => !colocated).length
-    )
-        issues.push(`${label} split dependency count differs`);
+    return [
+        ...(id === `partition-plan:${digest(body)}`
+            ? []
+            : [`${label} ID does not bind its contents`]),
+        ...plan.partitions.flatMap((partition: Partition, index) => [
+            ...(partition.index === index
+                ? []
+                : [`${label} partition ${index} is out of order`]),
+            ...partition.chunks.flatMap((chunk) =>
+                chunkIssues(certificate, label, plan, chunk, bytesById),
+            ),
+        ]),
+        ...plan.coverage.flatMap((covered) =>
+            coverageIssues(label, plan, covered),
+        ),
+        ...dependencyIssues(label, plan),
+    ];
 };
 
-const verifyEvaluations = (certificate: MeceCertificate, issues: string[]) => {
-    const plans = certificate.partitionPlans;
-    const planned = plans.flatMap((plan) =>
-        plan.obligationIds.flatMap((obligationId) =>
-            assignedTo(plan, obligationId).map((partitionId) =>
-                pairKey(obligationId, partitionId),
-            ),
-        ),
-    );
-    const evaluated = certificate.evaluations.map(
-        ({ obligationId, partitionId }) => pairKey(obligationId, partitionId),
-    );
-    if (!sameSet(planned, evaluated))
-        issues.push(
-            "evaluations do not match planned obligation-partition pairs",
-        );
-    const requestById = new Map(
-        certificate.requests.map((request) => [request.id, request]),
-    );
+/** Each request must be bound to its partition state and hash exactly its answers. */
+const requestIssues = (certificate: MeceCertificate) => {
     const partitionById = new Map(
-        plans.flatMap((plan) =>
+        certificate.partitionPlans.flatMap((plan) =>
             plan.partitions.map((partition) => [
                 partition.id,
                 { plan, partition },
             ]),
         ),
     );
-    const asked = new Map<string, string[]>();
-    for (const request of certificate.requests) {
+    return certificate.requests.flatMap((request) => {
         const located = partitionById.get(request.partitionId);
-        if (
-            located === undefined ||
-            located.plan.id !== request.partitionPlanId ||
-            located.partition.stateHash !== request.stateHash
-        )
-            issues.push(`request ${request.id} is not bound to its partition`);
-        asked.set(request.partitionId, [
-            ...(asked.get(request.partitionId) ?? []),
-            ...request.obligationIds,
-        ]);
         const answers = certificate.evaluations
             .filter(({ requestId }) => requestId === request.id)
             .flatMap((evaluation: Evaluation) =>
@@ -271,106 +291,143 @@ const verifyEvaluations = (certificate: MeceCertificate, issues: string[]) => {
             .toSorted((left, right) =>
                 compare(left.questionId, right.questionId),
             );
-        if (digest(answers) !== request.responseHash)
-            issues.push(`request ${request.id} response hash differs`);
-    }
-    for (const [partitionId, { plan }] of partitionById) {
-        const expected = plan.obligationIds.filter((obligationId) =>
-            assignedTo(plan, obligationId).includes(partitionId),
-        );
-        if (!sameSet(expected, asked.get(partitionId) ?? []))
-            issues.push(
-                `partition ${partitionId} does not ask its obligations once`,
+        return [
+            ...(located === undefined ||
+            located.plan.id !== request.partitionPlanId ||
+            located.partition.stateHash !== request.stateHash
+                ? [`request ${request.id} is not bound to its partition`]
+                : []),
+            ...(digest(answers) === request.responseHash
+                ? []
+                : [`request ${request.id} response hash differs`]),
+        ];
+    });
+};
+
+/** Each partition must be asked exactly the obligations assigned to it, once. */
+const partitionAskIssues = (certificate: MeceCertificate) =>
+    certificate.partitionPlans.flatMap((plan) =>
+        plan.partitions.flatMap((partition) => {
+            const expected = plan.obligationIds.filter((obligationId) =>
+                assignedTo(plan, obligationId).includes(partition.id),
             );
-    }
-    for (const evaluation of certificate.evaluations) {
+            const asked = certificate.requests
+                .filter(({ partitionId }) => partitionId === partition.id)
+                .flatMap(({ obligationIds }) => obligationIds);
+            return sameSet(expected, asked)
+                ? []
+                : [
+                      `partition ${partition.id} does not ask its obligations once`,
+                  ];
+        }),
+    );
+
+/** Each evaluation must be an answered, classified result bound to its request. */
+const evaluationBindingIssues = (certificate: MeceCertificate) => {
+    const requestById = new Map(
+        certificate.requests.map((request) => [request.id, request]),
+    );
+    return certificate.evaluations.flatMap((evaluation) => {
         const request = requestById.get(evaluation.requestId);
-        if (
-            evaluation.questionState !== "answered" ||
+        return evaluation.questionState !== "answered" ||
             evaluation.status !== classify(evaluation.probability) ||
             request === undefined ||
             request.partitionId !== evaluation.partitionId ||
             !request.obligationIds.includes(evaluation.obligationId) ||
             evaluation.evidence.hashes.request !== request.requestHash
-        ) {
-            issues.push(
-                `evaluation ${evaluation.obligationId} in ${evaluation.partitionId} is invalid or unbound`,
-            );
-        }
-    }
+            ? [
+                  `evaluation ${evaluation.obligationId} in ${evaluation.partitionId} is invalid or unbound`,
+              ]
+            : [];
+    });
 };
 
-const verifyAggregation = (certificate: MeceCertificate, issues: string[]) => {
-    const results = certificate.aggregation.results;
-    for (const result of results) {
-        const plan = certificate.partitionPlans.find(
-            ({ id }) => id === result.partitionPlanId,
-        );
-        if (plan === undefined) {
-            issues.push(`aggregation ${result.obligationId} has no plan`);
-            continue;
-        }
-        const assigned = assignedTo(plan, result.obligationId);
-        const perPartition = plan.partitions
-            .filter(({ id }) => assigned.includes(id))
-            .map((partition) => {
-                const evaluation = certificate.evaluations.find(
-                    (item) =>
-                        item.obligationId === result.obligationId &&
-                        item.partitionId === partition.id,
-                );
-                return evaluation?.questionState === "answered"
-                    ? {
-                          partitionId: partition.id,
-                          requestId: evaluation.requestId,
-                          probability: evaluation.probability,
-                          status: evaluation.status,
-                      }
-                    : undefined;
-            });
-        const answered = perPartition.flatMap((item) =>
-            item === undefined ? [] : [item],
-        );
-        const maximum = Math.max(...answered.map((item) => item.probability));
-        if (
-            answered.length !== perPartition.length ||
-            answered.length === 0 ||
-            result.probability !== maximum ||
-            result.status !== classify(maximum) ||
-            result.partitionCount !== answered.length ||
-            digest(result.decisivePartitionIds) !==
-                digest(
-                    answered
-                        .filter((item) => item.probability === maximum)
-                        .map(({ partitionId }) => partitionId),
-                ) ||
-            digest(answered) !== result.partitionResultsHash
-        ) {
-            issues.push(`aggregation ${result.obligationId} differs`);
-        }
-    }
-    if (digest(results) !== certificate.aggregation.hash)
-        issues.push("aggregation hash differs");
+const verifyEvaluations = (certificate: MeceCertificate) => {
+    const planned = certificate.partitionPlans.flatMap((plan) =>
+        plan.obligationIds.flatMap((obligationId) =>
+            assignedTo(plan, obligationId).map((partitionId) =>
+                pairKey(obligationId, partitionId),
+            ),
+        ),
+    );
+    const evaluated = certificate.evaluations.map(
+        ({ obligationId, partitionId }) => pairKey(obligationId, partitionId),
+    );
+    return [
+        ...(sameSet(planned, evaluated)
+            ? []
+            : ["evaluations do not match planned obligation-partition pairs"]),
+        ...requestIssues(certificate),
+        ...partitionAskIssues(certificate),
+        ...evaluationBindingIssues(certificate),
+    ];
 };
 
-const verifyCertificate = (
+/** One obligation's result must be the maximum over its answered assigned partitions. */
+const aggregationResultIssues = (
     certificate: MeceCertificate,
-    readSource: SourceReader,
-    issues: string[],
-): CertificateSummary => {
+    result: MeceCertificate["aggregation"]["results"][number],
+) => {
+    const plan = certificate.partitionPlans.find(
+        ({ id }) => id === result.partitionPlanId,
+    );
+    if (plan === undefined)
+        return [`aggregation ${result.obligationId} has no plan`];
+    const assigned = assignedTo(plan, result.obligationId);
+    const perPartition = plan.partitions
+        .filter(({ id }) => assigned.includes(id))
+        .map((partition) => {
+            const evaluation = certificate.evaluations.find(
+                (item) =>
+                    item.obligationId === result.obligationId &&
+                    item.partitionId === partition.id,
+            );
+            return evaluation?.questionState === "answered"
+                ? {
+                      partitionId: partition.id,
+                      requestId: evaluation.requestId,
+                      probability: evaluation.probability,
+                      status: evaluation.status,
+                  }
+                : undefined;
+        });
+    const answered = perPartition.flatMap((item) =>
+        item === undefined ? [] : [item],
+    );
+    const maximum = Math.max(...answered.map((item) => item.probability));
+    return answered.length !== perPartition.length ||
+        answered.length === 0 ||
+        result.probability !== maximum ||
+        result.status !== classify(maximum) ||
+        result.partitionCount !== answered.length ||
+        digest(result.decisivePartitionIds) !==
+            digest(
+                answered
+                    .filter((item) => item.probability === maximum)
+                    .map(({ partitionId }) => partitionId),
+            ) ||
+        digest(answered) !== result.partitionResultsHash
+        ? [`aggregation ${result.obligationId} differs`]
+        : [];
+};
+
+const verifyAggregation = (certificate: MeceCertificate) => {
+    const results = certificate.aggregation.results;
+    return [
+        ...results.flatMap((result) =>
+            aggregationResultIssues(certificate, result),
+        ),
+        ...(digest(results) === certificate.aggregation.hash
+            ? []
+            : ["aggregation hash differs"]),
+    ];
+};
+
+/** The certificate must bind its own hash, identity, and one obligation set at every stage. */
+const identityIssues = (certificate: MeceCertificate) => {
     const { certificateHash, ...body } = certificate;
-    if (digest(body) !== certificateHash)
-        issues.push("certificate hash differs");
-    if (
-        certificate.version !== 2 ||
-        certificate.integrity.status !== "verified" ||
-        certificate.integrity.planHash !== certificate.planHash ||
-        certificate.integrity.snapshotHash !== certificate.snapshotHash ||
-        certificate.snapshotHash !== certificate.snapshotManifest.snapshotHash
-    )
-        issues.push("certificate identity bindings differ");
     const obligations = certificate.obligations.map(({ id }) => id);
-    for (const [name, ids] of [
+    const stages = [
         ["planned", certificate.planned],
         ["evaluated", certificate.evaluated],
         ["aggregated", certificate.aggregated],
@@ -384,15 +441,27 @@ const verifyCertificate = (
             certificate.partitionPlans.flatMap((plan) => plan.obligationIds),
         ],
         ["results", certificate.aggregation.results.map((r) => r.obligationId)],
-    ] as const) {
-        if (!sameSet(obligations, ids))
-            issues.push(`${name} obligations differ from the planned set`);
-    }
-    const bytesById = verifySources(certificate, readSource, issues);
-    for (const plan of certificate.partitionPlans)
-        verifyPartitionPlan(certificate, plan, bytesById, issues);
-    verifyEvaluations(certificate, issues);
-    verifyAggregation(certificate, issues);
+    ] as const;
+    return [
+        ...(digest(body) === certificateHash
+            ? []
+            : ["certificate hash differs"]),
+        ...(certificate.version !== 2 ||
+        certificate.integrity.status !== "verified" ||
+        certificate.integrity.planHash !== certificate.planHash ||
+        certificate.integrity.snapshotHash !== certificate.snapshotHash ||
+        certificate.snapshotHash !== certificate.snapshotManifest.snapshotHash
+            ? ["certificate identity bindings differ"]
+            : []),
+        ...stages.flatMap(([name, ids]) =>
+            sameSet(obligations, ids)
+                ? []
+                : [`${name} obligations differ from the planned set`],
+        ),
+    ];
+};
+
+const summaryOf = (certificate: MeceCertificate): CertificateSummary => {
     const edges = certificate.partitionPlans.flatMap(
         ({ dependencies }) => dependencies.edges,
     );
@@ -400,13 +469,13 @@ const verifyCertificate = (
         planId: certificate.planId,
         planHash: certificate.planHash,
         snapshotHash: certificate.snapshotHash,
-        certificateHash,
+        certificateHash: certificate.certificateHash,
         sources: certificate.snapshotManifest.actualSources.length,
         sourceBytes: certificate.snapshotManifest.actualSources.reduce(
             (total, { byteLength }) => total + byteLength,
             0,
         ),
-        obligations: obligations.length,
+        obligations: certificate.obligations.length,
         partitionPlans: certificate.partitionPlans.length,
         partitions: certificate.partitionPlans.reduce(
             (total, { partitions }) => total + partitions.length,
@@ -417,6 +486,25 @@ const verifyCertificate = (
         splitDependencies: edges.filter(({ colocated }) => !colocated).length,
         dependencies: edges.length,
         readiness: certificate.readiness.status,
+    };
+};
+
+const verifyCertificate = (
+    certificate: MeceCertificate,
+    readSource: SourceReader,
+) => {
+    const sources = verifySources(certificate, readSource);
+    return {
+        issues: [
+            ...identityIssues(certificate),
+            ...sources.issues,
+            ...certificate.partitionPlans.flatMap((plan) =>
+                verifyPartitionPlan(certificate, plan, sources.bytesById),
+            ),
+            ...verifyEvaluations(certificate),
+            ...verifyAggregation(certificate),
+        ],
+        summary: summaryOf(certificate),
     };
 };
 
@@ -439,19 +527,29 @@ export const verifyCertificateBundle = (
     )
         return { status: "failed", issues: ["bundle shape is invalid"] };
     const { bundleHash, ...body } = bundle;
-    const issues: string[] = [];
-    if (digest(body) !== bundleHash) issues.push("bundle hash differs");
-    const summaries: CertificateSummary[] = [];
-    for (const certificate of bundle.certificates as MeceCertificate[]) {
-        try {
-            summaries.push(verifyCertificate(certificate, readSource, issues));
-        } catch (error) {
-            issues.push(
-                `certificate structure is invalid: ${error instanceof Error ? error.message : "unknown"}`,
-            );
-        }
-    }
+    const verified = (bundle.certificates as MeceCertificate[]).map(
+        (certificate) => {
+            try {
+                return verifyCertificate(certificate, readSource);
+            } catch (error) {
+                return {
+                    issues: [
+                        `certificate structure is invalid: ${error instanceof Error ? error.message : "unknown"}`,
+                    ],
+                };
+            }
+        },
+    );
+    const issues = [
+        ...(digest(body) === bundleHash ? [] : ["bundle hash differs"]),
+        ...verified.flatMap((result) => result.issues),
+    ];
     return issues.length === 0
-        ? { status: "verified", certificates: summaries }
+        ? {
+              status: "verified",
+              certificates: verified.flatMap((result) =>
+                  "summary" in result ? [result.summary] : [],
+              ),
+          }
         : { status: "failed", issues };
 };

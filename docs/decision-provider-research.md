@@ -550,3 +550,54 @@ certificate bundleは12.7 MBです。内訳はsnapshot manifestが5.8 MB、parti
 - 以前の前提: self-audit結果を同じtreeのdocumentationへ追記していたため、certificateのsnapshotは記録後のtreeと一致しませんでした。
 - 根拠: tree内の文書が、そのtree自身の監査結果を含むことはできません。追記すると監査対象が変わります。
 - 判断: `scripts/verify-certificate.ts`を追加しました。公開済みbundleを、監査coreに依存しない独立実装で、任意のcheckoutと照合します。変更されたsource fileはpath付きで報告し、`--replan`ではplan hashの再現も確認します。監査結果は、監査したcommitの後の別の変更で記録します。どのtreeに対するcertificateかは、この検証scriptで誰でも確認できます。
+
+## 2026-10-12 Jev self-audit structural improvements
+
+HEAD `4ff1676`のTypeSafe/Jev self-auditでは、PASS 8、UNCERTAIN 12、BLOCK 0でした（106 partition、106 HTTP request、全てHTTP 200）。目的は、Jevの判定を変える操作ではなく、判定が指す設計上の問題を実装で改善することです。threshold、question・criteria、score normalization、aggregation、partition policy、source exclusion、certificate検証は変更していません。Clefはこの作業で一度も呼び出していません。
+
+### 以前の前提
+
+- 個々のUNCERTAINはmodel judgmentであり、監査完全性の欠陥ではありません。この位置づけは変わりません。
+- 最大score partitionの位置だけでは原因を断定できません。
+
+### 根拠
+
+各UNCERTAINについて、最大score partitionのコードを読み、obligationの意味と照合しました。次の仮説は、production planとstate builderで作ったrequestを該当partitionまたはfile単体に送って確認しました。悪化した変更は採用していません。コードで確認できた主な問題は次のとおりです。
+
+- 収集境界（`source.ts`）が`GIT_EXTERNAL_DIFF`を直接読み、snapshotの開閉・file読取・diff provenance・snapshot構築を1関数で扱っていた。
+- TypeSafeとCloudflareのadapterが、HTTP試行・retry・usage attempt記録・失敗分類をほぼ同一の約120行で重複して持っていた。
+- `resolveReviewProvider`が旧来のtop-level optionと`provider` optionを`provider?.x ?? x`で混ぜて解決していた。env resolverもproviderごとに異なる形を返し、利用側が形を判定していた。
+- `provider-registry.ts`が、providerを追加するたびにmodel選択とadapter生成の分岐を変更する構造だった。
+- `buildMecePlan`、`createContextPlan`、`buildSourceManifest`、`validateEvaluationSet`、`createReviewRequest`、`planContextPartitions`、`createMeceCertificate`などが、複数の変換や検証責務を1関数に持っていた。
+- 失敗の識別を失う表現が残っていた。例として、例外messageの文字列照合で失敗種別を戻していた（`unsupported ancestor`）。path状態のデータを例外へ戻し、再びデータへ変換していた。検証以外の例外も`answer-malformed`として再分類していた。`Math.max([])`の`-Infinity`を空判定に使っていた。合計予算の超過時に残りfileを印なしで落としていた。
+- `evaluateReviewDetails`が、`DetailWork`の`failed`と`locations`を複数の段階から更新していた。
+- `aggregateMeceEvaluations`は、計画外の(obligation, partition)組を拒否すると説明しながら、件数しか比べていなかった。partitionごとの記録statusも、確率の分類と一致するか確かめずに写していた。
+- Clefの使用量診断は、締切付きHTTP処理を共通transportと別に重複して実装していた。
+- certificateの独立検証で、checkout内のfileを読めない理由（範囲外、通常fileでない、読取不可）がすべて「missing」として報告されていた。
+
+### 判断
+
+上記をそれぞれ小さな関数、または責務別moduleへ分けました。主な追加moduleは`source/collection-pass.ts`、`providers/system-one/exchange.ts`、`config/environment.ts`、`partition-coverage.ts`、`mece/partition-content.ts`、`mece/partition-dependencies.ts`です。意味の保存は次の方法で確認しました。
+
+- 実repositoryのsnapshot hash・plan hashが、変更前のcodeと一致すること。
+- 合成入力での新旧planとcertificateの差分比較。
+- usage集計、`classify`、`sanitizeUsage`のrandom比較。
+- 改竄したcertificate bundleに対する、新旧独立検証scriptの出力比較。
+
+利用者から見える挙動の変化は次の5点で、いずれもfail-closedを弱めません。
+
+- `collectReviewInput`は環境変数を読みません。complete contextではない詳細collectionで`GIT_EXTERNAL_DIFF`を考慮するには、呼び出し側が`gitExternalDiff`を渡します。`runReview`はcomplete contextで外部diffを無効化するため、影響を受けません。
+- 制限付きsource context（complete contextではない旧経路）で合計予算を使い切った後のfileは、省略せず`truncated: true`として記録します。
+- provider結果の検証で生じた失敗だけを`answer-malformed`とします。検証以外の予期しない例外は`provider-evaluation-failed`として記録します。
+- 集約は、計画外の組と、確率の分類に一致しないpartition statusを、それぞれ明示的なerrorとして拒否します。
+- `scripts/verify-certificate.ts`は、checkout外のpath、通常fileでないpath、読めないfileを、missingと区別して報告します。
+
+### 残る制約
+
+次の3 obligationは、この作業の制約内ではPASSにできないと判断しました。
+
+- F02: `providers/clef/integrity.ts`のrun-local calibration cacheと`disabled`状態が残ります。これは意図された設計です。監査用の変種で、これらを外してもscoreは0.30以下になりませんでした。
+- F05: `scripts/install.ps1`は`$LASTEXITCODE`に依存します。PowerShellの実機検証ができない環境では変更しません。
+- F06: filesystem・Git・HTTPのgatewayは、mtimeによる同一性確認、`mkdtemp`の乱数名、timerを使います。これらはsnapshot変更の検出と競合への耐性のための設計です。決定的なstaging名に変えるとscoreは下がりますが、安全性を弱めるため採りません。
+
+変更後のself-audit結果は、README記載の方針どおり、監査したtreeとは別の変更で記録します。

@@ -6,7 +6,7 @@ import {
     InputLimitError,
     ProviderUsageError,
     RequestBodyLimitError,
-} from "@/src/review/decision.ts";
+} from "@/src/review/provider-errors.ts";
 import type { CloudflareCredentials } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 import type { ClefPreparedInput } from "../clef/input.ts";
@@ -14,6 +14,10 @@ import { prepareClefInput } from "../clef/input.ts";
 import { createClefUsageDiagnosticsEvaluator } from "../clef/integrity.ts";
 import { parseClefResponse, restoreClefAnswers } from "../clef/response.ts";
 import { MAX_CLEF_REQUEST_BODY_BYTES } from "../clef/usage-calibration.ts";
+import {
+    fetchSystemOneResponse,
+    SystemOneHttpError,
+} from "../system-one/http.ts";
 
 // Hosted dense calibration took 49 seconds in 2026-10-09 measurements.
 // Keep a bounded deadline with headroom; no automatic POST retries.
@@ -65,6 +69,89 @@ const httpError = (status: number, envelope: unknown) => {
     );
 };
 
+const TRANSPORT_FAILURES = {
+    timeout:
+        "Cloudflare request timed out. Raw error details are omitted; no retry was made.",
+    transport:
+        "Cloudflare transport failed. Raw error details are omitted; no retry was made.",
+    "response-too-large":
+        "Cloudflare response exceeded the size limit. Raw response details are omitted; no retry was made.",
+} as const satisfies Record<SystemOneHttpError["kind"], string>;
+
+/** Posts one diagnostic body under the request deadline; failures carry only fixed messages. */
+const postDiagnostic = async (
+    fetch: Fetch,
+    url: string,
+    apiToken: string,
+    body: string,
+) => {
+    try {
+        return await fetchSystemOneResponse(
+            fetch,
+            url,
+            {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${apiToken}`,
+                    "Content-Type": "application/json",
+                    Accept: "application/json",
+                },
+                body,
+            },
+            // Diagnostics read the complete response, as they always have.
+            {
+                timeoutMs: REQUEST_TIMEOUT_MS,
+                maxResponseBytes: Number.POSITIVE_INFINITY,
+            },
+        );
+    } catch (error) {
+        throw new Error(
+            error instanceof SystemOneHttpError
+                ? TRANSPORT_FAILURES[error.kind]
+                : TRANSPORT_FAILURES.transport,
+        );
+    }
+};
+
+/** Decodes a diagnostic response; a non-OK status is classified from its error envelope. */
+const diagnosticResponseText = (response: {
+    ok: boolean;
+    status: number;
+    bytes: Uint8Array;
+}) => {
+    let text: string;
+    try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(response.bytes);
+    } catch {
+        throw new Error(
+            "Cloudflare response was not valid UTF-8. Raw response details are omitted; no retry was made.",
+        );
+    }
+    if (response.ok) return text;
+    let envelope: unknown;
+    try {
+        envelope = JSON.parse(text);
+    } catch {
+        throw httpError(response.status, undefined);
+    }
+    throw httpError(response.status, envelope);
+};
+
+/** Re-raises a request failure with its HTTP status, keeping limit failures distinguishable. */
+const requestFailure = (error: unknown, status: number) => {
+    const usage = [{ stage: "request", status }];
+    if (error instanceof InputLimitError)
+        return new InputLimitError(usage, error.message);
+    if (error instanceof RequestBodyLimitError)
+        return new RequestBodyLimitError(error.message, usage);
+    return new ProviderUsageError(
+        error instanceof Error
+            ? error.message
+            : "Cloudflare request failed. Raw details are omitted.",
+        usage,
+    );
+};
+
 const createClefRequest = (
     options: ClefClientOptions,
     bodyLimit: { bytes: number; message: string },
@@ -102,86 +189,22 @@ const createClefRequest = (
         if (new TextEncoder().encode(body).byteLength > bodyLimit.bytes) {
             throw new RequestBodyLimitError(bodyLimit.message);
         }
-
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const deadline = new Promise<never>((_resolve, reject) => {
-            timer = setTimeout(() => {
-                controller.abort();
-                reject(
-                    new Error(
-                        "Cloudflare request timed out. Raw error details are omitted; no retry was made.",
-                    ),
-                );
-            }, REQUEST_TIMEOUT_MS);
-        });
-        const receive = async () => {
-            try {
-                const response = await requestFetch(url, {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${provider.apiToken}`,
-                        "Content-Type": "application/json",
-                        Accept: "application/json",
-                    },
-                    body,
-                    redirect: "error",
-                    signal: controller.signal,
-                });
-                return {
-                    ok: response.ok,
-                    status: response.status,
-                    bytes: await response.arrayBuffer(),
-                };
-            } catch {
-                throw new Error(
-                    "Cloudflare transport failed. Raw error details are omitted; no retry was made.",
-                );
-            }
-        };
-
         let responseStatus = 0;
         try {
-            const response = await Promise.race([receive(), deadline]);
+            const response = await postDiagnostic(
+                requestFetch,
+                url,
+                provider.apiToken,
+                body,
+            );
             responseStatus = response.status;
-            let text: string;
-            try {
-                text = new TextDecoder("utf-8", { fatal: true }).decode(
-                    response.bytes,
-                );
-            } catch {
-                throw new Error(
-                    "Cloudflare response was not valid UTF-8. Raw response details are omitted; no retry was made.",
-                );
-            }
-            if (!response.ok) {
-                let envelope: unknown;
-                try {
-                    envelope = JSON.parse(text);
-                } catch {
-                    throw httpError(response.status, undefined);
-                }
-                throw httpError(response.status, envelope);
-            }
             return parseClefResponse(
-                text,
+                diagnosticResponseText(response),
                 provider.model,
                 prepared.ids.map(({ wire }) => wire),
             );
         } catch (error) {
-            const usage = [{ stage: "request", status: responseStatus }];
-            if (error instanceof InputLimitError)
-                throw new InputLimitError(usage, error.message);
-            if (error instanceof RequestBodyLimitError)
-                throw new RequestBodyLimitError(error.message, usage);
-            throw new ProviderUsageError(
-                error instanceof Error
-                    ? error.message
-                    : "Cloudflare request failed. Raw details are omitted.",
-                usage,
-            );
-        } finally {
-            clearTimeout(timer);
+            throw requestFailure(error, responseStatus);
         }
     };
     return { model: provider.model, request };

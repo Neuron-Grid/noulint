@@ -9,6 +9,7 @@ import type {
 } from "@/src/type/review/system-one.ts";
 import {
     type AuditEvaluation,
+    isValidUsageEvidence,
     type MeceFailureCode,
     questionStateForFailureCode,
     safeFailureReason,
@@ -18,12 +19,15 @@ import { sameStringSet } from "./identifiers.ts";
 import type { MecePlan, MecePlannedRequest } from "./plan.ts";
 import { assertPlannedRequest } from "./plan-integrity.ts";
 
+/** A provider result that is not a valid answer to its planned request. */
 class MeceProviderResultValidationError extends Error {
     readonly code = "answer-malformed";
+    readonly detail: string;
 
-    constructor() {
+    constructor(detail: string) {
         super("Provider result failed MECE response validation.");
         this.name = "MeceProviderResultValidationError";
+        this.detail = detail;
     }
 }
 
@@ -147,77 +151,57 @@ export const meceEvaluationContext = (
     } satisfies SystemOneEvaluationContext);
 };
 
-const validateResult = (
+const resultIdentityMatches = (
     plan: MecePlan,
     plannedRequest: MecePlannedRequest,
     result: SystemOneResult,
+    hashes: ReturnType<typeof hashSystemOneRequest>,
+) =>
+    result.providerId === plan.binding.providerId &&
+    result.modelId === plan.binding.modelId &&
+    result.requestedModel === plan.binding.requestModel &&
+    result.reportedModel === plan.binding.responseModel &&
+    result.capabilityVersion === plan.binding.capabilities.capabilityVersion &&
+    result.context.evaluationId === plannedRequest.id &&
+    result.context.modelId === plan.binding.modelId &&
+    result.context.experimentalOptIn === plan.experimentalOptIn &&
+    result.context.usagePhase === "evaluation" &&
+    hashJson(result.context.audit) ===
+        hashJson(auditIdentityFor(plan, plannedRequest)) &&
+    hashJson(result.hashes) === hashJson(hashes);
+
+const isValidNoulAnswer = (answer: SystemOneAnswer) =>
+    answer.type === "noul" &&
+    Number.isFinite(answer.noul) &&
+    answer.noul >= 0 &&
+    answer.noul <= 1;
+
+/** Returns why a provider result is not a valid answer to its admitted request, or `null`. */
+const providerResultIssue = (
+    plan: MecePlan,
+    plannedRequest: MecePlannedRequest,
+    result: SystemOneResult,
+    hashes: ReturnType<typeof hashSystemOneRequest>,
 ) => {
-    assertPlannedRequest(plan, plannedRequest);
-    if (!plannedRequest.admitted)
-        throw new Error(
-            "MECE cannot evaluate a request that failed admission.",
-        );
-    const hashes = hashSystemOneRequest(
-        plannedRequest.request,
-        plan.binding.modelId,
-    );
-    if (hashJson(hashes) !== hashJson(plannedRequest.hashes)) {
-        throw new Error("MECE planned request hashes are inconsistent.");
-    }
+    if (hashJson(hashes) !== hashJson(plannedRequest.hashes))
+        return "MECE planned request hashes are inconsistent.";
     const questionIds = Object.keys(plannedRequest.request.questions);
-    const answerIds = Object.keys(result.answers);
     if (
         !sameStringSet(questionIds, result.questionIds) ||
-        !sameStringSet(questionIds, answerIds)
-    ) {
-        throw new Error(
-            "MECE result question and answer IDs do not match the planned request.",
-        );
-    }
-    if (
-        result.providerId !== plan.binding.providerId ||
-        result.modelId !== plan.binding.modelId ||
-        result.requestedModel !== plan.binding.requestModel ||
-        result.reportedModel !== plan.binding.responseModel ||
-        result.capabilityVersion !==
-            plan.binding.capabilities.capabilityVersion ||
-        result.context.evaluationId !== plannedRequest.id ||
-        result.context.modelId !== plan.binding.modelId ||
-        result.context.experimentalOptIn !== plan.experimentalOptIn ||
-        result.context.usagePhase !== "evaluation" ||
-        hashJson(result.context.audit) !==
-            hashJson(auditIdentityFor(plan, plannedRequest)) ||
-        hashJson(result.hashes) !== hashJson(hashes)
-    ) {
-        throw new Error(
-            "MECE result provider, model, capability, request, or context identity does not match.",
-        );
-    }
-    const usages = sanitizeUsage(result.usage);
-    if (usages.some(({ phase }) => phase !== "evaluation")) {
-        throw new Error(
-            "MECE evaluation result contains non-evaluation usage evidence.",
-        );
-    }
-    if (
-        usages.length === 0 ||
-        !usages.some(({ outcome }) => outcome === "succeeded")
-    ) {
-        throw new Error(
-            "MECE successful evaluation has no successful usage attempt.",
-        );
-    }
-    for (const answer of Object.values(result.answers)) {
-        if (
-            answer.type !== "noul" ||
-            !Number.isFinite(answer.noul) ||
-            answer.noul < 0 ||
-            answer.noul > 1
-        ) {
-            throw new Error("MECE result contains an invalid Noul answer.");
-        }
-    }
-    return { hashes, usages };
+        !sameStringSet(questionIds, Object.keys(result.answers))
+    )
+        return "MECE result question and answer IDs do not match the planned request.";
+    if (!resultIdentityMatches(plan, plannedRequest, result, hashes))
+        return "MECE result provider, model, capability, request, or context identity does not match.";
+    if (!isValidUsageEvidence(result.usage))
+        return "MECE usage evidence is invalid.";
+    if (result.usage.some(({ phase }) => phase !== "evaluation"))
+        return "MECE evaluation result contains non-evaluation usage evidence.";
+    if (!result.usage.some(({ outcome }) => outcome === "succeeded"))
+        return "MECE successful evaluation has no successful usage attempt.";
+    if (!Object.values(result.answers).every(isValidNoulAnswer))
+        return "MECE result contains an invalid Noul answer.";
+    return null;
 };
 
 /** Validates one complete provider result and emits a sanitized evaluation per obligation. */
@@ -232,12 +216,13 @@ export const createMeceEvaluation = (
             "MECE cannot evaluate a request that failed admission.",
         );
     }
-    let validated: ReturnType<typeof validateResult>;
-    try {
-        validated = validateResult(plan, plannedRequest, result);
-    } catch {
-        throw new MeceProviderResultValidationError();
-    }
+    const hashes = hashSystemOneRequest(
+        plannedRequest.request,
+        plan.binding.modelId,
+    );
+    const issue = providerResultIssue(plan, plannedRequest, result, hashes);
+    if (issue !== null) throw new MeceProviderResultValidationError(issue);
+    const usages = sanitizeUsage(result.usage);
     const questions = plannedQuestionPlans(plan, plannedRequest);
     const partition = plannedPartition(plan, plannedRequest);
     return deepFreeze(
@@ -264,9 +249,9 @@ export const createMeceEvaluation = (
                     requestedModel: result.requestedModel,
                     reportedModel: result.reportedModel,
                     capabilityVersion: result.capabilityVersion,
-                    hashes: validated.hashes,
+                    hashes,
                     questionHash: questionDefinition.hash,
-                    usage: validated.usages,
+                    usage: usages,
                 },
             } satisfies AuditEvaluation;
         }),

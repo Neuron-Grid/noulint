@@ -7,9 +7,7 @@ import type {
     ReviewDetailTarget,
     ReviewLocation,
 } from "@/src/type/review/details.ts";
-import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 import type {
-    PartitionCounts,
     ReviewReport,
     ReviewReportLine,
 } from "@/src/type/review/report.ts";
@@ -21,7 +19,6 @@ import type {
 
 export type { ReviewOutputChannel } from "@/src/type/review/analysis.ts";
 export type {
-    PartitionCounts,
     ReviewReport,
     ReviewReportLine,
 } from "@/src/type/review/report.ts";
@@ -83,26 +80,6 @@ export const buildReviewReport = (result: ReviewResult) => {
             ...formatReviewSummary(result),
         ],
         outcome: analysis.outcome,
-    } satisfies ReviewReport;
-};
-
-export const buildPartitionReport = ({
-    completed,
-    incomplete,
-    blocked,
-}: PartitionCounts) => {
-    const status = incomplete > 0 ? "ERROR" : blocked > 0 ? "BLOCK" : "PASS";
-    const summary = `Partitioned project review: ${status}; ${completed} completed, ${incomplete} incomplete, ${blocked} BLOCK partition(s).`;
-    const outcome: ReviewOutcome =
-        incomplete > 0
-            ? { status: "ERROR", exitCode: 2, message: summary }
-            : blocked > 0
-              ? { status: "BLOCK", exitCode: 1 }
-              : { status: "PASS", exitCode: 0 };
-
-    return {
-        lines: [{ channel: "log", message: summary }],
-        outcome,
     } satisfies ReviewReport;
 };
 

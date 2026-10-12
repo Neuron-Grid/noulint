@@ -9,45 +9,39 @@ export type {
     SourceContextLimits,
 } from "@/src/type/review/files.ts";
 
+/**
+ * Decodes collected files into review context. With limits, a file that exceeds
+ * the per-file limit or the remaining total budget is kept as an explicit
+ * truncation marker; no file is omitted. `null` limits retain every byte.
+ */
 export const buildSourceContext = (
     files: readonly ReviewableFile[],
     limits: SourceContextLimits | null,
     options: { strictUtf8?: boolean } = {},
 ) => {
-    const context: ReviewFileContext[] = [];
     const decoder = options.strictUtf8
         ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
         : null;
+    const context: ReviewFileContext[] = [];
     let totalBytes = 0;
 
     for (const file of files) {
-        if (limits !== null) {
-            const remaining = limits.maxTotalBytes - totalBytes;
-
-            if (remaining <= 0) {
-                break;
-            }
-
-            if (
-                file.content.length > limits.maxFileBytes ||
-                file.content.length > remaining
-            ) {
-                context.push({
-                    path: file.path,
-                    content: "",
-                    truncated: true,
-                });
-                continue;
-            }
+        const size = file.content.length;
+        const fits =
+            limits === null ||
+            (size <= limits.maxFileBytes &&
+                size <= limits.maxTotalBytes - totalBytes);
+        if (!fits) {
+            context.push({ path: file.path, content: "", truncated: true });
+            continue;
         }
-
         context.push({
             path: file.path,
             content:
                 decoder?.decode(file.content) ?? file.content.toString("utf8"),
             truncated: false,
         });
-        totalBytes += file.content.length;
+        totalBytes += size;
     }
 
     return context;

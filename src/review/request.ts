@@ -1,19 +1,21 @@
+import { auditSummaryLines } from "@/src/review/audit-summary.ts";
 import {
     createReviewRequest,
     MeceExecutionError,
     MeceFinalizationError,
 } from "@/src/review/client.ts";
-import { ProviderUsageError } from "@/src/review/decision.ts";
 import {
     evaluateReviewDetails,
     selectDetailTargets,
     validateDetailLimit,
 } from "@/src/review/details.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
+import { ProviderUsageError } from "@/src/review/provider-errors.ts";
 import {
     printReviewDetails,
     printReviewResult,
     printReviewUsageSummary,
+    writeToConsole,
 } from "@/src/review/result.ts";
 import {
     addReviewUsageBreakdowns,
@@ -22,7 +24,10 @@ import {
     reviewUsageForResult,
 } from "@/src/review/usage.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
-import type { ReviewReportLine } from "@/src/type/review/report.ts";
+import type {
+    ReviewOutput,
+    ReviewReportLine,
+} from "@/src/type/review/report.ts";
 import type { ReviewRequestOptions } from "@/src/type/review/request.ts";
 import type { ReviewUsageBreakdown } from "@/src/type/review/response.ts";
 import type { SystemOneUsageAttempt } from "@/src/type/review/system-one.ts";
@@ -31,11 +36,13 @@ import type { SystemOneUsageAttempt } from "@/src/type/review/system-one.ts";
  * Runs the complete baseline and selected detail audit before publishing any
  * normal verdict or certificate. Provider errors never trigger source splitting.
  * The publication callback is invoked once with the complete certificate bundle.
+ * Every report line, including audit and usage summaries, goes through `output`.
  */
 export const runReviewRequest = async (
     { input, details, ...clientOptions }: ReviewRequestOptions,
     onCertificate?: (certificates: readonly MeceCertificate[]) => void,
     beforePublish?: () => void,
+    output: ReviewOutput = writeToConsole,
 ) => {
     let usage: ReviewUsageBreakdown = emptyReviewUsageBreakdown();
     let successfulRequests = 0;
@@ -120,45 +127,10 @@ export const runReviewRequest = async (
         }
         beforePublish?.();
         onCertificate?.(certificates);
-        for (const certificate of certificates) {
-            const partitionLocal = certificate.partitionPlans.filter(
-                ({ evaluationScope }) => evaluationScope === "partition-local",
-            );
-            const partitionCount = certificate.partitionPlans.reduce(
-                (total, { partitions }) => total + partitions.length,
-                0,
-            );
-            // Whole-context audits keep their original one-line summary.
-            const partitionSummary =
-                partitionLocal.length === 0
-                    ? ""
-                    : `; partitions=${partitionCount}; requests=${certificate.requests.length}`;
-            console.log(
-                `Audit integrity: verified; plan=${certificate.planId}; certificate=${certificate.certificateHash}; obligations=${certificate.obligations.length}${partitionSummary}; readiness=${certificate.readiness.status}`,
-            );
-            if (partitionLocal.length > 0) {
-                const localPartitions = partitionLocal.reduce(
-                    (total, { partitions }) => total + partitions.length,
-                    0,
-                );
-                const sources = new Set(
-                    partitionLocal.flatMap(({ coverage }) =>
-                        coverage.map(({ sourceId }) => sourceId),
-                    ),
-                );
-                const dependencies = partitionLocal.flatMap(
-                    ({ dependencies: recorded }) => recorded.edges,
-                );
-                const split = dependencies.filter(
-                    ({ colocated }) => !colocated,
-                ).length;
-                console.log(
-                    `Context partitioning: ${localPartitions} partition(s) cover all ${sources.size} source(s) byte-for-byte; each obligation takes its maximum partition result. ${split} of ${dependencies.length} detected module dependencies span partitions and are not evaluated together; the certificate lists them.`,
-                );
-            }
-        }
-        for (const line of buffered) console[line.channel](line.message);
-        if (successfulRequests > 1) printReviewUsageSummary(usage);
+        for (const message of certificates.flatMap(auditSummaryLines))
+            output({ channel: "log", message });
+        for (const line of buffered) output(line);
+        if (successfulRequests > 1) printReviewUsageSummary(usage, output);
         return outcome;
     } catch (error) {
         const totalRequests =
@@ -167,11 +139,13 @@ export const runReviewRequest = async (
             (usage.evaluation.unknownUsageRequests ?? 0) +
             (usage.integrity.unknownUsageRequests ?? 0);
         if (usageTotalsInvalid) {
-            console.error(
-                "Provider usage totals are invalid; only the attempt ledger is available.",
-            );
+            output({
+                channel: "error",
+                message:
+                    "Provider usage totals are invalid; only the attempt ledger is available.",
+            });
         } else if (totalRequests > 0) {
-            printReviewUsageSummary(usage);
+            printReviewUsageSummary(usage, output);
         }
         return {
             status: "ERROR",
