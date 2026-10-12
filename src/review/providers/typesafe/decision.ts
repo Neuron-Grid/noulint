@@ -1,7 +1,7 @@
 import { APIError, APITimeoutError, TypeSafeClient } from "@typesafe-ai/sdk";
 import { resolveApiUrl } from "@/src/config/api-config.ts";
 import { settle } from "@/src/review/async.ts";
-import { validateDecisionResponse } from "@/src/review/decision.ts";
+import { parseDecisionResponse } from "@/src/review/decision.ts";
 import {
     InputLimitError,
     ProviderUsageError,
@@ -88,22 +88,15 @@ const sdkFailure = (
     );
 };
 
-/** Validates the SDK response; a validation failure keeps its message and the attempts. */
+/** Validates the SDK response; a validation failure keeps its reason and the attempts. */
 const validatedResponse = (
     response: unknown,
     expectedIds: readonly string[],
     attempts: readonly ReviewUsageObservation[],
 ) => {
-    try {
-        return validateDecisionResponse(response, expectedIds);
-    } catch (error) {
-        throw new ProviderUsageError(
-            error instanceof Error
-                ? error.message
-                : "TypeSafe response validation failed. Raw provider response details are omitted.",
-            [...attempts],
-        );
-    }
+    const parsed = parseDecisionResponse(response, expectedIds);
+    if (!parsed.ok) throw new ProviderUsageError(parsed.reason, [...attempts]);
+    return parsed.result;
 };
 
 /**

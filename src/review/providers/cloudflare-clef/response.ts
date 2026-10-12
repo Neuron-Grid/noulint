@@ -15,79 +15,103 @@ const hasExactResponseKeys = (
     Object.keys(value).length === keys.length &&
     keys.every((key) => Object.hasOwn(value, key));
 
+type ScoreQuestion = Extract<
+    SystemOneRequest["questions"][string],
+    { type: "score" }
+>;
+
+const SCORE_ANSWER_KEYS = [
+    "type",
+    "score",
+    "legend",
+    "probabilities",
+    "confidence",
+] as const;
+
+const isProbabilityValue = (value: unknown): value is number =>
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 1;
+
+type WeightedScore = { ok: true; score: number } | { ok: false };
+
+/** The sum of criterion index × probability, in criterion order, when every probability is valid. */
+const weightedScoreOf = (
+    probabilities: Record<string, unknown>,
+    keys: readonly string[],
+): WeightedScore => {
+    const values = keys.map((key) => probabilities[key]);
+    if (!values.every(isProbabilityValue)) return { ok: false };
+    const score = values.reduce(
+        (total, probability, index) =>
+            total + Number(keys[index]) * probability,
+        0,
+    );
+    return Number.isFinite(score) ? { ok: true, score } : { ok: false };
+};
+
+/**
+ * The answer's weighted score when its reported score is exactly that score
+ * rounded to the scale: zero or one `[id, answer]` entry.
+ */
+const restoredScoreEntry = (
+    id: string,
+    answer: unknown,
+    question: ScoreQuestion,
+    scale: number,
+): readonly (readonly [string, Record<string, unknown>])[] => {
+    if (
+        !hasExactResponseKeys(answer, SCORE_ANSWER_KEYS) ||
+        answer["type"] !== "score"
+    )
+        return [];
+    const keys = question.criteria.map((_criterion, index) => String(index));
+    const probabilities = answer["probabilities"];
+    if (!hasExactResponseKeys(probabilities, keys)) return [];
+    const reportedScore = answer["score"];
+    if (
+        typeof reportedScore !== "number" ||
+        !Number.isFinite(reportedScore) ||
+        reportedScore < 0 ||
+        reportedScore > question.criteria.length - 1
+    )
+        return [];
+    const weighted = weightedScoreOf(probabilities, keys);
+    if (!weighted.ok) return [];
+    const difference = Math.abs(reportedScore - weighted.score);
+    const roundedWeightedScore = Math.round(weighted.score * scale) / scale;
+    return difference === 0 ||
+        difference > 0.5 / scale ||
+        reportedScore !== roundedWeightedScore
+        ? []
+        : [[id, { ...answer, score: weighted.score }]];
+};
+
+/**
+ * Restores each score answer whose reported score is only the provider's
+ * rounding of its own probability-weighted score; every other answer is unchanged.
+ */
 const normalizeCloudflareScoreRounding = (
     result: Record<string, unknown>,
     request: SystemOneRequest,
     decimalPlaces: number | undefined,
 ) => {
-    if (decimalPlaces === undefined || !isRecordValue(result["answers"]))
-        return result;
-
-    const answers = { ...result["answers"] };
+    const answers = result["answers"];
+    if (decimalPlaces === undefined || !isRecordValue(answers)) return result;
     const scale = 10 ** decimalPlaces;
-    const maximumRoundingDifference = 0.5 / scale;
-    let changed = false;
-
-    for (const [id, question] of Object.entries(request.questions)) {
-        if (question.type !== "score") continue;
-        const answer = answers[id];
-        if (
-            !hasExactResponseKeys(answer, [
-                "type",
-                "score",
-                "legend",
-                "probabilities",
-                "confidence",
-            ]) ||
-            answer["type"] !== "score"
-        )
-            continue;
-
-        const keys = question.criteria.map((_criterion, index) =>
-            String(index),
-        );
-        const probabilities = answer["probabilities"];
-        if (!hasExactResponseKeys(probabilities, keys)) continue;
-        const reportedScore = answer["score"];
-        if (
-            typeof reportedScore !== "number" ||
-            !Number.isFinite(reportedScore) ||
-            reportedScore < 0 ||
-            reportedScore > question.criteria.length - 1
-        )
-            continue;
-
-        let weightedScore = 0;
-        let validDistribution = true;
-        for (const key of keys) {
-            const probability = probabilities[key];
-            if (
-                typeof probability !== "number" ||
-                !Number.isFinite(probability) ||
-                probability < 0 ||
-                probability > 1
-            ) {
-                validDistribution = false;
-                break;
-            }
-            weightedScore += Number(key) * probability;
-        }
-        if (!validDistribution || !Number.isFinite(weightedScore)) continue;
-
-        const difference = Math.abs(reportedScore - weightedScore);
-        const roundedWeightedScore = Math.round(weightedScore * scale) / scale;
-        if (
-            difference === 0 ||
-            difference > maximumRoundingDifference ||
-            reportedScore !== roundedWeightedScore
-        )
-            continue;
-
-        answers[id] = { ...answer, score: weightedScore };
-        changed = true;
-    }
-
-    return changed ? { ...result, answers } : result;
+    const restored = Object.entries(request.questions).flatMap(
+        ([id, question]) =>
+            question.type === "score"
+                ? restoredScoreEntry(id, answers[id], question, scale)
+                : [],
+    );
+    return restored.length === 0
+        ? result
+        : {
+              ...result,
+              answers: { ...answers, ...Object.fromEntries(restored) },
+          };
 };
 
 export const normalizeCloudflareEnvelope = (

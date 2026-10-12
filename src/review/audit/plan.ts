@@ -164,12 +164,6 @@ const fullRange = (byteLength: number): CoreRange[] => [
     { start: 0, end: byteLength },
 ];
 
-/**
- * Creates a frozen snapshot, deterministic rule manifest, and fixed obligations.
- * The input clone retains the `ReviewInput` type for callers, but is deeply frozen at runtime.
- * Project `ruleScopes` values are source paths; change inputs use the single `"diff"` scope.
- * Incomplete plans throw `AuditIntegrityError` without including source text.
- */
 /** A complete audit input has unique, untruncated, supported sources and a target for its mode. */
 const assertCompleteAuditInput = (input: ReviewInput) => {
     if (input.skippedUnsupported.length > 0) {
@@ -268,6 +262,12 @@ const obligationsFor = (
     );
 };
 
+/**
+ * Creates a frozen snapshot, deterministic rule manifest, and fixed obligations.
+ * The input clone retains the `ReviewInput` type for callers, but is deeply frozen at runtime.
+ * Project `ruleScopes` values are source paths; change inputs use the single `"diff"` scope.
+ * Incomplete plans throw `AuditIntegrityError` without including source text.
+ */
 export const createAuditPlan = (
     input: ReviewInput,
     questions: Record<string, NoulQuestion>,

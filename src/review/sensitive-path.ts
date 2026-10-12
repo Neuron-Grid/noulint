@@ -1,13 +1,13 @@
 import { reviewPathParts } from "@/src/review/path.ts";
 
-const SENSITIVE_COMPONENTS = new Set([
+const SENSITIVE_COMPONENTS: ReadonlySet<string> = new Set([
     ".aws",
     ".gnupg",
     ".ssh",
     "credentials",
     "secrets",
 ]);
-const SENSITIVE_FILENAMES = new Set([
+const SENSITIVE_FILENAMES: ReadonlySet<string> = new Set([
     ".git-credentials",
     ".netrc",
     ".npmrc",

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { InputLimitError, ProviderUsageError } from "@/src/review/decision.ts";
+import { checkClefResponse } from "@/src/review/providers/clef/integrity.ts";
 import {
     createClefProbe,
     createClefUsageDiagnostics,
@@ -691,4 +692,50 @@ test("CLEF rejects extra result and answer schema fields and mismatched models",
             createProbeWithBody(successEnvelope(result))(input),
         ).rejects.toThrow(message);
     }
+});
+
+test("Clef response checks return the first invalid part as data", () => {
+    const body = (result: Record<string, unknown>) =>
+        JSON.stringify({ success: true, errors: [], messages: [], result });
+    const result = {
+        model: "clef",
+        answers: { q0: { type: "noul", noul: 0.5 } },
+        usage: { input_tokens: 3, output_tokens: 0 },
+    };
+
+    expect(checkClefResponse(body(result), "clef", ["q0"])).toEqual({
+        ok: true,
+        result: {
+            answers: { q0: { noul: 0.5 } },
+            model: "clef",
+            usage: { input_tokens: 3, output_tokens: 0 },
+        },
+    });
+    expect(
+        checkClefResponse('{"success":true,"success":true}', "clef", ["q0"]),
+    ).toEqual({
+        ok: false,
+        reason: "Cloudflare returned duplicate JSON object keys. Raw response details are omitted.",
+    });
+    // The model is checked before the answers.
+    expect(
+        checkClefResponse(
+            body({ ...result, model: "clef-flash", answers: {} }),
+            "clef",
+            ["q0"],
+        ),
+    ).toEqual({
+        ok: false,
+        reason: "Cloudflare returned an invalid model. Raw response details are omitted.",
+    });
+    expect(
+        checkClefResponse(
+            body({ ...result, usage: { input_tokens: 0, output_tokens: 0 } }),
+            "clef",
+            ["q0"],
+        ),
+    ).toEqual({
+        ok: false,
+        reason: "Cloudflare returned invalid token usage. Raw response details are omitted.",
+    });
 });

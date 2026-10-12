@@ -98,15 +98,25 @@ const invalidAttempt = <Accepted>(
     headers,
 });
 
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+type Utf8Text = { ok: true; text: string } | { ok: false };
+
+/** Strict UTF-8 text, or a failure when the bytes are not valid UTF-8. */
+const decodeUtf8 = (bytes: Uint8Array): Utf8Text => {
+    try {
+        return { ok: true, text: utf8.decode(bytes) };
+    } catch {
+        return { ok: false };
+    }
+};
+
 /** Decodes strict UTF-8 JSON; any decoding or parsing failure is reported as data. */
 const decodeStrictJson = (bytes: Uint8Array): StrictJsonParse => {
-    try {
-        return parseStrictJson(
-            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-        );
-    } catch {
-        return { ok: false, reason: "invalid-json" };
-    }
+    const decoded = decodeUtf8(bytes);
+    return decoded.ok
+        ? parseStrictJson(decoded.text)
+        : { ok: false, reason: "invalid-json" };
 };
 
 /** An OK response must decode; an error response's undecodable body has no payload. */

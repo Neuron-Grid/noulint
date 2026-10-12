@@ -5,7 +5,11 @@ import type {
     ReviewUsageTotals,
 } from "@/src/type/review/response.ts";
 
-const EVALUATION_STAGES = new Set(["actual-1", "actual", "review"]);
+const EVALUATION_STAGES: ReadonlySet<string> = new Set([
+    "actual-1",
+    "actual",
+    "review",
+]);
 
 const emptyTotals = () => ({
     requests: 0,
@@ -76,27 +80,32 @@ const addUsageTotals = (
         ),
     );
 
+/** The evaluation and integrity totals combined; invalid or unrepresentable totals throw. */
 export const totalReviewUsage = (usage: ReviewUsageBreakdown) => {
     validateTotals(usage.evaluation);
     validateTotals(usage.integrity);
     return addUsageTotals(usage.evaluation, usage.integrity);
 };
 
+/**
+ * Adds two breakdowns kind by kind. Every input must be valid, and both each
+ * kind's sum and the combined total must stay safe integers; otherwise it throws.
+ */
 export const addReviewUsageBreakdowns = (
     left: ReviewUsageBreakdown,
     right: ReviewUsageBreakdown,
 ) => {
-    for (const totals of [
+    [
         left.evaluation,
         left.integrity,
         right.evaluation,
         right.integrity,
-    ])
-        validateTotals(totals);
+    ].forEach(validateTotals);
     const usage = {
         evaluation: addUsageTotals(left.evaluation, right.evaluation),
         integrity: addUsageTotals(left.integrity, right.integrity),
     };
+    // Computing the combined total checks that it is representable too.
     totalReviewUsage(usage);
     return usage;
 };

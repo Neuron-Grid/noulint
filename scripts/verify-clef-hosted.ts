@@ -1,5 +1,5 @@
 import { InputLimitError } from "../src/review/provider-errors.ts";
-import { parseClefResponse } from "../src/review/providers/clef/integrity.ts";
+import { checkClefResponse } from "../src/review/providers/clef/integrity.ts";
 import { createClefUsageDiagnostics } from "../src/review/providers/cloudflare-clef.ts";
 import type { ClefModel } from "../src/type/api/config.ts";
 import type { Fetch } from "../src/type/review/request.ts";
@@ -26,7 +26,10 @@ const parseArguments = (args: readonly string[]) => {
     return { model, extra };
 };
 
-type HostedUsage = ReturnType<typeof parseClefResponse>["usage"];
+type HostedUsage = Extract<
+    ReturnType<typeof checkClefResponse>,
+    { ok: true }
+>["result"]["usage"];
 
 /** Reads usage counters from a successful response body; malformed bodies have none. */
 const usageFromResponseBody = (
@@ -35,12 +38,9 @@ const usageFromResponseBody = (
     model: ClefModel,
 ): HostedUsage | undefined => {
     if (!ok) return undefined;
-    try {
-        return parseClefResponse(text, model, ["q0"]).usage;
-    } catch {
-        // The production adapter rejects malformed responses itself.
-        return undefined;
-    }
+    // The production adapter rejects malformed responses itself.
+    const parsed = checkClefResponse(text, model, ["q0"]);
+    return parsed.ok ? parsed.result.usage : undefined;
 };
 
 type Emit = (line: string) => void;

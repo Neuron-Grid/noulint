@@ -6,6 +6,7 @@ import type {
     SystemOneProviderId,
     SystemOneProviderModelBinding,
 } from "@/src/type/review/system-one.ts";
+import { cloneAndFreezeSystemOneValue } from "./foundation.ts";
 
 const tokenRetry = {
     maxAttempts: 3,
@@ -14,7 +15,8 @@ const tokenRetry = {
     maxBackoffMs: 1_000,
 } as const;
 
-export const SYSTEM_ONE_MODEL_DEFINITIONS = {
+// The catalog is shared by every caller, so each exported definition is a deeply frozen value.
+export const SYSTEM_ONE_MODEL_DEFINITIONS = cloneAndFreezeSystemOneValue({
     jev: { modelId: "jev", modelFamily: "system-one", modelVersion: "1.13.0" },
     clef: {
         modelId: "clef",
@@ -26,7 +28,7 @@ export const SYSTEM_ONE_MODEL_DEFINITIONS = {
         modelFamily: "system-one",
         modelVersion: "unversioned",
     },
-} satisfies Record<SystemOneModelId, SystemOneModelDefinition>;
+} satisfies Record<SystemOneModelId, SystemOneModelDefinition>);
 
 const sharedCapabilities = [
     "bounded-transport",
@@ -36,7 +38,7 @@ const sharedCapabilities = [
     "usage-accounting",
 ] as const;
 
-export const SYSTEM_ONE_PROVIDER_DEFINITIONS = {
+export const SYSTEM_ONE_PROVIDER_DEFINITIONS = cloneAndFreezeSystemOneValue({
     typesafe: {
         providerId: "typesafe",
         providerVersion: "api-v1",
@@ -52,7 +54,7 @@ export const SYSTEM_ONE_PROVIDER_DEFINITIONS = {
         credential: "apiToken",
         supportedCapabilities: sharedCapabilities,
     },
-} satisfies Record<SystemOneProviderId, SystemOneProviderDefinition>;
+} satisfies Record<SystemOneProviderId, SystemOneProviderDefinition>);
 
 const capabilities = {
     typesafeJev: {
@@ -174,7 +176,7 @@ const capabilities = {
     },
 } satisfies Record<string, ModelCapabilities>;
 
-export const SYSTEM_ONE_PROVIDER_MODEL_BINDINGS = [
+export const SYSTEM_ONE_PROVIDER_MODEL_BINDINGS = cloneAndFreezeSystemOneValue([
     {
         providerId: "typesafe",
         modelId: "jev",
@@ -201,7 +203,7 @@ export const SYSTEM_ONE_PROVIDER_MODEL_BINDINGS = [
         questionIdStrategy: "sequential",
         capabilities: capabilities.cloudflareClefFlash,
     },
-] as const satisfies readonly SystemOneProviderModelBinding[];
+] as const satisfies readonly SystemOneProviderModelBinding[]);
 
 /** Resolves one provider/model binding, optionally against an injected catalog for isolated selection tests.
  * @param modelId Canonical model identifier.

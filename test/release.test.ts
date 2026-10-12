@@ -21,7 +21,10 @@ import {
     executeReleaseBuild,
     type ReleaseBuildSpawnRequest,
 } from "@/scripts/release/build.ts";
-import { removeStaleReleaseOutputs } from "@/scripts/release/build-filesystem.ts";
+import {
+    releaseBuildFilesystem,
+    removeStaleReleaseOutputs,
+} from "@/scripts/release/build-filesystem.ts";
 import { releaseChecksumFilesystem } from "@/scripts/release/checksum-filesystem.ts";
 import {
     calculateReleaseArtifactChecksums,
@@ -148,6 +151,7 @@ test("build entrypoint uses the supplied working directory, host, and runtime", 
             arch: "arm64",
             cwd,
             runtimePath: "/fixture-bun",
+            filesystem: releaseBuildFilesystem,
             spawnSync: (request) => {
                 requests.push(request);
                 return { exitCode: 0 };
@@ -175,6 +179,7 @@ test("build entrypoint rejects invalid targets before creating output files", ()
                 arch: "arm64",
                 cwd,
                 runtimePath: "/fixture-bun",
+                filesystem: releaseBuildFilesystem,
                 spawnSync: () => {
                     throw new Error(
                         "Invalid builds must not spawn a compiler.",

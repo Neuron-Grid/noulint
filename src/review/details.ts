@@ -153,20 +153,17 @@ const evaluateBatch = async (
 type ScopeDetails = { work: DetailWork[]; questions: DetailQuestion[] };
 
 /** Groups work and its planned candidate questions by scope, in first-seen order. */
-const detailsByScope = (work: readonly DetailWork[]) => {
-    const groups = new Map<ReviewDetailScope, ScopeDetails>();
-    for (const item of work) {
-        const group = groups.get(item.target.scope) ?? {
-            work: [],
-            questions: [],
-        };
-        groups.set(item.target.scope, {
-            work: [...group.work, item],
-            questions: [...group.questions, ...plannedQuestions(item)],
-        });
-    }
-    return groups;
-};
+const detailsByScope = (
+    work: readonly DetailWork[],
+): ReadonlyMap<ReviewDetailScope, ScopeDetails> =>
+    new Map(
+        [...Map.groupBy(work, (item) => item.target.scope)].map(
+            ([scope, items]) => [
+                scope,
+                { work: items, questions: items.flatMap(plannedQuestions) },
+            ],
+        ),
+    );
 
 /**
  * A strict detail audit requires every scope to be one complete, unpartitioned
@@ -241,6 +238,53 @@ const planBatches = (groups: ReadonlyMap<ReviewDetailScope, ScopeDetails>) =>
         { batches: [], duplicated: [] },
     );
 
+type EvaluatedBatch = BatchOutcome & { batch: readonly DetailQuestion[] };
+
+/** A certificate bundle exists only when every planned batch succeeded with its certificate. */
+type DetailBundle =
+    | { complete: true; certificates: readonly MeceCertificate[] }
+    | { complete: false };
+
+/**
+ * Derives each detail's result from the batch outcomes, and the certificate
+ * bundle when no work failed and every batch returned a certificate.
+ */
+const settleDetails = (
+    work: readonly DetailWork[],
+    plan: ReturnType<typeof planBatches>,
+    outcomes: readonly EvaluatedBatch[],
+) => {
+    const failed = new Set([
+        ...work.filter((item) => item.failed),
+        ...plan.duplicated,
+        ...outcomes.flatMap(({ failed, batch }) =>
+            failed ? batch.map(({ work }) => work) : [],
+        ),
+    ]);
+    const located = outcomes.flatMap(({ located }) => located);
+    const certificates = outcomes.flatMap(({ certificate }) =>
+        certificate === undefined ? [] : [certificate],
+    );
+    const bundle: DetailBundle =
+        certificates.length === plan.batches.length &&
+        plan.batches.length > 0 &&
+        failed.size === 0
+            ? { complete: true, certificates }
+            : { complete: false };
+    return {
+        bundle,
+        results: work.map((item) =>
+            detailResultFor(
+                item,
+                located
+                    .filter((candidate) => candidate.work === item)
+                    .map(({ location }) => location),
+                failed.has(item),
+            ),
+        ),
+    };
+};
+
 /**
  * Evaluates the selected rules against snapshot-bound location candidates.
  * Reuses the workflow's request function, preserves the original scope as context,
@@ -274,34 +318,8 @@ export const evaluateReviewDetails = async (
             (outcome) => ({ ...outcome, batch }),
         ),
     );
-    const failed = new Set([
-        ...work.filter((item) => item.failed),
-        ...plan.duplicated,
-        ...outcomes.flatMap(({ failed, batch }) =>
-            failed ? batch.map(({ work }) => work) : [],
-        ),
-    ]);
-    const located = outcomes.flatMap(({ located }) => located);
-    const certificates = outcomes.flatMap(({ certificate }) =>
-        certificate === undefined ? [] : [certificate],
-    );
-
-    if (
-        onCertificate !== undefined &&
-        certificates.length === plan.batches.length &&
-        plan.batches.length > 0 &&
-        failed.size === 0
-    ) {
-        onCertificate(Object.freeze(certificates));
-    }
-
-    return work.map((item) =>
-        detailResultFor(
-            item,
-            located
-                .filter((candidate) => candidate.work === item)
-                .map(({ location }) => location),
-            failed.has(item),
-        ),
-    );
+    const settled = settleDetails(work, plan, outcomes);
+    if (onCertificate !== undefined && settled.bundle.complete)
+        onCertificate(Object.freeze(settled.bundle.certificates));
+    return settled.results;
 };

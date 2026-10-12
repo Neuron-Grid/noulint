@@ -29,80 +29,95 @@ const hasExactKeys = (
     Object.keys(value).length === keys.length &&
     keys.every((key) => Object.hasOwn(value, key));
 
-type JsonIssue = string | null;
+/** Whether a value is plain, acyclic JSON, or the first reason it is not. */
+type JsonCheck = { ok: true } | { ok: false; reason: string };
 
-/** The issue of an own enumerable data property, or of its JSON value. */
-const dataPropertyIssue = (
+const PLAIN_JSON: JsonCheck = { ok: true };
+
+const notJson = (reason: string): JsonCheck => ({ ok: false, reason });
+
+/** The first failed check in order; later checks are not run. */
+const firstFailure = (checks: readonly (() => JsonCheck)[]): JsonCheck => {
+    for (const check of checks) {
+        const result = check();
+        if (!result.ok) return result;
+    }
+    return PLAIN_JSON;
+};
+
+/** An own enumerable data property whose value is JSON. */
+const dataPropertyCheck = (
     owner: object,
     key: string,
     ancestors: readonly object[],
     invalidProperty: string,
-): JsonIssue => {
+): JsonCheck => {
     const descriptor = Object.getOwnPropertyDescriptor(owner, key);
     return descriptor === undefined ||
         !("value" in descriptor) ||
         !descriptor.enumerable
-        ? invalidProperty
-        : jsonIssue(descriptor.value, ancestors);
+        ? notJson(invalidProperty)
+        : jsonCheck(descriptor.value, ancestors);
 };
 
-const arrayIssue = (entry: unknown[], ancestors: readonly object[]) =>
+const arrayCheck = (entry: unknown[], ancestors: readonly object[]) =>
     Object.getPrototypeOf(entry) !== Array.prototype ||
     Reflect.ownKeys(entry).length !== entry.length + 1
-        ? "Invalid JSON array."
-        : Array.from(entry.keys()).reduce<JsonIssue>(
-              (issue, index) =>
-                  issue ??
-                  dataPropertyIssue(
-                      entry,
-                      String(index),
-                      ancestors,
-                      "Invalid JSON array item.",
-                  ),
-              null,
+        ? notJson("Invalid JSON array.")
+        : firstFailure(
+              Array.from(
+                  entry.keys(),
+                  (index) => () =>
+                      dataPropertyCheck(
+                          entry,
+                          String(index),
+                          ancestors,
+                          "Invalid JSON array item.",
+                      ),
+              ),
           );
 
-const objectIssue = (entry: object, ancestors: readonly object[]) => {
-    if (!isPlainRecord(entry)) return "Invalid JSON object.";
+const objectCheck = (entry: object, ancestors: readonly object[]) => {
+    if (!isPlainRecord(entry)) return notJson("Invalid JSON object.");
     const keys = Object.keys(entry);
     if (Reflect.ownKeys(entry).length !== keys.length)
-        return "Invalid JSON object key.";
-    return keys.reduce<JsonIssue>(
-        (issue, key) =>
-            issue ??
-            dataPropertyIssue(
-                entry,
-                key,
-                ancestors,
-                "Invalid JSON object property.",
-            ),
-        null,
+        return notJson("Invalid JSON object key.");
+    return firstFailure(
+        keys.map(
+            (key) => () =>
+                dataPropertyCheck(
+                    entry,
+                    key,
+                    ancestors,
+                    "Invalid JSON object property.",
+                ),
+        ),
     );
 };
 
-/** The first reason a value is not plain, acyclic JSON, or null when it is. */
-const jsonIssue = (entry: unknown, ancestors: readonly object[]): JsonIssue => {
+/** Whether a value below `ancestors` is plain, acyclic JSON. */
+const jsonCheck = (entry: unknown, ancestors: readonly object[]): JsonCheck => {
     if (
         entry === null ||
         typeof entry === "string" ||
         typeof entry === "boolean"
     )
-        return null;
+        return PLAIN_JSON;
     if (typeof entry === "number")
-        return Number.isFinite(entry) ? null : "Invalid JSON number.";
-    if (typeof entry !== "object") return "Invalid JSON value.";
-    if (ancestors.includes(entry)) return "Cyclic JSON value.";
+        return Number.isFinite(entry)
+            ? PLAIN_JSON
+            : notJson("Invalid JSON number.");
+    if (typeof entry !== "object") return notJson("Invalid JSON value.");
+    if (ancestors.includes(entry)) return notJson("Cyclic JSON value.");
     const path = [...ancestors, entry];
     return Array.isArray(entry)
-        ? arrayIssue(entry, path)
-        : objectIssue(entry, path);
+        ? arrayCheck(entry, path)
+        : objectCheck(entry, path);
 };
 
-/** Serializes plain JSON with object keys sorted; non-JSON values throw. */
-const canonicalJson = (value: unknown) => {
-    const issue = jsonIssue(value, []);
-    if (issue !== null) throw new Error(issue);
-    const serialized = JSON.stringify(value, (_key, entry: unknown) =>
+/** Serializes a value already checked to be plain JSON, with object keys sorted. */
+const sortedJson = (value: unknown) =>
+    JSON.stringify(value, (_key, entry: unknown) =>
         isPlainRecord(entry)
             ? Object.fromEntries(
                   Object.keys(entry)
@@ -111,6 +126,12 @@ const canonicalJson = (value: unknown) => {
               )
             : entry,
     );
+
+/** Serializes plain JSON with object keys sorted; non-JSON values throw. */
+const canonicalJson = (value: unknown) => {
+    const checked = jsonCheck(value, []);
+    if (!checked.ok) throw new Error(checked.reason);
+    const serialized = sortedJson(value);
     if (typeof serialized !== "string") throw new Error("Invalid JSON value.");
     return serialized;
 };
@@ -151,14 +172,27 @@ const validateQuestion = (value: unknown) => {
     } satisfies NoulQuestion;
 };
 
-/** A string state is sent as is; an object state is sent as canonical JSON. */
-const wireState = (stateValue: unknown) => {
+type SerializedState = { ok: true; text: string } | { ok: false };
+
+/** Canonical JSON for an object state, or a failure when it is not plain JSON. */
+const serializedState = (state: Record<string, unknown>): SerializedState => {
     try {
-        if (typeof stateValue === "string") return stateValue;
-        if (isPlainRecord(stateValue)) return canonicalJson(stateValue);
+        if (!jsonCheck(state, []).ok) return { ok: false };
+        const text = sortedJson(state);
+        return typeof text === "string" ? { ok: true, text } : { ok: false };
     } catch {
-        // Fall through to the fixed invalid-input failure.
+        // Nesting deeper than the stack cannot be checked or serialized.
+        return { ok: false };
     }
+};
+
+/** A string state is sent as is; a plain JSON object state is sent as canonical JSON. */
+const wireState = (stateValue: unknown): string => {
+    if (typeof stateValue === "string") return stateValue;
+    const serialized: SerializedState = isPlainRecord(stateValue)
+        ? serializedState(stateValue)
+        : { ok: false };
+    if (serialized.ok) return serialized.text;
     throw new Error("Invalid Clef input. No request was sent.");
 };
 

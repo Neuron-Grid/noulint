@@ -73,6 +73,7 @@ test("CLI selects diff, staged, project, and working-tree alias modes", async ()
                             receivedSources.push(options.source);
                             return { status: "PASS", exitCode: 0 };
                         },
+                        {},
                     ),
             ),
         ),

@@ -64,3 +64,10 @@ test("strict JSON rejects malformed text as data", () => {
         });
     }
 });
+
+test("strict JSON reports nesting deeper than the parser can follow as invalid JSON", () => {
+    const depth = 200_000;
+    expect(parseStrictJson(`${"[".repeat(depth)}${"]".repeat(depth)}`)).toEqual(
+        { ok: false, reason: "invalid-json" },
+    );
+});

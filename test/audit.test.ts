@@ -4,6 +4,7 @@ import type {
     AuditRequestEvidence,
 } from "@/src/review/audit.ts";
 import {
+    checkCoreRanges,
     createAuditCertificate,
     createAuditPlan,
     obligationsForInput,
@@ -429,6 +430,31 @@ test("range validation covers UTF-8 byte ranges, allows overlapping context, and
             { start: 0, end: 0 },
         ]),
     ).toThrow(/Audit ranges failed/);
+});
+
+test("range checks return the first failure as data with its phase", () => {
+    expect(checkCoreRanges(5, [{ start: 0, end: 5 }])).toEqual({ ok: true });
+    expect(
+        checkCoreRanges(5, [
+            { start: 0, end: 2 },
+            { start: 3, end: 5 },
+        ]),
+    ).toEqual({
+        ok: false,
+        phase: "ranges",
+        reason: "core ranges leave source bytes uncovered.",
+    });
+    // Bounds are checked for every range before coverage.
+    expect(
+        checkCoreRanges(5, [
+            { start: 0, end: 2 },
+            { start: 2, end: 9 },
+        ]),
+    ).toEqual({
+        ok: false,
+        phase: "ranges",
+        reason: "a core range is invalid.",
+    });
 });
 
 test("plans reject truncated, unsupported, and empty audit sources without echoing source text", () => {

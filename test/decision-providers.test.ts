@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
-import { InputLimitError, ProviderUsageError } from "@/src/review/decision.ts";
+import {
+    InputLimitError,
+    ProviderUsageError,
+    parseDecisionResponse,
+} from "@/src/review/decision.ts";
 import { createTypeSafeEvaluator } from "@/src/review/providers/typesafe.ts";
 import type { DecisionInput } from "@/src/type/review/request.ts";
 import type { ReviewUsageObservation } from "@/src/type/review/response.ts";
@@ -434,5 +438,36 @@ test("zero and one probabilities and zero usage are valid and no confidence is i
         model: "jev-1.13.0",
         usage: { input_tokens: 0, output_tokens: 0 },
         usageBreakdown: singleResponseUsage(0, 0),
+    });
+});
+
+test("decision responses parse to data and report the first invalid part", () => {
+    const valid = {
+        answers: { a: { type: "noul", noul: 0.25 } },
+        model: "jev-1.13.0",
+        usage: { input_tokens: 4, output_tokens: 1 },
+    };
+
+    expect(parseDecisionResponse(valid, ["a"])).toEqual({
+        ok: true,
+        result: {
+            answers: { a: { noul: 0.25 } },
+            model: "jev-1.13.0",
+            usage: { input_tokens: 4, output_tokens: 1 },
+        },
+    });
+    expect(parseDecisionResponse(valid, ["a", "b"])).toEqual({
+        ok: false,
+        reason: "Review response answer IDs do not match the request.",
+    });
+    // An invalid answer is reported before an invalid model.
+    expect(
+        parseDecisionResponse(
+            { ...valid, answers: { a: { type: "noul", noul: 2 } }, model: "" },
+            ["a"],
+        ),
+    ).toEqual({
+        ok: false,
+        reason: "Review response contains an invalid Noul probability.",
     });
 });

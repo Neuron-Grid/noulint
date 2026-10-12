@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+
 import { createMecePlan, type MeceCertificate } from "@/src/review/mece.ts";
 import { verifyPartitionCoverage } from "@/src/review/partition.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
@@ -239,9 +241,11 @@ test("details on a partitioned project evaluate each candidate in a partition ho
 });
 
 test("noulint's own project plans complete, admitted partitions at production scale", () => {
-    const input = collectReviewInput(resolveGitRoot(process.cwd()), "project", {
-        completeContext: true,
-    });
+    const input = collectReviewInput(
+        resolveGitRoot(join(import.meta.dir, "..")),
+        "project",
+        { completeContext: true },
+    );
     const plan = createMecePlan(input, binding);
     const partitionPlans = plan.partitionPlans.filter(
         ({ method }) => method === "source-unit-packing",

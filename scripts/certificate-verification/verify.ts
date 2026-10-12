@@ -11,8 +11,11 @@ import type {
  * core cannot also hide itself here. Only types are imported from `src`.
  */
 
-/** A checkout read: bytes, `undefined` for a missing file, or why the file could not be read. */
-export type CheckoutRead = Uint8Array | undefined | { problem: string };
+/** A checkout read: the file's bytes, a missing file, or why the file could not be read. */
+export type CheckoutRead =
+    | { kind: "file"; bytes: Uint8Array }
+    | { kind: "missing" }
+    | { kind: "unreadable"; problem: string };
 type SourceReader = (path: string) => CheckoutRead;
 type Evaluation = MeceCertificate["evaluations"][number];
 type Partition = ContextPartitionPlan["partitions"][number];
@@ -89,34 +92,40 @@ type SourceRead =
     | { kind: "issue"; issue: string }
     | { kind: "read"; id: string; bytes: Uint8Array };
 
+type ActualSource =
+    MeceCertificate["snapshotManifest"]["actualSources"][number];
+
+/** One source's checkout read: its bytes when they match the certificate, otherwise an issue. */
+const sourceRead = (source: ActualSource, read: CheckoutRead): SourceRead => {
+    switch (read.kind) {
+        case "unreadable":
+            return {
+                kind: "issue",
+                issue: `source ${read.problem}: ${source.path}`,
+            };
+        case "missing":
+            return {
+                kind: "issue",
+                issue: `source is missing: ${source.path}`,
+            };
+        case "file":
+            return read.bytes.byteLength === source.byteLength &&
+                sha256(read.bytes) === source.contentHash
+                ? { kind: "read", id: source.id, bytes: read.bytes }
+                : {
+                      kind: "issue",
+                      issue: `source differs from the certificate: ${source.path}`,
+                  };
+    }
+};
+
 /** Reads each actual source; a missing or changed source is an issue and has no bytes. */
 const verifySources = (
     certificate: MeceCertificate,
     readSource: SourceReader,
 ) => {
-    const read = certificate.snapshotManifest.actualSources.map(
-        (source): SourceRead => {
-            const bytes = readSource(source.path);
-            if (bytes !== undefined && "problem" in bytes)
-                return {
-                    kind: "issue",
-                    issue: `source ${bytes.problem}: ${source.path}`,
-                };
-            if (bytes === undefined)
-                return {
-                    kind: "issue",
-                    issue: `source is missing: ${source.path}`,
-                };
-            if (
-                bytes.byteLength !== source.byteLength ||
-                sha256(bytes) !== source.contentHash
-            )
-                return {
-                    kind: "issue",
-                    issue: `source differs from the certificate: ${source.path}`,
-                };
-            return { kind: "read", id: source.id, bytes };
-        },
+    const read = certificate.snapshotManifest.actualSources.map((source) =>
+        sourceRead(source, readSource(source.path)),
     );
     return {
         issues: read.flatMap((item) =>

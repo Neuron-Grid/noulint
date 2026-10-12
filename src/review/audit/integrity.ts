@@ -20,3 +20,31 @@ export class AuditIntegrityError extends Error {
 export const fail = (phase: AuditFailurePhase, reason: string): never => {
     throw new AuditIntegrityError(phase, reason);
 };
+
+/** An audit check's outcome: passed, or the phase and reason it failed. */
+export type AuditCheck =
+    | { ok: true }
+    | { ok: false; phase: AuditFailurePhase; reason: string };
+
+export const PASSED: AuditCheck = { ok: true };
+
+export const failedCheck = (
+    phase: AuditFailurePhase,
+    reason: string,
+): AuditCheck => ({ ok: false, phase, reason });
+
+/** The first failed check in order; later checks are not run. */
+export const firstFailedCheck = (
+    checks: readonly (() => AuditCheck)[],
+): AuditCheck => {
+    for (const check of checks) {
+        const result = check();
+        if (!result.ok) return result;
+    }
+    return PASSED;
+};
+
+/** Throws a failed check as an `AuditIntegrityError`. */
+export const assertCheck = (check: AuditCheck): void => {
+    if (!check.ok) fail(check.phase, check.reason);
+};

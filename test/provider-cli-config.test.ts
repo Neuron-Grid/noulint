@@ -36,7 +36,8 @@ const reviewThrough =
 
 /**
  * Runs the public library API in a child process whose environment holds only
- * the given variables, and reports its outcome and transport use.
+ * PATH and the given variables, and reports its outcome and transport use.
+ * The review target is embedded in the script, not passed through the environment.
  */
 const runLibraryWithEnvironment = (
     cwd: string,
@@ -46,7 +47,7 @@ const runLibraryWithEnvironment = (
 const { runReview } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "index.ts"))});
 const requests = [];
 const outcome = await runReview({
-    cwd: process.env.FIXTURE_CWD,
+    cwd: ${JSON.stringify(cwd)},
     source: "staged",
     fetch: async (url) => {
         requests.push(url);
@@ -62,7 +63,7 @@ console.log(JSON.stringify({ outcome, requests: requests.length }));
         {
             cwd: PROJECT_ROOT,
             encoding: "utf8",
-            env: { PATH: HOST_PATH, FIXTURE_CWD: cwd, ...environment },
+            env: { PATH: HOST_PATH, ...environment },
         },
     );
     return JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}");

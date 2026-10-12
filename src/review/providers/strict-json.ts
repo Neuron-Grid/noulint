@@ -131,7 +131,8 @@ const parseValue = (text: string, start: number): Parsed<unknown> => {
 
 /**
  * Parses JSON while rejecting duplicate object keys, including keys that become
- * equal after JSON escape decoding. Failures are returned, not thrown.
+ * equal after JSON escape decoding. Failures are returned, not thrown; text the
+ * parser cannot finish, such as nesting deeper than its stack, is invalid JSON.
  * @param text Untrusted JSON text.
  */
 export const parseStrictJson = (text: string): StrictJsonParse => {
@@ -141,8 +142,12 @@ export const parseStrictJson = (text: string): StrictJsonParse => {
             ? { ok: true, value: parsed.value }
             : { ok: false, reason: "invalid-json" };
     } catch (error) {
-        if (error instanceof StrictJsonFailure)
-            return { ok: false, reason: error.reason };
-        throw error;
+        return {
+            ok: false,
+            reason:
+                error instanceof StrictJsonFailure
+                    ? error.reason
+                    : "invalid-json",
+        };
     }
 };

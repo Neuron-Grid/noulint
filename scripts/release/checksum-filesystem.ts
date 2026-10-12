@@ -23,22 +23,20 @@ export type ReleaseChecksumFilesystem = {
 };
 
 export const releaseChecksumFilesystem: ReleaseChecksumFilesystem = {
-    discoverArtifactFiles: (directory) => {
-        const discovered: ReleaseArtifactFile[] = [];
-
-        for (const outputName of readdirSync(directory).sort()) {
-            const artifact = findReleaseArtifactByOutputName(outputName);
-
-            if (artifact) {
-                discovered.push({
-                    artifact,
-                    path: releaseArtifactPath(directory, artifact),
-                });
-            }
-        }
-
-        return discovered;
-    },
+    discoverArtifactFiles: (directory) =>
+        readdirSync(directory)
+            .sort()
+            .flatMap((outputName): ReleaseArtifactFile[] => {
+                const artifact = findReleaseArtifactByOutputName(outputName);
+                return artifact
+                    ? [
+                          {
+                              artifact,
+                              path: releaseArtifactPath(directory, artifact),
+                          },
+                      ]
+                    : [];
+            }),
     readArtifactContents: (files) =>
         files.map((file) => ({
             ...file,

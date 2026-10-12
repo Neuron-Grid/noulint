@@ -9,8 +9,7 @@ const isNotFound = (error: unknown) =>
 
 /**
  * Reads one snapshot path inside the checkout without following symlinks.
- * Returns the file's bytes, `undefined` when it does not exist, or why it
- * could not be read.
+ * Returns the file's bytes, that it is missing, or why it could not be read.
  */
 export const sourceReaderFor =
     (root: string) =>
@@ -24,15 +23,15 @@ export const sourceReaderFor =
             fromRoot.startsWith(`..${sep}`) ||
             isAbsolute(fromRoot)
         ) {
-            return { problem: "is outside the checkout" };
+            return { kind: "unreadable", problem: "is outside the checkout" };
         }
         try {
             if (!lstatSync(target).isFile())
-                return { problem: "is not a regular file" };
-            return readFileSync(target);
+                return { kind: "unreadable", problem: "is not a regular file" };
+            return { kind: "file", bytes: readFileSync(target) };
         } catch (error) {
             return isNotFound(error)
-                ? undefined
-                : { problem: "could not be read" };
+                ? { kind: "missing" }
+                : { kind: "unreadable", problem: "could not be read" };
         }
     };

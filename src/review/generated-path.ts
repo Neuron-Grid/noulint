@@ -1,6 +1,6 @@
 import { reviewPathParts } from "@/src/review/path.ts";
 
-const DEPENDENCY_FILENAMES = new Set([
+const DEPENDENCY_FILENAMES: ReadonlySet<string> = new Set([
     "bun.lock",
     "bun.lockb",
     "package-lock.json",
@@ -12,7 +12,7 @@ const DEPENDENCY_FILENAMES = new Set([
     "composer.lock",
     "gemfile.lock",
 ]);
-const GENERATED_DIRECTORIES = new Set([
+const GENERATED_DIRECTORIES: ReadonlySet<string> = new Set([
     "vendor",
     "node_modules",
     "dist",

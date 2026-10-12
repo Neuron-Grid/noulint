@@ -601,3 +601,62 @@ HEAD `4ff1676`のTypeSafe/Jev self-auditでは、PASS 8、UNCERTAIN 12、BLOCK 0
 - F06: filesystem・Git・HTTPのgatewayは、mtimeによる同一性確認、`mkdtemp`の乱数名、timerを使います。これらはsnapshot変更の検出と競合への耐性のための設計です。決定的なstaging名に変えるとscoreは下がりますが、安全性を弱めるため採りません。
 
 変更後のself-audit結果は、README記載の方針どおり、監査したtreeとは別の変更で記録します。
+
+## 2026-10-12 Clef self-audit structural improvements
+
+Cloudflare Clefのself-audit certificate（81921c5相当のtreeに対するもの）では、PASS 7、UNCERTAIN 13、BLOCK 0でした。上記のJev作業と同じく、目的はClefの判定が指す設計上の問題を実装で改善することです。threshold、question・criteria、評価方針、score normalization、aggregation、partition policy、source exclusion、certificate検証、provider readinessは変更していません。この作業ではJev / TypeSafe APIを一度も呼び出していません。
+
+### 以前の前提
+
+- 個々のUNCERTAINはmodel judgmentであり、監査完全性の欠陥ではありません。この位置づけは変わりません。
+- certificateにはmodelの自然言語の理由がありません。最大score partitionの位置は原因の候補を示すだけで、どの関数が原因かは断定できません。
+
+### 根拠
+
+作業途中のtreeに対するClef self-audit（2026-10-12 10:20 UTC、202 request、既知input 2,324,536 tokens）では、PASS 6、UNCERTAIN 14、BLOCK 0でした。certificateは独立検証を通り、`--replan`でplan hashを再現しました。partitionごとのscoreとコードを照合し、次の問題を確認しました。
+
+- 失敗を例外やsentinelで表す箇所が残っていた。例として、partition被覆の検証、core rangeの検証、packerの分割不能判定（`null`）、usage不明（`undefined`）、checkout読取の欠落（`undefined`）、tsconfigの解析失敗、provider応答の検証。
+- `parseStrictJson`は「失敗はthrowせず返す」と説明しながら、深くネストした入力では`RangeError`を投げていた。呼び出し側2箇所は、これを防御的なtry/catchで吸収していた。
+- 共有するprovider/model catalogが、実行時には変更可能なobjectだった。
+- 実行時の値を暗黙に読む箇所があった。CLIの`main`は既定引数で`process.argv`・`process.cwd()`・`process.env`を読んでいた。installer testのshimは`FIXTURE_*`環境変数を読んでいた。repositoryを監査するtestは実行時のcwdに依存していた。
+- request記録の可変配列を、呼び出し側とwrapperで共有していた。
+- `verify-certificate.ts`、`scripts/build.ts`、`evaluateReviewDetails`、`scripts/install.sh`が、計算と副作用を1つの手続きにまとめていた。
+
+### 判断
+
+上記をそれぞれ、結果を値で返す関数、明示的な引数、または責務別の関数へ分けました。
+
+- `checkPartitionCoverage`、`checkCoreRanges`、`parseDecisionResponse`、`checkClefResponse`は失敗理由を値で返します。従来の`verifyPartitionCoverage`、`validateCoreRanges`、`validateDecisionResponse`、`parseClefResponse`は、その結果を例外に変える境界として残しました。検査の順序とmessageは変えていません。
+- `parseStrictJson`は、parserが最後まで読めない入力（stackを超えるネストなど）も`invalid-json`として返します。呼び出し側のtry/catchは不要になりました。
+- provider/model catalogは、定義時にcloneしてdeep freezeします。
+- Clefの3桁rounding復元は、可変の集計変数をやめて純粋な関数の合成にしました。復元する条件と値は変えていません。
+- request記録は`createReviewRequestRecorder`の内部に閉じ、外部には記録の読取とledgerだけを公開します。
+- CLIの`main`は引数をすべて明示的に受け取ります。process値を読むのはentrypointだけです。
+- installerは、タグ検証、platform判定、artifact選択、取得、digest照合を名前付きの関数に分けました。signal処理とrollbackは変更していません。
+
+意味の保存は次の方法で確認しました。
+
+- 実repositoryのplan hashが、HEADのplanner codeと現在のcodeで一致すること。
+- 書き換えた関数について、HEAD版との差分比較を行ったこと。主な対象はpartition被覆、core range、packing、canonical JSON、usage集計、JSON形状判定、diff解析、provider応答の検証、Clefのrounding復元です。
+- 同じtreeに対する独立検証scriptの出力が、HEAD版と一致すること。
+- installer testがbash（`/bin/sh`）とdashの両方で通ること。
+
+利用者から見える挙動の変化は次の2点で、いずれもfail-closedを弱めません。
+
+- `scripts/verify-certificate.ts`の引数誤りは、捕捉されない例外ではなく、usageを標準エラーへ出して終了コード1を返します。
+- `runReview`の`output`と`fetch`は、報告行の出力先とprovider HTTP transportを明示的に差し替えるoptionです。省略時の挙動は従来どおりです。
+
+### Clefの日次枠
+
+- r2の後に続けて実行した監査は14 requestの後にHTTP 429となり、fail-closedのERRORになりました。その時点までのknown inputは合計2,487,707 tokensです。その後の再試行もHTTP 429でした。
+- 11:28 UTCの単発確認では、HTTP 429・code 4006（daily free allocation）で、`Retry-After`はありませんでした。通常の評価経路はCloudflareのerror codeを記録しないため、他の429のcodeは分かりません。
+- r2のrequest単位のusageからの線形近似では、input tokensは約「0.154 × partition bytes + 81 × question数 + 5,142」/requestです。現在のtreeのplan（228 request）では約2.63M tokensと見積もられ、上の観測量を超えます。これは見積もりです。Hosted context ceilingや確定した枠の値ではありません。
+- 枠はaccount単位のprovider制約です。監査coreの完全性やJevのreadinessとは独立しています。枠の不足で監査が途中で止まった場合は、certificateを出さずにERRORになります。
+
+### 残る制約
+
+- `scripts/install.ps1`と、そのtestのPowerShell部分は変更していません。この環境ではPowerShellで検証できないためです。
+- integrity moduleの`assert*`系検証は、例外でfail-closedにする設計を維持しています。呼び出し側が失敗の結果を見落として成功扱いにする危険を避けるためです。
+- aggregationのコードは、規則が不変であることを明確にするため変更していません。score normalization（Clefの3桁rounding復元）は、構造だけを変えました。HEAD版との差分比較で、出力が一致することを確認しています。
+
+変更後のself-audit結果は、README記載の方針どおり、監査したtreeとは別の変更で記録します。

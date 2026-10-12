@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { verifyCertificateBundle } from "@/scripts/certificate-verification/verify.ts";
+import { sourceReaderFor } from "@/scripts/certificate-verification/checkout.ts";
+import {
+    type CheckoutRead,
+    verifyCertificateBundle,
+} from "@/scripts/certificate-verification/verify.ts";
 import { hashJson } from "@/src/review/audit.ts";
 import {
     createMeceCertificate,
@@ -45,11 +52,21 @@ const fixture = () => {
     return { certificate, files };
 };
 
+/** Reads checkout files from an in-memory map; an absent path is a missing file. */
+const readerFor =
+    (files: ReadonlyMap<string, Uint8Array>) =>
+    (path: string): CheckoutRead => {
+        const bytes = files.get(path);
+        return bytes === undefined
+            ? { kind: "missing" }
+            : { kind: "file", bytes };
+    };
+
 test("an untouched checkout verifies independently of the audit core", () => {
     const { certificate, files } = fixture();
     const result = verifyCertificateBundle(
         JSON.parse(JSON.stringify(bundleOf([certificate]))),
-        (path) => files.get(path),
+        readerFor(files),
     );
 
     expect(result).toEqual({
@@ -74,8 +91,9 @@ test("changed sources and forged evidence fail verification with specific issues
     const changed = new Map(files);
     changed.set("src/c.ts", Buffer.from("changed after audit\n"));
     const issuesFor = (forged: MeceCertificate, read = files) => {
-        const result = verifyCertificateBundle(bundleOf([forged]), (path) =>
-            read.get(path),
+        const result = verifyCertificateBundle(
+            bundleOf([forged]),
+            readerFor(read),
         );
         return result.status === "failed" ? result.issues : [];
     };
@@ -119,7 +137,32 @@ test("changed sources and forged evidence fail verification with specific issues
     expect(
         verifyCertificateBundle(
             { ...bundle, bundleHash: "0".repeat(64) },
-            (path) => files.get(path),
+            readerFor(files),
         ),
     ).toEqual({ status: "failed", issues: ["bundle hash differs"] });
+});
+
+test("checkout reads distinguish files, missing paths, and unreadable paths", () => {
+    const root = mkdtempSync(join(tmpdir(), "noulint-checkout-read-"));
+    try {
+        writeFileSync(join(root, "a.ts"), "export {};\n");
+        mkdirSync(join(root, "directory"));
+        const read = sourceReaderFor(root);
+
+        expect(read("a.ts")).toEqual({
+            kind: "file",
+            bytes: Buffer.from("export {};\n"),
+        });
+        expect(read("absent.ts")).toEqual({ kind: "missing" });
+        expect(read("directory")).toEqual({
+            kind: "unreadable",
+            problem: "is not a regular file",
+        });
+        expect(read("../outside.ts")).toEqual({
+            kind: "unreadable",
+            problem: "is outside the checkout",
+        });
+    } finally {
+        rmSync(root, { recursive: true, force: true });
+    }
 });

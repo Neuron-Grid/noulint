@@ -9,6 +9,7 @@ export {
     obligationsForInput,
     validateCoreRanges,
 } from "@/src/review/audit/plan.ts";
+export { checkCoreRanges } from "@/src/review/audit/ranges.ts";
 export {
     canonicalJson,
     deepFreeze,

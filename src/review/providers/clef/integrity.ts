@@ -25,7 +25,11 @@ import {
 } from "./usage-calibration.ts";
 
 export type { ClefPreparedInput } from "./input.ts";
-export { parseClefResponse, restoreClefAnswers } from "./response.ts";
+export {
+    checkClefResponse,
+    parseClefResponse,
+    restoreClefAnswers,
+} from "./response.ts";
 export { MAX_CLEF_REQUEST_BODY_BYTES } from "./usage-calibration.ts";
 export { prepareClefInput };
 
