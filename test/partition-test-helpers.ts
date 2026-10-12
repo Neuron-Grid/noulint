@@ -3,7 +3,6 @@ import {
     type createMecePlan,
     meceEvaluationContext,
 } from "@/src/review/mece.ts";
-import { binding as jevBinding } from "@/test/mece-test-helpers.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
@@ -12,6 +11,7 @@ import type {
     SystemOneProviderModelBinding,
     SystemOneResult,
 } from "@/src/type/review/system-one.ts";
+import { binding as jevBinding } from "@/test/mece-test-helpers.ts";
 
 type Plan = ReturnType<typeof createMecePlan>;
 type PlannedRequest = Plan["requests"][number];

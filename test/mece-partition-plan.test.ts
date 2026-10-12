@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import { hash, hashJson } from "@/src/review/audit.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
+import { assertPartitionContent } from "@/src/review/mece/partition-plan.ts";
 import {
     createFailedMeceEvaluations,
     createMeceCertificate,
@@ -9,7 +10,6 @@ import {
     createMecePlan,
     verifyMeceCertificate,
 } from "@/src/review/mece.ts";
-import { assertPartitionContent } from "@/src/review/mece/partition-plan.ts";
 import {
     sliceSourceBytes,
     verifyPartitionCoverage,

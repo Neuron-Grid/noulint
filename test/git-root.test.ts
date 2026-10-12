@@ -29,7 +29,12 @@ test("every review mode rejects a directory outside a Git repository", () => {
             expect(result.stdout).toBe("");
             expect(result.stderr).toContain("not a git repository");
         }
-        for (const source of ["diff", "staged", "project", "working-tree"] as const) {
+        for (const source of [
+            "diff",
+            "staged",
+            "project",
+            "working-tree",
+        ] as const) {
             expect(() => collectReviewInput(cwd, source)).toThrow();
         }
     } finally {
@@ -52,7 +57,9 @@ test("Git environment overrides cannot bypass the root .git requirement", () => 
 
                 expect(result.status).toBe(2);
                 expect(result.stdout).toBe("");
-                expect(result.stderr).toContain("The repository root must contain a .git directory or file.");
+                expect(result.stderr).toContain(
+                    "The repository root must contain a .git directory or file.",
+                );
             }
         });
     } finally {
@@ -66,16 +73,22 @@ test("subdirectory targets resolve to the existing repository root in every mode
         const nested = join(cwd, "nested", "child");
         mkdirSync(nested, { recursive: true });
 
-        return Promise.all(MODES.map((mode) => main(
-            [...mode, "--cwd", nested],
-            PROJECT_ROOT,
-            async (options) => {
-                roots.push(options.cwd);
-                expect(realpathSync(options.cwd)).toBe(realpathSync(cwd));
-                return { status: "PASS", exitCode: 0 };
-            },
-            {},
-        )));
+        return Promise.all(
+            MODES.map((mode) =>
+                main(
+                    [...mode, "--cwd", nested],
+                    PROJECT_ROOT,
+                    async (options) => {
+                        roots.push(options.cwd);
+                        expect(realpathSync(options.cwd)).toBe(
+                            realpathSync(cwd),
+                        );
+                        return { status: "PASS", exitCode: 0 };
+                    },
+                    {},
+                ),
+            ),
+        );
     });
 
     expect(roots).toHaveLength(4);
@@ -90,11 +103,13 @@ test("Git worktrees with a .git file remain valid review roots", () => {
         const input = collectReviewInput(worktree, "project");
 
         expect(input.reviewablePaths).toEqual(["tracked.ts"]);
-        expect(input.sourceContext).toEqual([{
-            path: "tracked.ts",
-            content: "export const tracked = 1;\n",
-            truncated: false,
-        }]);
+        expect(input.sourceContext).toEqual([
+            {
+                path: "tracked.ts",
+                content: "export const tracked = 1;\n",
+                truncated: false,
+            },
+        ]);
         expect(runCli(["--cwd", worktree]).status).toBe(0);
     });
 });

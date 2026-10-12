@@ -1,12 +1,12 @@
-import { expect, test as bunTest } from "bun:test";
+import { test as bunTest, expect } from "bun:test";
 
 import {
     existsSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
     readlinkSync,
-    readdirSync,
     rmSync,
     statSync,
     symlinkSync,
@@ -148,7 +148,9 @@ printf '%s\\n' "$0" >> "$FIXTURE_VERSION_LOG"
 printf '%s\\n' 'noulint ${version}'
 ${extra}`;
     writeFileSync(join(fixture.assets, artifact), contents);
-    const digest = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
+    const digest = new Bun.CryptoHasher("sha256")
+        .update(contents)
+        .digest("hex");
     writeFileSync(
         join(fixture.assets, `${artifact}.sha256`),
         `${digest}  ${artifact}\n`,
@@ -167,27 +169,30 @@ type InstallOptions = {
 };
 
 const install = (fixture: Fixture, options: InstallOptions = {}) => {
-    const result = Bun.spawnSync(["/bin/sh", INSTALLER, ...(options.args ?? [TAG])], {
-        cwd: fixture.root,
-        stdout: "pipe",
-        stderr: "pipe",
-        env: {
-            ...process.env,
-            HOME: fixture.home,
-            PATH: `${options.pathIncludesInstall ? `${fixture.installDir}:` : ""}${fixture.tools}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
-            FIXTURE_OS: options.os ?? "Linux",
-            FIXTURE_ARCH: options.arch ?? "x86_64",
-            FIXTURE_LIBC: options.libc ?? "glibc 2.39",
-            FIXTURE_LDD: options.ldd ?? "unavailable",
-            FIXTURE_VERSION_LOG: fixture.versionLog,
-            FIXTURE_DESTINATION: fixture.destination,
-            FIXTURE_INSTALLER_PID: join(fixture.root, "installer-pid"),
-            FIXTURE_TAG: options.releaseTag ?? TAG,
-            FIXTURE_ASSETS: fixture.assets,
-            FIXTURE_URL_LOG: fixture.urlLog,
-            FIXTURE_FAIL_DOWNLOAD: options.failDownload ?? "",
+    const result = Bun.spawnSync(
+        ["/bin/sh", INSTALLER, ...(options.args ?? [TAG])],
+        {
+            cwd: fixture.root,
+            stdout: "pipe",
+            stderr: "pipe",
+            env: {
+                ...process.env,
+                HOME: fixture.home,
+                PATH: `${options.pathIncludesInstall ? `${fixture.installDir}:` : ""}${fixture.tools}:${process.env["PATH"] ?? "/usr/bin:/bin"}`,
+                FIXTURE_OS: options.os ?? "Linux",
+                FIXTURE_ARCH: options.arch ?? "x86_64",
+                FIXTURE_LIBC: options.libc ?? "glibc 2.39",
+                FIXTURE_LDD: options.ldd ?? "unavailable",
+                FIXTURE_VERSION_LOG: fixture.versionLog,
+                FIXTURE_DESTINATION: fixture.destination,
+                FIXTURE_INSTALLER_PID: join(fixture.root, "installer-pid"),
+                FIXTURE_TAG: options.releaseTag ?? TAG,
+                FIXTURE_ASSETS: fixture.assets,
+                FIXTURE_URL_LOG: fixture.urlLog,
+                FIXTURE_FAIL_DOWNLOAD: options.failDownload ?? "",
+            },
         },
-    });
+    );
     return {
         status: result.exitCode,
         stdout: new TextDecoder().decode(result.stdout),
@@ -215,8 +220,12 @@ for (const { os, arch, artifact } of [
             publish(fixture, artifact);
             const result = install(fixture, { os, arch });
             expect(result.status).toBe(0);
-            expect(result.stdout).toContain(`Installed noulint 1.2.3 at ${fixture.destination}`);
-            expect(result.stdout).toContain(`Add ${fixture.installDir} to PATH`);
+            expect(result.stdout).toContain(
+                `Installed noulint 1.2.3 at ${fixture.destination}`,
+            );
+            expect(result.stdout).toContain(
+                `Add ${fixture.installDir} to PATH`,
+            );
             expect(requestedUrls(fixture)).toEqual([
                 `${RELEASE_URL}${artifact}`,
                 `${RELEASE_URL}${artifact}.sha256`,
@@ -273,7 +282,13 @@ for (const { os, arch, libc, ldd, detected } of [
     { os: "Linux", arch: "armv7l", detected: "glibc 2.39" },
     { os: "FreeBSD", arch: "x86_64", detected: "unknown" },
     { os: "Linux", arch: "aarch64", libc: "musl libc", detected: "musl" },
-    { os: "Linux", arch: "x86_64", libc: "unavailable", ldd: "musl", detected: "musl" },
+    {
+        os: "Linux",
+        arch: "x86_64",
+        libc: "unavailable",
+        ldd: "musl",
+        detected: "musl",
+    },
     { os: "Linux", arch: "x86_64", libc: "unavailable", detected: "unknown" },
 ]) {
     test(`rejects unsupported ${os}/${arch}/${detected} before downloading`, () => {
@@ -288,7 +303,9 @@ for (const { os, arch, libc, ldd, detected } of [
             expect(result.stderr).toContain(
                 `Unsupported platform: OS=${os}, arch=${arch}, libc=${detected}`,
             );
-            expect(result.stderr).toContain(`README Supported Platforms: ${SUPPORTED_PLATFORMS}`);
+            expect(result.stderr).toContain(
+                `README Supported Platforms: ${SUPPORTED_PLATFORMS}`,
+            );
             expect(requestedUrls(fixture)).toEqual([]);
             expect(existsSync(fixture.installDir)).toBe(false);
         });
@@ -341,7 +358,9 @@ for (const failure of ["noulint-linux-x64", "noulint-linux-x64.sha256"]) {
             const result = install(fixture, { failDownload: failure });
             expect(result.status).toBe(1);
             expect(result.stderr).toContain(`Download failed for ${failure}`);
-            expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
+            expect(readFileSync(fixture.destination, "utf8")).toBe(
+                "previous installation\n",
+            );
             expectNoStaging(fixture, ["noulint"]);
         });
     });
@@ -357,7 +376,9 @@ test("a checksum mismatch preserves the previous installation", () => {
         const result = install(fixture);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("SHA-256 mismatch");
-        expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
+        expect(readFileSync(fixture.destination, "utf8")).toBe(
+            "previous installation\n",
+        );
         expectNoStaging(fixture, ["noulint"]);
     });
 });
@@ -372,10 +393,15 @@ for (const checksum of [
     test("rejects a malformed or multiple-entry checksum without installing", () => {
         withFixture((fixture) => {
             publish(fixture, "noulint-linux-x64");
-            writeFileSync(join(fixture.assets, "noulint-linux-x64.sha256"), checksum);
+            writeFileSync(
+                join(fixture.assets, "noulint-linux-x64.sha256"),
+                checksum,
+            );
             const result = install(fixture);
             expect(result.status).not.toBe(0);
-            expect(result.stderr).toContain("Malformed noulint-linux-x64.sha256");
+            expect(result.stderr).toContain(
+                "Malformed noulint-linux-x64.sha256",
+            );
             expectNoStaging(fixture, []);
         });
     });
@@ -394,11 +420,15 @@ test("a failing installed --version atomically restores the previous executable"
         writeFileSync(fixture.destination, previous, { mode: 0o750 });
         const result = install(fixture);
         expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain("Installed noulint-linux-x64 failed --version");
+        expect(result.stderr).toContain(
+            "Installed noulint-linux-x64 failed --version",
+        );
         expect(result.stderr).toContain("previous installation was restored");
         expect(readFileSync(fixture.destination, "utf8")).toBe(previous);
         expect(statSync(fixture.destination).mode & 0o777).toBe(0o750);
-        expect(readFileSync(fixture.versionLog, "utf8").trim().split("\n")).toEqual([
+        expect(
+            readFileSync(fixture.versionLog, "utf8").trim().split("\n"),
+        ).toEqual([
             expect.stringContaining("/.noulint-install."),
             fixture.destination,
         ]);
@@ -437,7 +467,9 @@ test("a mismatched installed --version removes a fresh installation", () => {
         const result = install(fixture);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("new installation was removed");
-        expect(readFileSync(fixture.versionLog, "utf8").trim().split("\n")).toEqual([
+        expect(
+            readFileSync(fixture.versionLog, "utf8").trim().split("\n"),
+        ).toEqual([
             expect.stringContaining("/.noulint-install."),
             fixture.destination,
         ]);
@@ -456,9 +488,13 @@ for (const signal of [
                 publish(fixture, "noulint-linux-x64");
                 if (hadPrevious) {
                     mkdirSync(fixture.installDir, { recursive: true });
-                    writeFileSync(fixture.destination, "previous installation\n", {
-                        mode: 0o750,
-                    });
+                    writeFileSync(
+                        fixture.destination,
+                        "previous installation\n",
+                        {
+                            mode: 0o750,
+                        },
+                    );
                 }
                 writeTool(
                     join(fixture.tools, "mv"),
@@ -472,19 +508,25 @@ fi
                 const result = install(fixture);
                 expect(result.status).toBe(signal.status);
                 expect(result.stdout).not.toContain("Installed noulint");
-                expect(readFileSync(fixture.versionLog, "utf8").trim().split("\n")).toEqual([
-                    expect.stringContaining("/.noulint-install."),
-                ]);
+                expect(
+                    readFileSync(fixture.versionLog, "utf8").trim().split("\n"),
+                ).toEqual([expect.stringContaining("/.noulint-install.")]);
                 if (hadPrevious) {
                     expect(readFileSync(fixture.destination, "utf8")).toBe(
                         "previous installation\n",
                     );
-                    expect(statSync(fixture.destination).mode & 0o777).toBe(0o750);
-                    expect(result.stderr).toContain("previous installation was restored");
+                    expect(statSync(fixture.destination).mode & 0o777).toBe(
+                        0o750,
+                    );
+                    expect(result.stderr).toContain(
+                        "previous installation was restored",
+                    );
                     expectNoStaging(fixture, ["noulint"]);
                 } else {
                     expect(existsSync(fixture.destination)).toBe(false);
-                    expect(result.stderr).toContain("new installation was removed");
+                    expect(result.stderr).toContain(
+                        "new installation was removed",
+                    );
                     expectNoStaging(fixture, []);
                 }
             });
@@ -513,7 +555,9 @@ fi
         );
         const result = install(fixture);
         expect(result.status).toBe(143);
-        expect(readFileSync(fixture.versionLog, "utf8").trim().split("\n")).toEqual([
+        expect(
+            readFileSync(fixture.versionLog, "utf8").trim().split("\n"),
+        ).toEqual([
             expect.stringContaining("/.noulint-install."),
             fixture.destination,
         ]);
@@ -560,15 +604,22 @@ exec ${systemMv()} "$@"
         );
         const result = install(fixture);
         expect(result.status).toBe(1);
-        expect(result.stderr).toContain("Installed noulint-linux-x64 failed --version");
-        expect(result.stderr).toContain("rollback failed; previous executable is retained at");
+        expect(result.stderr).toContain(
+            "Installed noulint-linux-x64 failed --version",
+        );
+        expect(result.stderr).toContain(
+            "rollback failed; previous executable is retained at",
+        );
         const stage = readdirSync(fixture.installDir).find((name) =>
             name.startsWith(".noulint-install."),
         );
         expect(stage).toBeDefined();
-        expect(readFileSync(join(fixture.installDir, stage!, "previous-noulint"), "utf8")).toBe(
-            "previous installation\n",
-        );
+        expect(
+            readFileSync(
+                join(fixture.installDir, stage!, "previous-noulint"),
+                "utf8",
+            ),
+        ).toBe("previous installation\n");
     });
 });
 
@@ -580,7 +631,9 @@ test("a nonzero version smoke test leaves the old executable in place", () => {
         const result = install(fixture);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("failed --version");
-        expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
+        expect(readFileSync(fixture.destination, "utf8")).toBe(
+            "previous installation\n",
+        );
         expectNoStaging(fixture, ["noulint"]);
     });
 });
@@ -593,7 +646,9 @@ test("a mismatched version smoke test leaves the old executable in place", () =>
         const result = install(fixture);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("reported version");
-        expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
+        expect(readFileSync(fixture.destination, "utf8")).toBe(
+            "previous installation\n",
+        );
         expectNoStaging(fixture, ["noulint"]);
     });
 });

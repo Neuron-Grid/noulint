@@ -24,8 +24,12 @@ const REVIEW_RULE_IDS = [
     "S10_DEPENDENCY_INVERSION",
 ];
 
-export const completeReviewAnswers = (overrides: ReviewResult["answers"] = {}) =>
-    Object.fromEntries(REVIEW_RULE_IDS.map((id) => [
-        id,
-        { type: "noul" as const, noul: overrides[id]?.noul ?? 0.1 },
-    ]));
+export const completeReviewAnswers = (
+    overrides: ReviewResult["answers"] = {},
+) =>
+    Object.fromEntries(
+        REVIEW_RULE_IDS.map((id) => [
+            id,
+            { type: "noul" as const, noul: overrides[id]?.noul ?? 0.1 },
+        ]),
+    );

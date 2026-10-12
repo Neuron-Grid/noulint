@@ -1,10 +1,10 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { MeceCertificate } from "../src/review/mece.ts";
 import { createMecePlan, verifyMeceCertificate } from "../src/review/mece.ts";
 import { resolveSystemOneBinding } from "../src/review/providers/system-one/catalog.ts";
 import { DEFAULT_AUDIT_RULE_IDS } from "../src/review/rules.ts";
 import { collectReviewInput, resolveGitRoot } from "../src/review/source.ts";
-import type { MeceCertificate } from "../src/review/mece.ts";
 import { verifyCertificateBundle } from "./certificate-verification/verify.ts";
 
 const usage =

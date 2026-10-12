@@ -10,10 +10,7 @@ import {
     createCliRunner,
     withoutApiCredentials,
 } from "@/test/cli-test-helpers.ts";
-import {
-    runGit,
-    withTemporaryRepository,
-} from "@/test/git-test-helpers.ts";
+import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
 const runCli = createCliRunner({
@@ -342,4 +339,3 @@ test("a nonexistent target path is not misreported as missing Git", () => {
         rmSync(parent, { recursive: true, force: true });
     }
 });
-

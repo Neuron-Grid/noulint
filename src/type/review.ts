@@ -1,12 +1,4 @@
 export type {
-    ReviewFileContext,
-    ReviewInput,
-    ReviewLabels,
-    ReviewOptions,
-    ReviewSourceName,
-    SkippedReviewFile,
-} from "@/src/type/review/source.ts";
-export type {
     ReviewOutcome,
     ReviewResult,
     ReviewStatus,
@@ -15,3 +7,11 @@ export type {
     ReviewUsageObservation,
     ReviewUsageTotals,
 } from "@/src/type/review/result.ts";
+export type {
+    ReviewFileContext,
+    ReviewInput,
+    ReviewLabels,
+    ReviewOptions,
+    ReviewSourceName,
+    SkippedReviewFile,
+} from "@/src/type/review/source.ts";

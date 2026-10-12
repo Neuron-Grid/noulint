@@ -1,10 +1,10 @@
-
+import { expect, test } from "bun:test";
 import {
     existsSync,
     mkdirSync,
     mkdtempSync,
-    readFileSync,
     readdirSync,
+    readFileSync,
     rmSync,
     writeFileSync,
 } from "node:fs";
@@ -12,13 +12,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "bun:test";
-
-const installer = fileURLToPath(new URL("../scripts/install.ps1", import.meta.url));
+const installer = fileURLToPath(
+    new URL("../scripts/install.ps1", import.meta.url),
+);
 
 // インストーラーとリリースパイプラインが受け付けるタグの条件を一致させます。
 test("installer release-tag pattern matches GitLab CI", () => {
-    const ci = readFileSync(fileURLToPath(new URL("../.gitlab-ci.yml", import.meta.url)), "utf8");
+    const ci = readFileSync(
+        fileURLToPath(new URL("../.gitlab-ci.yml", import.meta.url)),
+        "utf8",
+    );
     const ciPattern = /RELEASE_TAG_PATTERN: '\/\^(.+)\$\/'/.exec(ci)?.[1];
     expect(ciPattern).toBeDefined();
     const source = readFileSync(installer, "utf8");
@@ -26,22 +29,35 @@ test("installer release-tag pattern matches GitLab CI", () => {
     expect(source).toContain("README.md#supported-platforms");
     const rejection = source.indexOf("throw 'Invalid release tag:");
     expect(rejection).toBeGreaterThan(0);
-    expect(rejection).toBeLessThan(source.indexOf("Set-StrictMode -Version Latest"));
-    expect(rejection).toBeLessThan(source.indexOf("[IO.Directory]::CreateDirectory"));
+    expect(rejection).toBeLessThan(
+        source.indexOf("Set-StrictMode -Version Latest"),
+    );
+    expect(rejection).toBeLessThan(
+        source.indexOf("[IO.Directory]::CreateDirectory"),
+    );
 });
 
 test("swap rollback is armed before replacement and resolved in finally", () => {
     const source = readFileSync(installer, "utf8");
     const armed = source.indexOf("$swapPending = $true");
-    const replaced = source.indexOf("[IO.File]::Replace($stagedPath, $destinationPath, $backupPath)");
+    const replaced = source.indexOf(
+        "[IO.File]::Replace($stagedPath, $destinationPath, $backupPath)",
+    );
     const committed = source.indexOf("$swapPending = $false", armed + 1);
     const finallyBlock = source.indexOf("} finally {", committed);
     expect(armed).toBeGreaterThan(0);
     expect(replaced).toBeGreaterThan(armed);
     expect(committed).toBeGreaterThan(replaced);
-    expect(committed).toBeGreaterThan(source.indexOf("Add-UserPathEntry -Directory $installDirectory", replaced));
+    expect(committed).toBeGreaterThan(
+        source.indexOf(
+            "Add-UserPathEntry -Directory $installDirectory",
+            replaced,
+        ),
+    );
     expect(finallyBlock).toBeGreaterThan(committed);
-    expect(source.indexOf("if ($swapPending)", finallyBlock)).toBeGreaterThan(finallyBlock);
+    expect(source.indexOf("if ($swapPending)", finallyBlock)).toBeGreaterThan(
+        finallyBlock,
+    );
     expect(source).toContain("[IO.File]::Copy($backupPath, $restorePath)");
     expect(source).toContain("if (-not $swapPending -or $restored)");
 });
@@ -69,7 +85,9 @@ function runPowerShell(code: string, env: Record<string, string> = {}) {
 
     return {
         exitCode: result.exitCode,
-        output: new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr),
+        output:
+            new TextDecoder().decode(result.stdout) +
+            new TextDecoder().decode(result.stderr),
     };
 }
 
@@ -81,9 +99,19 @@ const windowsX64 =
     ).output.trim() === "X64";
 
 if (powerShell) {
-    for (const tag of ["", "0.1.0", "v01.2.3", "v1.2.3-", "v1.2.3+", "v1.2.3+build\n", "v1.2.3/bad"]) {
+    for (const tag of [
+        "",
+        "0.1.0",
+        "v01.2.3",
+        "v1.2.3-",
+        "v1.2.3+",
+        "v1.2.3+build\n",
+        "v1.2.3/bad",
+    ]) {
         test(`rejects invalid release tag ${JSON.stringify(tag)} without side effects`, () => {
-            const localAppData = mkdtempSync(join(tmpdir(), "noulint-invalid-tag-"));
+            const localAppData = mkdtempSync(
+                join(tmpdir(), "noulint-invalid-tag-"),
+            );
             try {
                 const result = runPowerShell(
                     "function Invoke-WebRequest { throw 'unexpected download' }; & $env:NOULINT_INSTALL_SCRIPT -Version $env:NOULINT_TEST_TAG",
@@ -101,7 +129,9 @@ if (powerShell) {
 
     for (const tag of ["v1.2.3-01", "v1.2.3-..+..", "v1.2.3+build.7"]) {
         test(`accepts CI release tag ${tag} before platform or network checks`, () => {
-            const localAppData = mkdtempSync(join(tmpdir(), "noulint-valid-tag-"));
+            const localAppData = mkdtempSync(
+                join(tmpdir(), "noulint-valid-tag-"),
+            );
             try {
                 const result = runPowerShell(
                     `function Invoke-WebRequest {
@@ -113,7 +143,9 @@ if (powerShell) {
                     { NOULINT_TEST_TAG: tag, LOCALAPPDATA: localAppData },
                 );
                 expect(result.exitCode).not.toBe(0);
-                expect(result.output).toContain(windowsX64 ? "download reached" : "Unsupported platform");
+                expect(result.output).toContain(
+                    windowsX64 ? "download reached" : "Unsupported platform",
+                );
                 expect(result.output).not.toContain("Invalid release tag");
             } finally {
                 rmSync(localAppData, { recursive: true, force: true });
@@ -141,7 +173,9 @@ if (powerShell && !windowsX64) {
 }
 
 const fakeBinary = Buffer.from("fake release binary");
-const fakeHash = new Bun.CryptoHasher("sha256").update(fakeBinary).digest("hex");
+const fakeHash = new Bun.CryptoHasher("sha256")
+    .update(fakeBinary)
+    .digest("hex");
 
 const mockDownloads = `
 $oldUserPath = [Environment]::GetEnvironmentVariable('Path', [EnvironmentVariableTarget]::User)
@@ -230,7 +264,8 @@ function withInstallDirectory(
         check(localAppData, target);
         expect(readdirSync(directory)).toEqual(existing ? ["noulint.exe"] : []);
         expect(existsSync(target)).toBe(existing);
-        if (existing) expect(readFileSync(target, "utf8")).toBe("previous installation");
+        if (existing)
+            expect(readFileSync(target, "utf8")).toBe("previous installation");
     } finally {
         rmSync(localAppData, { recursive: true, force: true });
     }
@@ -239,7 +274,8 @@ function withInstallDirectory(
 if (powerShell && windowsX64) {
     test("uses supplied machine PATH for duplicate detection and disposes the opened key", () => {
         withInstallDirectory(false, (localAppData) => {
-            const result = runPowerShell(`
+            const result = runPowerShell(
+                `
 function Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, [switch]$PassThru)
@@ -264,7 +300,9 @@ Add-UserPathEntry -Directory $directory -MachinePath $directory -ExpandPathEntry
 if ($state.OpenCalls -ne 1) { throw 'user PATH key opener was not called exactly once' }
 if (-not $state.Disposed) { throw 'user PATH key was not disposed' }
 'Injected PATH check passed'
-`, { LOCALAPPDATA: localAppData });
+`,
+                { LOCALAPPDATA: localAppData },
+            );
             expect(result.exitCode).toBe(0);
             expect(result.output).toContain("Injected PATH check passed");
         });
@@ -276,7 +314,8 @@ if (-not $state.Disposed) { throw 'user PATH key was not disposed' }
 if (windowsX64) {
     test("PATH lookup recognizes quoted, expanded, and case-insensitive entries", () => {
         withInstallDirectory(false, (localAppData) => {
-            const result = runPowerShell(`
+            const result = runPowerShell(
+                `
 function Invoke-WebRequest {
     [CmdletBinding()]
     param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, [switch]$PassThru)
@@ -300,7 +339,9 @@ if (-not (Test-PathEntry -PathValue $pathValue -Directory $expected.ToUpperInvar
 if ($expandedEntries.Count -ne 2 -or $expandedEntries[0] -cne 'C:\\Tools' -or $expandedEntries[1] -cne '%LOCALAPPDATA%\\Noulint\\bin/') { throw 'PATH entries were not split and trimmed before expansion' }
 if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry $expandPathEntry) { throw 'Unrelated PATH entry matched' }
 'PATH check passed'
-`, { LOCALAPPDATA: localAppData });
+`,
+                { LOCALAPPDATA: localAppData },
+            );
             expect(result.exitCode).toBe(0);
             expect(result.output).toContain("PATH check passed");
         });
@@ -313,7 +354,9 @@ if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry 
                 NOULINT_TEST_FAIL_CHECKSUM_DOWNLOAD: "1",
             });
             expect(result.exitCode).not.toBe(0);
-            expect(result.output).toContain("simulated checksum download failure");
+            expect(result.output).toContain(
+                "simulated checksum download failure",
+            );
         });
     });
 
@@ -322,11 +365,14 @@ if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry 
             const result = runPowerShell(mockDownloads, {
                 LOCALAPPDATA: localAppData,
                 NOULINT_TEST_TAG: "v1.2.3-01+build.7",
-                NOULINT_TEST_EXPECTED_BASE: "https://gitlab.com/neuron-grid/noulint/-/releases/v1.2.3-01%2Bbuild.7/downloads/",
+                NOULINT_TEST_EXPECTED_BASE:
+                    "https://gitlab.com/neuron-grid/noulint/-/releases/v1.2.3-01%2Bbuild.7/downloads/",
                 NOULINT_TEST_FAIL_CHECKSUM_DOWNLOAD: "1",
             });
             expect(result.exitCode).not.toBe(0);
-            expect(result.output).toContain("simulated checksum download failure");
+            expect(result.output).toContain(
+                "simulated checksum download failure",
+            );
             expect(result.output).not.toContain("Unexpected release URL");
         });
     });
@@ -357,10 +403,26 @@ if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry 
     for (const [label, checksum, error] of [
         ["malformed checksum", "not a checksum\n", "Invalid SHA-256"],
         ["wrong filename", `${fakeHash}  another.exe\n`, "Invalid SHA-256"],
-        ["uppercase checksum", `${fakeHash.toUpperCase()}  noulint-windows-x64.exe\n`, "Invalid SHA-256"],
-        ["extra checksum line", `${fakeHash}  noulint-windows-x64.exe\n${fakeHash}  another.exe\n`, "Invalid SHA-256"],
-        ["wrong spacing", `${fakeHash} *noulint-windows-x64.exe\n`, "Invalid SHA-256"],
-        ["hash mismatch", `${"0".repeat(64)}  noulint-windows-x64.exe\n`, "SHA-256 checksum mismatch"],
+        [
+            "uppercase checksum",
+            `${fakeHash.toUpperCase()}  noulint-windows-x64.exe\n`,
+            "Invalid SHA-256",
+        ],
+        [
+            "extra checksum line",
+            `${fakeHash}  noulint-windows-x64.exe\n${fakeHash}  another.exe\n`,
+            "Invalid SHA-256",
+        ],
+        [
+            "wrong spacing",
+            `${fakeHash} *noulint-windows-x64.exe\n`,
+            "Invalid SHA-256",
+        ],
+        [
+            "hash mismatch",
+            `${"0".repeat(64)}  noulint-windows-x64.exe\n`,
+            "SHA-256 checksum mismatch",
+        ],
     ] as const) {
         test(`preserves an existing executable on ${label}`, () => {
             withInstallDirectory(true, (localAppData) => {
@@ -377,18 +439,29 @@ if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry 
     test.skip("download and checksum failure tests require Windows x64 and PowerShell", () => {});
 }
 
-const hostname = join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "hostname.exe");
+const hostname = join(
+    process.env["SystemRoot"] ?? "C:\\Windows",
+    "System32",
+    "hostname.exe",
+);
 if (windowsX64 && existsSync(hostname)) {
-    const versionLine = readFileSync(installer, "utf8")
-        .split(/\r?\n/)
-        .findIndex((line) => line.includes("$reportedVersion = (& $destinationPath --version)")) + 1;
+    const versionLine =
+        readFileSync(installer, "utf8")
+            .split(/\r?\n/)
+            .findIndex((line) =>
+                line.includes(
+                    "$reportedVersion = (& $destinationPath --version)",
+                ),
+            ) + 1;
 
     for (const existing of [false, true]) {
         test(`restores the prior state on a simulated pipeline stop after swap (${existing ? "replacement" : "fresh install"})`, () => {
             expect(versionLine).toBeGreaterThan(0);
             withInstallDirectory(existing, (localAppData) => {
                 const marker = join(localAppData, "interrupted");
-                const hash = new Bun.CryptoHasher("sha256").update(readFileSync(hostname)).digest("hex");
+                const hash = new Bun.CryptoHasher("sha256")
+                    .update(readFileSync(hostname))
+                    .digest("hex");
                 const result = runPowerShell(mockDownloads, {
                     LOCALAPPDATA: localAppData,
                     NOULINT_TEST_BINARY: hostname,
@@ -414,7 +487,9 @@ if (windowsX64 && existsSync(hostname)) {
                     NOULINT_TEST_CHECKSUM: `${hash}  noulint-windows-x64.exe\n`,
                 });
                 expect(result.exitCode).not.toBe(0);
-                expect(result.output).toContain("failed --version verification");
+                expect(result.output).toContain(
+                    "failed --version verification",
+                );
             });
         });
     }

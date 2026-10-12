@@ -10,7 +10,10 @@ import type {
 export class ProviderUsageError extends Error {
     readonly usage: readonly ReviewUsageObservation[];
 
-    constructor(message: string, usage: readonly ReviewUsageObservation[] = []) {
+    constructor(
+        message: string,
+        usage: readonly ReviewUsageObservation[] = [],
+    ) {
         super(message);
         this.name = "ProviderUsageError";
         this.usage = usage;
@@ -44,7 +47,8 @@ export class RequestBodyLimitError extends ProviderUsageError {
  */
 export const decisionInputHash = (input: DecisionInput) => {
     const serialized = JSON.stringify(input);
-    if (serialized === undefined) throw new Error("Review input could not be serialized.");
+    if (serialized === undefined)
+        throw new Error("Review input could not be serialized.");
     return createHash("sha256").update(serialized, "utf8").digest("hex");
 };
 
@@ -61,7 +65,10 @@ export const validateDecisionResponse = (
     response: unknown,
     expectedIds: readonly string[],
 ) => {
-    if (expectedIds.length === 0 || new Set(expectedIds).size !== expectedIds.length) {
+    if (
+        expectedIds.length === 0 ||
+        new Set(expectedIds).size !== expectedIds.length
+    ) {
         throw new Error("Review question IDs must be nonempty and unique.");
     }
     if (!isRecord(response) || !isRecord(response["answers"])) {
@@ -87,7 +94,9 @@ export const validateDecisionResponse = (
             probability < 0 ||
             probability > 1
         ) {
-            throw new Error("Review response contains an invalid Noul probability.");
+            throw new Error(
+                "Review response contains an invalid Noul probability.",
+            );
         }
         return [id, { noul: probability }] as const;
     });

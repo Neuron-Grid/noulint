@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test";
-
+import type {
+    AuditAggregatedResult,
+    AuditRequestEvidence,
+} from "@/src/review/audit.ts";
 import {
     createAuditCertificate,
     createAuditPlan,
     obligationsForInput,
     validateCoreRanges,
-} from "@/src/review/audit.ts";
-import type {
-    AuditAggregatedResult,
-    AuditRequestEvidence,
 } from "@/src/review/audit.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type {
@@ -38,7 +37,9 @@ const sourceFile = (
 ): ReviewFileContext => ({ path, content, truncated });
 
 const projectInput = (
-    sourceContext: ReviewFileContext[] = [sourceFile("src/a.ts", "export const a = 1;\n")],
+    sourceContext: ReviewFileContext[] = [
+        sourceFile("src/a.ts", "export const a = 1;\n"),
+    ],
 ): ReviewInput => {
     const paths = sourceContext.map((file) => file.path);
     return {
@@ -60,7 +61,9 @@ const projectInput = (
 };
 
 const diffInput = (
-    sourceContext: ReviewFileContext[] = [sourceFile("src/a.ts", "export const a = 1;\n")],
+    sourceContext: ReviewFileContext[] = [
+        sourceFile("src/a.ts", "export const a = 1;\n"),
+    ],
 ): ReviewInput => {
     const paths = sourceContext.map((file) => file.path);
     return {
@@ -125,7 +128,8 @@ test("audit plans snapshot UTF-8 bytes and deep-freeze an independent input clon
             role: "core",
             path: "src/unicode.ts",
             byteLength: 5,
-            contentHash: "e8dc2a340f12458667ac180ee0171fcd4545c708e884d95069a2fc72e2221ce8",
+            contentHash:
+                "e8dc2a340f12458667ac180ee0171fcd4545c708e884d95069a2fc72e2221ce8",
             ranges: [{ start: 0, end: 5 }],
         },
     ]);
@@ -179,10 +183,14 @@ test("rule manifest hashes include source applicability and question criteria", 
     const changedRulePlan = createAuditPlan(projectInput(), changedQuestions);
 
     expect(diffPlan.ruleManifestHash).not.toBe(projectPlan.ruleManifestHash);
-    expect(changedRulePlan.ruleManifestHash).not.toBe(projectPlan.ruleManifestHash);
+    expect(changedRulePlan.ruleManifestHash).not.toBe(
+        projectPlan.ruleManifestHash,
+    );
     expect(projectPlan.rules.map(({ version }) => version)).toEqual([1, 1]);
     expect(projectPlan.rules[1]?.ruleHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(changedRulePlan.rules[1]?.ruleHash).not.toBe(projectPlan.rules[1]?.ruleHash);
+    expect(changedRulePlan.rules[1]?.ruleHash).not.toBe(
+        projectPlan.rules[1]?.ruleHash,
+    );
 });
 
 test("project plans fix every file-rule obligation and requests discharge only exact subsets", () => {
@@ -198,7 +206,9 @@ test("project plans fix every file-rule obligation and requests discharge only e
     const questions = createQuestions();
     const plan = createAuditPlan(input, questions);
     const firstFile = only(plan.snapshot.files);
-    const secondFile = plan.snapshot.files.find((file) => file.path === "src/b.ts");
+    const secondFile = plan.snapshot.files.find(
+        (file) => file.path === "src/b.ts",
+    );
     if (secondFile === undefined) {
         throw new Error("Missing expected snapshot file.");
     }
@@ -209,9 +219,14 @@ test("project plans fix every file-rule obligation and requests discharge only e
         reviewablePaths: ["src/b.ts"],
     };
 
-    expect(plan.snapshot.files.map(({ role }) => role)).toEqual(["core", "core"]);
+    expect(plan.snapshot.files.map(({ role }) => role)).toEqual([
+        "core",
+        "core",
+    ]);
     expect(plan.obligations).toHaveLength(4);
-    expect(plan.obligations.map(({ scopeId, ruleId }) => [scopeId, ruleId])).toEqual([
+    expect(
+        plan.obligations.map(({ scopeId, ruleId }) => [scopeId, ruleId]),
+    ).toEqual([
         [firstFile.scopeId, "F01"],
         [firstFile.scopeId, "F02"],
         [secondFile.scopeId, "F01"],
@@ -249,14 +264,18 @@ test("explicit question scopes create only their file obligations and enter the 
     );
 
     expect(plan.ruleScopes).toEqual(ruleScopes);
-    expect(plan.obligations.map(({ scopeId, ruleId }) => [
-        pathByScopeId.get(scopeId),
-        ruleId,
-    ])).toEqual([
+    expect(
+        plan.obligations.map(({ scopeId, ruleId }) => [
+            pathByScopeId.get(scopeId),
+            ruleId,
+        ]),
+    ).toEqual([
         ["src/a.ts", "F01"],
         ["src/b.ts", "F02"],
     ]);
-    expect(obligationsForInput(plan, input, questions)).toEqual(completeIds(plan));
+    expect(obligationsForInput(plan, input, questions)).toEqual(
+        completeIds(plan),
+    );
     expect(reversedPlan.auditPlanHash).not.toBe(plan.auditPlanHash);
     expect(certificate.ruleScopes).toEqual(ruleScopes);
 });
@@ -290,14 +309,18 @@ test("explicit diff question scopes identify the diff core", () => {
     const plan = createAuditPlan(input, questions, ruleScopes);
 
     expect(plan.ruleScopes).toEqual(ruleScopes);
-    expect(plan.obligations.map(({ scopeId, ruleId }) => [scopeId, ruleId])).toEqual([
+    expect(
+        plan.obligations.map(({ scopeId, ruleId }) => [scopeId, ruleId]),
+    ).toEqual([
         ["diff", "F01"],
         ["diff", "F02"],
     ]);
-    expect(() => createAuditPlan(input, questions, {
-        F01: ["src/a.ts"],
-        F02: ["diff"],
-    })).toThrow(/Audit rule-manifest failed/);
+    expect(() =>
+        createAuditPlan(input, questions, {
+            F01: ["src/a.ts"],
+            F02: ["diff"],
+        }),
+    ).toThrow(/Audit rule-manifest failed/);
 });
 
 test("request scopes reject changed content, foreign paths, and duplicate paths", () => {
@@ -334,7 +357,9 @@ test("request scopes reject changed content, foreign paths, and duplicate paths"
 });
 
 test("diff plans track context files but create obligations for the diff scope", () => {
-    const input = diffInput([sourceFile("src/context.ts", "export const context = true;\n")]);
+    const input = diffInput([
+        sourceFile("src/context.ts", "export const context = true;\n"),
+    ]);
     const questions = createQuestions();
     const plan = createAuditPlan(input, questions);
     const obligations = obligationsForInput(plan, input, questions);
@@ -347,7 +372,9 @@ test("diff plans track context files but create obligations for the diff scope",
         role: "core",
         scopeId: "diff",
     });
-    expect(plan.obligations.map(({ scopeId, ruleId }) => [scopeId, ruleId])).toEqual([
+    expect(
+        plan.obligations.map(({ scopeId, ruleId }) => [scopeId, ruleId]),
+    ).toEqual([
         ["diff", "F01"],
         ["diff", "F02"],
     ]);
@@ -355,7 +382,9 @@ test("diff plans track context files but create obligations for the diff scope",
 });
 
 test("diff plans require complete context while allowing an empty context", () => {
-    const input = diffInput([sourceFile("src/context.ts", "export const context = true;\n")]);
+    const input = diffInput([
+        sourceFile("src/context.ts", "export const context = true;\n"),
+    ]);
     const questions = createQuestions();
     const plan = createAuditPlan(input, questions);
     const missingContext = { ...input, reviewablePaths: [] };
@@ -381,26 +410,37 @@ test("range validation covers UTF-8 byte ranges, allows overlapping context, and
     ]);
     validateCoreRanges(0, [{ start: 0, end: 0 }]);
 
-    expect(() => validateCoreRanges(5, [
-        { start: 0, end: 2 },
-        { start: 3, end: 5 },
-    ])).toThrow(/Audit ranges failed/);
-    expect(() => validateCoreRanges(5, [
-        { start: 0, end: 3 },
-        { start: 0, end: 3 },
-        { start: 3, end: 5 },
-    ])).toThrow(/Audit ranges failed/);
-    expect(() => validateCoreRanges(0, [
-        { start: 0, end: 0 },
-        { start: 0, end: 0 },
-    ])).toThrow(/Audit ranges failed/);
+    expect(() =>
+        validateCoreRanges(5, [
+            { start: 0, end: 2 },
+            { start: 3, end: 5 },
+        ]),
+    ).toThrow(/Audit ranges failed/);
+    expect(() =>
+        validateCoreRanges(5, [
+            { start: 0, end: 3 },
+            { start: 0, end: 3 },
+            { start: 3, end: 5 },
+        ]),
+    ).toThrow(/Audit ranges failed/);
+    expect(() =>
+        validateCoreRanges(0, [
+            { start: 0, end: 0 },
+            { start: 0, end: 0 },
+        ]),
+    ).toThrow(/Audit ranges failed/);
 });
 
 test("plans reject truncated, unsupported, and empty audit sources without echoing source text", () => {
     const privateMarker = "PRIVATE_SOURCE_MARKER";
-    const truncated = projectInput([sourceFile("secret.ts", privateMarker, true)]);
+    const truncated = projectInput([
+        sourceFile("secret.ts", privateMarker, true),
+    ]);
     const unsupported = projectInput();
-    unsupported.skippedUnsupported.push({ path: "secret-link.ts", reason: "symbolic-link" });
+    unsupported.skippedUnsupported.push({
+        path: "secret-link.ts",
+        reason: "symbolic-link",
+    });
 
     for (const input of [truncated, unsupported]) {
         try {
@@ -416,9 +456,9 @@ test("plans reject truncated, unsupported, and empty audit sources without echoi
     expect(() => createAuditPlan(projectInput([]), createQuestions())).toThrow(
         /Audit snapshot failed/,
     );
-    expect(() => createAuditPlan({ ...diffInput(), diff: "" }, createQuestions())).toThrow(
-        /Audit snapshot failed/,
-    );
+    expect(() =>
+        createAuditPlan({ ...diffInput(), diff: "" }, createQuestions()),
+    ).toThrow(/Audit snapshot failed/);
 });
 
 test("a missing question batch cannot silently reduce request obligations", () => {
@@ -426,15 +466,18 @@ test("a missing question batch cannot silently reduce request obligations", () =
     const questions = createQuestions();
     const plan = createAuditPlan(input, questions);
 
-    expect(() => obligationsForInput(plan, input, { F01: questions["F01"]! })).toThrow(
-        /Audit rule-manifest failed/,
-    );
+    expect(() =>
+        obligationsForInput(plan, input, { F01: questions["F01"]! }),
+    ).toThrow(/Audit rule-manifest failed/);
 });
 
 test("a complete certificate records both exact sets and verified request evidence without source data", () => {
-    const input = projectInput([sourceFile("private/path.ts", "PRIVATE_SOURCE_MARKER")]);
+    const input = projectInput([
+        sourceFile("private/path.ts", "PRIVATE_SOURCE_MARKER"),
+    ]);
     const questions = createQuestions();
-    questions["F01"]!.instructions = "Check the first rule. PRIVATE_SOURCE_MARKER";
+    questions["F01"]!.instructions =
+        "Check the first rule. PRIVATE_SOURCE_MARKER";
     const plan = createAuditPlan(input, questions);
     const ids = completeIds(plan);
     const requests = [
@@ -444,8 +487,18 @@ test("a complete certificate records both exact sets and verified request eviden
         ]),
         {
             ...evidenceFor(ids.slice(1), [
-                { stage: "actual", kind: "evaluation", inputTokens: 12, outputTokens: 4 },
-                { stage: "actual-final", kind: "integrity", inputTokens: 12, outputTokens: 4 },
+                {
+                    stage: "actual",
+                    kind: "evaluation",
+                    inputTokens: 12,
+                    outputTokens: 4,
+                },
+                {
+                    stage: "actual-final",
+                    kind: "integrity",
+                    inputTokens: 12,
+                    outputTokens: 4,
+                },
                 { stage: "actual-1", kind: "integrity", status: 413 },
             ]),
             method: "cloudflare-clef-usage-plateau-v1",
@@ -498,19 +551,28 @@ test("a complete certificate records both exact sets and verified request eviden
     expect(certificate.aggregated).toEqual([...ids].sort());
     expect(certificate.aggregatedResults).toEqual(resultRecords);
     expect(certificate.aggregationHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(() => createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        [{
-            ...evidenceFor(ids, [
-                { stage: "actual", kind: "evaluation", inputTokens: 12, outputTokens: 4 },
-                { stage: "actual-1", status: 413 },
-            ]),
-            method: "cloudflare-clef-usage-plateau-v1",
-        }],
-        resultRecords,
-    )).toThrow(/Audit request-evidence failed/);
+    expect(() =>
+        createAuditCertificate(
+            plan,
+            ids,
+            ids,
+            [
+                {
+                    ...evidenceFor(ids, [
+                        {
+                            stage: "actual",
+                            kind: "evaluation",
+                            inputTokens: 12,
+                            outputTokens: 4,
+                        },
+                        { stage: "actual-1", status: 413 },
+                    ]),
+                    method: "cloudflare-clef-usage-plateau-v1",
+                },
+            ],
+            resultRecords,
+        ),
+    ).toThrow(/Audit request-evidence failed/);
     const reorderedCertificate = createAuditCertificate(
         plan,
         ids,
@@ -518,7 +580,9 @@ test("a complete certificate records both exact sets and verified request eviden
         requests,
         resultRecords,
     );
-    expect(reorderedCertificate.aggregationHash).toBe(certificate.aggregationHash);
+    expect(reorderedCertificate.aggregationHash).toBe(
+        certificate.aggregationHash,
+    );
     const changedResultRecords = resultRecords.map((record, index) =>
         index === 0 ? { ...record, probability: 0.25 } : record,
     );
@@ -529,7 +593,9 @@ test("a complete certificate records both exact sets and verified request eviden
         requests,
         changedResultRecords,
     );
-    expect(changedResultCertificate.aggregationHash).not.toBe(certificate.aggregationHash);
+    expect(changedResultCertificate.aggregationHash).not.toBe(
+        certificate.aggregationHash,
+    );
     expect(JSON.stringify(certificate)).not.toContain("PRIVATE_SOURCE_MARKER");
     expect(JSON.stringify(certificate)).toContain("private/path.ts");
     expect(certificate.requests).not.toBe(requests);
@@ -537,7 +603,9 @@ test("a complete certificate records both exact sets and verified request eviden
     expect(Object.isFrozen(certificate.requests[0]?.obligationIds)).toBe(true);
     expect(certificate.requests[0]?.requestHash).toBe("d".repeat(64));
     expect(certificate.requests[0]?.questionSetHash).toBe("b".repeat(64));
-    expect(certificate.requests[0]?.questionSetHash).not.toBe(plan.ruleManifestHash);
+    expect(certificate.requests[0]?.questionSetHash).not.toBe(
+        plan.ruleManifestHash,
+    );
     expect(certificate.requests[1]?.questionSetHash).toBe("c".repeat(64));
 });
 
@@ -552,15 +620,15 @@ test("evaluation rejects a missing rule obligation, duplicate IDs, and unknown I
     ];
 
     for (const evaluated of invalidSets) {
-        expect(() => createAuditCertificate(
-            plan,
-            evaluated,
-            ids,
-            request,
-            aggregatedResultsFor(ids),
-        )).toThrow(
-            /Audit evaluation failed/,
-        );
+        expect(() =>
+            createAuditCertificate(
+                plan,
+                evaluated,
+                ids,
+                request,
+                aggregatedResultsFor(ids),
+            ),
+        ).toThrow(/Audit evaluation failed/);
     }
 });
 
@@ -575,15 +643,15 @@ test("aggregation rejects missing, duplicate, and unknown obligation IDs", () =>
     ];
 
     for (const aggregated of invalidSets) {
-        expect(() => createAuditCertificate(
-            plan,
-            ids,
-            aggregated,
-            request,
-            aggregatedResultsFor(ids),
-        )).toThrow(
-            /Audit aggregation failed/,
-        );
+        expect(() =>
+            createAuditCertificate(
+                plan,
+                ids,
+                aggregated,
+                request,
+                aggregatedResultsFor(ids),
+            ),
+        ).toThrow(/Audit aggregation failed/);
     }
 });
 
@@ -594,7 +662,10 @@ test("aggregated result records require exact IDs, valid probabilities, and matc
     const invalidResults = [
         results.slice(1),
         [...results, only(results)],
-        [{ ...only(results), obligationId: "unknown-obligation" }, ...results.slice(1)],
+        [
+            { ...only(results), obligationId: "unknown-obligation" },
+            ...results.slice(1),
+        ],
         results.map((result, index) =>
             index === 0 ? { ...result, probability: -0.01 } : result,
         ),
@@ -613,13 +684,9 @@ test("aggregated result records require exact IDs, valid probabilities, and matc
     const requests = [evidenceFor(ids)];
 
     for (const aggregatedResults of invalidResults) {
-        expect(() => createAuditCertificate(
-            plan,
-            ids,
-            ids,
-            requests,
-            aggregatedResults,
-        )).toThrow(/Audit aggregation failed/);
+        expect(() =>
+            createAuditCertificate(plan, ids, ids, requests, aggregatedResults),
+        ).toThrow(/Audit aggregation failed/);
     }
 });
 
@@ -627,44 +694,52 @@ test("request evidence must have hash-shaped hashes and verified request records
     const plan = createAuditPlan(projectInput(), createQuestions());
     const ids = completeIds(plan);
 
-    expect(() => createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        [],
-        aggregatedResultsFor(ids),
-    )).toThrow(/Audit request-evidence failed/);
-    expect(() => createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        [{ ...evidenceFor(ids), requestHash: "not-a-hash" }],
-        aggregatedResultsFor(ids),
-    )).toThrow(/Audit request-evidence failed/);
-    expect(() => createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        [{ ...evidenceFor(ids), questionSetHash: "not-a-hash" }],
-        aggregatedResultsFor(ids),
-    )).toThrow(/Audit request-evidence failed/);
-    expect(createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        [evidenceFor(ids)],
-        aggregatedResultsFor(ids),
-    ).requests[0]?.questionSetHash).toBe("b".repeat(64));
-    expect(() => createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        [{
-            ...evidenceFor(ids, [{ stage: "calibration-overflow", status: 600 }]),
-            method: "cloudflare-clef-usage-plateau-v1",
-        }],
-        aggregatedResultsFor(ids),
-    )).toThrow(/Audit request-evidence failed/);
+    expect(() =>
+        createAuditCertificate(plan, ids, ids, [], aggregatedResultsFor(ids)),
+    ).toThrow(/Audit request-evidence failed/);
+    expect(() =>
+        createAuditCertificate(
+            plan,
+            ids,
+            ids,
+            [{ ...evidenceFor(ids), requestHash: "not-a-hash" }],
+            aggregatedResultsFor(ids),
+        ),
+    ).toThrow(/Audit request-evidence failed/);
+    expect(() =>
+        createAuditCertificate(
+            plan,
+            ids,
+            ids,
+            [{ ...evidenceFor(ids), questionSetHash: "not-a-hash" }],
+            aggregatedResultsFor(ids),
+        ),
+    ).toThrow(/Audit request-evidence failed/);
+    expect(
+        createAuditCertificate(
+            plan,
+            ids,
+            ids,
+            [evidenceFor(ids)],
+            aggregatedResultsFor(ids),
+        ).requests[0]?.questionSetHash,
+    ).toBe("b".repeat(64));
+    expect(() =>
+        createAuditCertificate(
+            plan,
+            ids,
+            ids,
+            [
+                {
+                    ...evidenceFor(ids, [
+                        { stage: "calibration-overflow", status: 600 },
+                    ]),
+                    method: "cloudflare-clef-usage-plateau-v1",
+                },
+            ],
+            aggregatedResultsFor(ids),
+        ),
+    ).toThrow(/Audit request-evidence failed/);
 });
 
 test("request evidence rejects missing, duplicate, and unknown obligation IDs", () => {
@@ -677,15 +752,15 @@ test("request evidence rejects missing, duplicate, and unknown obligation IDs", 
     ];
 
     for (const requests of invalidRequests) {
-        expect(() => createAuditCertificate(
-            plan,
-            ids,
-            ids,
-            requests,
-            aggregatedResultsFor(ids),
-        )).toThrow(
-            /Audit request-evidence failed/,
-        );
+        expect(() =>
+            createAuditCertificate(
+                plan,
+                ids,
+                ids,
+                requests,
+                aggregatedResultsFor(ids),
+            ),
+        ).toThrow(/Audit request-evidence failed/);
     }
 });
 
@@ -693,15 +768,21 @@ test("request evidence rejects usage totals outside the safe integer range", () 
     const plan = createAuditPlan(projectInput(), createQuestions());
     const ids = completeIds(plan);
     const request = evidenceFor(ids, [
-        { stage: "actual-1", inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 0 },
+        {
+            stage: "actual-1",
+            inputTokens: Number.MAX_SAFE_INTEGER,
+            outputTokens: 0,
+        },
         { stage: "probe-only-1", inputTokens: 1, outputTokens: 0 },
     ]);
 
-    expect(() => createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        [request],
-        aggregatedResultsFor(ids),
-    )).toThrow(/Audit request-evidence failed/);
+    expect(() =>
+        createAuditCertificate(
+            plan,
+            ids,
+            ids,
+            [request],
+            aggregatedResultsFor(ids),
+        ),
+    ).toThrow(/Audit request-evidence failed/);
 });

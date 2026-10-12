@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import {
+    assessSystemOneRequestBudget,
     getModelCapabilities,
     summarizeSystemOneUsage,
 } from "@/src/review/capabilities.ts";
@@ -87,6 +88,44 @@ test("local input budgets reject oversized data before HTTP and expose the docum
         ).rejects.toBeInstanceOf(SystemOneInputLimitError);
         expect(transport.requests).toHaveLength(0);
     }
+});
+
+test("request budgets measure UTF-8 bytes before applying admission limits", () => {
+    const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
+    const request: SystemOneRequest = {
+        state: "雪",
+        questions: {
+            v: {
+                type: "noul",
+                instructions: "check",
+                criteria: { true: "yes", false: "no" },
+            },
+        },
+    };
+    expect(assessSystemOneRequestBudget(request, binding)).toEqual({
+        admitted: true,
+        requestBytes: 132,
+        inputBytes: 111,
+        statePlusLongestQuestionBytes: 80,
+        maxInputBytes: 48_000,
+        maxBodyBytes: 1_048_576,
+        reasons: [],
+    });
+    expect(
+        assessSystemOneRequestBudget(request, {
+            ...binding,
+            capabilities: {
+                ...binding.capabilities,
+                maxInputBytes: 110,
+                maxBodyBytes: 131,
+            },
+        }),
+    ).toMatchObject({
+        admitted: false,
+        requestBytes: 132,
+        inputBytes: 111,
+        reasons: ["input-byte-budget", "body-limit"],
+    });
 });
 
 test("provider-model bindings fail closed for a mismatched capability request", async () => {

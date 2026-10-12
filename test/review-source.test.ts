@@ -10,6 +10,7 @@ import {
 import { join } from "node:path";
 import { buildLocationCandidates } from "@/src/review/locations.ts";
 import { runReview } from "@/src/review/review.ts";
+import { collectUnanchoredDiffPaths } from "@/src/review/source/git.ts";
 import { collectReviewInput } from "@/src/review/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
@@ -480,6 +481,19 @@ test("details capture textconv provenance without changing the reviewed diff or 
                 unsupported: true,
             });
         }
+    });
+});
+
+test("diff anchoring uses the supplied external-driver setting without ambient environment reads", () => {
+    withTemporaryRepository((cwd) => {
+        const paths = ["tracked.ts"];
+        expect(collectUnanchoredDiffPaths(cwd, paths, undefined)).toEqual([]);
+        expect(collectUnanchoredDiffPaths(cwd, paths, "true")).toEqual([
+            "tracked.ts",
+        ]);
+        expect(collectUnanchoredDiffPaths(cwd, paths, "")).toEqual([
+            "tracked.ts",
+        ]);
     });
 });
 

@@ -1,23 +1,23 @@
 import { analyzeReviewResult } from "@/src/review/analysis.ts";
 import { reviewUsageForResult, totalReviewUsage } from "@/src/review/usage.ts";
 import type { ReviewRow } from "@/src/type/review/analysis.ts";
-import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
-import type {
-    ReviewResult,
-    ReviewUsageBreakdown,
-    ReviewUsageTotals,
-} from "@/src/type/review/result.ts";
-import type {
-    PartitionCounts,
-    ReviewReport,
-    ReviewReportLine,
-} from "@/src/type/review/report.ts";
 import type {
     ReviewDetailResult,
     ReviewDetailSelection,
     ReviewDetailTarget,
     ReviewLocation,
 } from "@/src/type/review/details.ts";
+import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
+import type {
+    PartitionCounts,
+    ReviewReport,
+    ReviewReportLine,
+} from "@/src/type/review/report.ts";
+import type {
+    ReviewResult,
+    ReviewUsageBreakdown,
+    ReviewUsageTotals,
+} from "@/src/type/review/result.ts";
 
 export type { ReviewOutputChannel } from "@/src/type/review/analysis.ts";
 export type {
@@ -40,17 +40,18 @@ export const buildReviewUsageLines = (
     scope: "review" | "overall" = "review",
 ) => {
     const total = totalReviewUsage(usage);
-    const labels = scope === "overall"
-        ? {
-              evaluation: "Overall evaluation usage",
-              integrity: "Overall integrity/conformance usage",
-              total: "Overall total provider usage",
-          }
-        : {
-              evaluation: "Evaluation usage",
-              integrity: "Integrity/conformance usage",
-              total: "Total provider usage",
-          };
+    const labels =
+        scope === "overall"
+            ? {
+                  evaluation: "Overall evaluation usage",
+                  integrity: "Overall integrity/conformance usage",
+                  total: "Overall total provider usage",
+              }
+            : {
+                  evaluation: "Evaluation usage",
+                  integrity: "Integrity/conformance usage",
+                  total: "Total provider usage",
+              };
     return [
         {
             channel: "log",
@@ -67,10 +68,11 @@ export const buildReviewUsageLines = (
     ] satisfies ReviewReportLine[];
 };
 
-const formatReviewSummary = (result: ReviewResult) => [
-    { channel: "log", message: `Model: ${result.model}` },
-    ...buildReviewUsageLines(reviewUsageForResult(result)),
-] satisfies ReviewReportLine[];
+const formatReviewSummary = (result: ReviewResult) =>
+    [
+        { channel: "log", message: `Model: ${result.model}` },
+        ...buildReviewUsageLines(reviewUsageForResult(result)),
+    ] satisfies ReviewReportLine[];
 
 export const buildReviewReport = (result: ReviewResult) => {
     const analysis = analyzeReviewResult(result);
@@ -142,26 +144,25 @@ const formatLocationBasis = (
     }
 };
 
-const formatLocation = (
-    target: ReviewDetailTarget,
-    location: ReviewLocation,
-) => ({
-    channel: "log",
-    message: `Related candidate: ${JSON.stringify(location.path)}:${location.startLine}-${location.endLine} (${formatLocationBasis(target.scope.input.source, location.side)})`,
-} satisfies ReviewReportLine);
+const formatLocation = (target: ReviewDetailTarget, location: ReviewLocation) =>
+    ({
+        channel: "log",
+        message: `Related candidate: ${JSON.stringify(location.path)}:${location.startLine}-${location.endLine} (${formatLocationBasis(target.scope.input.source, location.side)})`,
+    }) satisfies ReviewReportLine;
 
 const formatLocalResult = (
     target: ReviewDetailTarget,
     localResult: ReviewDetailResult["locations"][number],
-) => [
-    ...localResult.candidate.locations.map((location) =>
-        formatLocation(target, location),
-    ),
-    {
-        channel: "log",
-        message: `  Local result: ${localResult.status}; p=${localResult.probability.toFixed(3)}`,
-    },
-] satisfies ReviewReportLine[];
+) =>
+    [
+        ...localResult.candidate.locations.map((location) =>
+            formatLocation(target, location),
+        ),
+        {
+            channel: "log",
+            message: `  Local result: ${localResult.status}; p=${localResult.probability.toFixed(3)}`,
+        },
+    ] satisfies ReviewReportLine[];
 
 const formatDetailStatus = (
     detail: ReviewDetailResult,

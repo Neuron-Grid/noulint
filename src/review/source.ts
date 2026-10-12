@@ -104,7 +104,11 @@ export const collectReviewInput = (
         ? {
               unanchoredDiffPaths: strictUtf8
                   ? []
-                  : collectUnanchoredDiffPaths(root, changedPaths),
+                  : collectUnanchoredDiffPaths(
+                        root,
+                        changedPaths,
+                        process.env["GIT_EXTERNAL_DIFF"],
+                    ),
           }
         : {};
 

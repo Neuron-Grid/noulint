@@ -20,6 +20,7 @@ import type {
 
 export { classify } from "@/src/review/analysis.ts";
 export type { ReviewOutcome, ReviewStatus } from "@/src/type/review/outcome.ts";
+export type { ReviewOutput } from "@/src/type/review/report.ts";
 export type {
     ReviewResult,
     ReviewUsageBreakdown,
@@ -27,7 +28,6 @@ export type {
     ReviewUsageObservation,
     ReviewUsageTotals,
 } from "@/src/type/review/result.ts";
-export type { ReviewOutput } from "@/src/type/review/report.ts";
 
 const writeToConsole: ReviewOutput = ({ channel, message }) => {
     console[channel](message);

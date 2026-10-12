@@ -190,10 +190,11 @@ export const readDiff = (
 export const collectUnanchoredDiffPaths = (
     cwd: string,
     paths: readonly string[],
+    externalDiff: string | undefined,
 ) => {
     if (paths.length === 0) return [];
 
-    if (process.env["GIT_EXTERNAL_DIFF"] !== undefined) return [...paths];
+    if (externalDiff !== undefined) return [...paths];
     try {
         if (runGit(["config", "--get", "diff.external"], cwd).length > 0) {
             return [...paths];

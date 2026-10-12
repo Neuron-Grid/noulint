@@ -24,10 +24,15 @@ const createInput = (overrides: Partial<ReviewInput> = {}): ReviewInput => ({
 });
 
 test("project candidates cover 64 physical lines with a 48-line stride", () => {
-    const content = Array.from({ length: 65 }, (_, index) => `line${index + 1}`).join("\n");
+    const content = Array.from(
+        { length: 65 },
+        (_, index) => `line${index + 1}`,
+    ).join("\n");
     const coverage = buildLocationCandidates(
         createInput({
-            sourceContext: [{ path: "src/large.ts", content, truncated: false }],
+            sourceContext: [
+                { path: "src/large.ts", content, truncated: false },
+            ],
         }),
     );
 
@@ -69,7 +74,11 @@ test("project candidates preserve CRLF and do not invent trailing or empty-file 
     const coverage = buildLocationCandidates(
         createInput({
             sourceContext: [
-                { path: "crlf.ts", content: "first\r\nsecond\r\n", truncated: false },
+                {
+                    path: "crlf.ts",
+                    content: "first\r\nsecond\r\n",
+                    truncated: false,
+                },
                 { path: "tail.ts", content: "last line", truncated: false },
                 { path: "empty.ts", content: "", truncated: false },
             ],
@@ -111,7 +120,11 @@ test("truncated project source is unsupported without discarding complete files"
     const coverage = buildLocationCandidates(
         createInput({
             sourceContext: [
-                { path: "complete.ts", content: "const ready = true;\n", truncated: false },
+                {
+                    path: "complete.ts",
+                    content: "const ready = true;\n",
+                    truncated: false,
+                },
                 { path: "truncated.ts", content: "", truncated: true },
             ],
         }),
@@ -223,7 +236,11 @@ test("addition and deletion hunks omit locations on the absent side", () => {
         "",
     ].join("\n");
     const coverage = buildLocationCandidates(
-        createInput({ source: "staged", changedPaths: ["new.ts", "gone.ts"], diff }),
+        createInput({
+            source: "staged",
+            changedPaths: ["new.ts", "gone.ts"],
+            diff,
+        }),
     );
 
     expect(coverage).toEqual({
@@ -313,7 +330,12 @@ test("one-sided quoted paths decode and retain both rename locations", () => {
                 id: "c1",
                 locations: [
                     { path: "old.ts", side: "old", startLine: 1, endLine: 1 },
-                    { path: "new name.ts", side: "new", startLine: 1, endLine: 1 },
+                    {
+                        path: "new name.ts",
+                        side: "new",
+                        startLine: 1,
+                        endLine: 1,
+                    },
                 ],
                 content: "-before\n+after",
             },
@@ -453,16 +475,36 @@ test("malformed, binary, combined, external, and unlisted diff sections stay uns
             {
                 id: "c1",
                 locations: [
-                    { path: "valid-before.ts", side: "old", startLine: 1, endLine: 1 },
-                    { path: "valid-before.ts", side: "new", startLine: 1, endLine: 1 },
+                    {
+                        path: "valid-before.ts",
+                        side: "old",
+                        startLine: 1,
+                        endLine: 1,
+                    },
+                    {
+                        path: "valid-before.ts",
+                        side: "new",
+                        startLine: 1,
+                        endLine: 1,
+                    },
                 ],
                 content: "-before\n+after",
             },
             {
                 id: "c2",
                 locations: [
-                    { path: "valid-after.ts", side: "old", startLine: 2, endLine: 2 },
-                    { path: "valid-after.ts", side: "new", startLine: 2, endLine: 2 },
+                    {
+                        path: "valid-after.ts",
+                        side: "old",
+                        startLine: 2,
+                        endLine: 2,
+                    },
+                    {
+                        path: "valid-after.ts",
+                        side: "new",
+                        startLine: 2,
+                        endLine: 2,
+                    },
                 ],
                 content: "-before\n+after",
             },

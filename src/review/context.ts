@@ -43,7 +43,8 @@ export const buildSourceContext = (
 
         context.push({
             path: file.path,
-            content: decoder?.decode(file.content) ?? file.content.toString("utf8"),
+            content:
+                decoder?.decode(file.content) ?? file.content.toString("utf8"),
             truncated: false,
         });
         totalBytes += file.content.length;

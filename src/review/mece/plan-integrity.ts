@@ -1,12 +1,17 @@
 import { hashJson } from "@/src/review/audit/value.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
-import type { ContextPlan } from "@/src/review/context-plan.ts";
+
 import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
 import { assertContextPlansIntegrity } from "./context-plan-integrity.ts";
 import { exactSet, sortedUnique } from "./identifiers.ts";
 import { assignedPartitionIds } from "./partition-plan.ts";
-import { assertPartitionPlansIntegrity } from "./partition-plan-integrity.ts";
+import {
+    assertPartitionPlansIntegrity,
+    type LocatedPartition,
+} from "./partition-plan-integrity.ts";
 import type { MecePlan, MecePlannedRequest } from "./plan.ts";
+
+type ContextPlan = MecePlan["contextPlans"][number];
 
 const requestPayload = (plannedRequest: MecePlannedRequest) => {
     const { plannedRequestHash: _plannedRequestHash, ...payload } =
@@ -38,7 +43,7 @@ const planBody = (plan: MecePlan) => {
     return body;
 };
 
-export const assertPlanIntegrity = (plan: MecePlan) => {
+const assertManifestHashes = (plan: MecePlan) => {
     if (hashJson(planBody(plan)) !== plan.planHash) {
         throw new Error("MECE plan hash does not match its contents.");
     }
@@ -66,7 +71,9 @@ export const assertPlanIntegrity = (plan: MecePlan) => {
     ) {
         throw new Error("MECE plan manifests do not match their hashes.");
     }
+};
 
+const assertRuleManifestIntegrity = (plan: MecePlan) => {
     const rules = plan.ruleManifest.rules;
     const enabledRules = rules.filter(({ enabled }) => enabled);
     const disabledRules = rules
@@ -105,7 +112,9 @@ export const assertPlanIntegrity = (plan: MecePlan) => {
             );
         }
     }
+};
 
+const assertSourceManifestIntegrity = (plan: MecePlan) => {
     const expectedPaths = plan.sourceManifest.expectedSources;
     const actualPaths = plan.sourceManifest.actualSources.map(
         ({ path }) => path,
@@ -157,7 +166,12 @@ export const assertPlanIntegrity = (plan: MecePlan) => {
             "independent expected source universe",
         );
     }
+};
 
+const assertObligationCoverage = (plan: MecePlan) => {
+    const enabledRules = plan.ruleManifest.rules.filter(
+        ({ enabled }) => enabled,
+    );
     exactSet(
         enabledRules.map(({ questionId }) => questionId),
         plan.questionDefinitions.map(({ id }) => id),
@@ -174,105 +188,127 @@ export const assertPlanIntegrity = (plan: MecePlan) => {
         sortedUnique(plan.requests.flatMap(({ obligationIds: ids }) => ids)),
         "requests",
     );
+};
 
-    const contextByObligation = assertContextPlansIntegrity(
-        plan,
-        expectedPaths,
-        actualPaths,
+const assertRequestBinding = (
+    plan: MecePlan,
+    request: MecePlannedRequest,
+    contextByObligation: ReadonlyMap<string, ContextPlan>,
+    partitions: ReadonlyMap<string, LocatedPartition>,
+) => {
+    assertPlannedRequest(plan, request);
+    const recomputed = hashSystemOneRequest(
+        request.request,
+        plan.binding.modelId,
     );
-    const partitions = assertPartitionPlansIntegrity(plan, contextByObligation);
-    const askedByPartition = new Map<string, string[]>();
+    if (hashJson(recomputed) !== hashJson(request.hashes)) {
+        throw new Error(
+            "MECE request content does not match its recorded hashes.",
+        );
+    }
+    const contexts = request.obligationIds.map((id) =>
+        contextByObligation.get(id),
+    );
+    if (contexts.some((contextPlan) => contextPlan === undefined)) {
+        throw new Error("MECE request contains an unknown context plan.");
+    }
+    const includedContexts = contexts.filter(
+        (contextPlan): contextPlan is ContextPlan => contextPlan !== undefined,
+    );
+    exactSet(
+        includedContexts.map(({ id }) => id),
+        request.contextPlanIds,
+        "request context plan IDs",
+    );
+    const located = partitions.get(request.partitionId);
+    if (
+        located === undefined ||
+        located.partitionPlan.id !== request.partitionPlanId ||
+        request.scopeId !== located.partitionPlan.scopeId ||
+        !request.obligationIds.every((id) =>
+            located.partitionPlan.obligationIds.includes(id),
+        ) ||
+        request.id !==
+            `request:${hashJson({
+                planId: plan.id,
+                partitionPlanId: request.partitionPlanId,
+                partitionId: request.partitionId,
+                obligationIds: request.obligationIds,
+                contextPlanIds: request.contextPlanIds,
+            })}`
+    ) {
+        throw new Error(
+            "MECE request ID does not bind its partition and context plans.",
+        );
+    }
+    return { includedContexts, located };
+};
 
-    for (const request of plan.requests) {
-        assertPlannedRequest(plan, request);
-        const recomputed = hashSystemOneRequest(
-            request.request,
-            plan.binding.modelId,
-        );
-        if (hashJson(recomputed) !== hashJson(request.hashes)) {
-            throw new Error(
-                "MECE request content does not match its recorded hashes.",
-            );
-        }
-        const contexts = request.obligationIds.map((id) =>
-            contextByObligation.get(id),
-        );
-        if (contexts.some((contextPlan) => contextPlan === undefined)) {
-            throw new Error("MECE request contains an unknown context plan.");
-        }
-        const includedContexts = contexts.filter(
-            (contextPlan): contextPlan is ContextPlan =>
-                contextPlan !== undefined,
-        );
-        exactSet(
-            includedContexts.map(({ id }) => id),
-            request.contextPlanIds,
-            "request context plan IDs",
-        );
-        const located = partitions.get(request.partitionId);
+const assertRequestQuestions = (
+    request: MecePlannedRequest,
+    includedContexts: readonly ContextPlan[],
+    located: LocatedPartition,
+) => {
+    const questionIds = includedContexts.map(({ questionId }) => questionId);
+    exactSet(
+        questionIds,
+        Object.keys(request.request.questions),
+        "request question IDs",
+    );
+    for (const contextPlan of includedContexts) {
         if (
-            located === undefined ||
-            located.partitionPlan.id !== request.partitionPlanId ||
-            request.scopeId !== located.partitionPlan.scopeId ||
-            !request.obligationIds.every((id) =>
-                located.partitionPlan.obligationIds.includes(id),
-            ) ||
-            request.id !==
-                `request:${hashJson({
-                    planId: plan.id,
-                    partitionPlanId: request.partitionPlanId,
-                    partitionId: request.partitionId,
-                    obligationIds: request.obligationIds,
-                    contextPlanIds: request.contextPlanIds,
-                })}`
+            contextPlan.scopeId !== request.scopeId ||
+            located.partition.stateHash !== request.hashes.state ||
+            hashJson(contextPlan.request.questions[contextPlan.questionId]) !==
+                hashJson(request.request.questions[contextPlan.questionId])
         ) {
             throw new Error(
-                "MECE request ID does not bind its partition and context plans.",
+                "MECE request does not preserve its context-plan state and question.",
             );
         }
+    }
+};
+
+const assertRequestAdmission = (
+    request: MecePlannedRequest,
+    binding: MecePlan["binding"],
+    located: LocatedPartition,
+) => {
+    const budget = assessSystemOneRequestBudget(request.request, binding);
+    const expectedReasons = sortedUnique([
+        ...budget.reasons,
+        ...located.partitionPlan.reasons,
+    ]);
+    if (
+        hashJson(request.budget) !== hashJson(budget) ||
+        hashJson(request.reasons) !== hashJson(expectedReasons) ||
+        request.admitted !== (expectedReasons.length === 0)
+    ) {
+        throw new Error(
+            "MECE request admission does not match its context and budget.",
+        );
+    }
+};
+
+const assertRequestCoverage = (
+    plan: MecePlan,
+    contextByObligation: ReadonlyMap<string, ContextPlan>,
+    partitions: ReadonlyMap<string, LocatedPartition>,
+) => {
+    const askedByPartition = new Map<string, string[]>();
+    for (const request of plan.requests) {
+        const { includedContexts, located } = assertRequestBinding(
+            plan,
+            request,
+            contextByObligation,
+            partitions,
+        );
         askedByPartition.set(request.partitionId, [
             ...(askedByPartition.get(request.partitionId) ?? []),
             ...request.obligationIds,
         ]);
-        const questionIds = includedContexts.map(
-            ({ questionId }) => questionId,
-        );
-        exactSet(
-            questionIds,
-            Object.keys(request.request.questions),
-            "request question IDs",
-        );
-        for (const contextPlan of includedContexts) {
-            if (
-                contextPlan.scopeId !== request.scopeId ||
-                located.partition.stateHash !== request.hashes.state ||
-                hashJson(
-                    contextPlan.request.questions[contextPlan.questionId],
-                ) !==
-                    hashJson(request.request.questions[contextPlan.questionId])
-            ) {
-                throw new Error(
-                    "MECE request does not preserve its context-plan state and question.",
-                );
-            }
-        }
-        const budget = assessSystemOneRequestBudget(
-            request.request,
-            plan.binding,
-        );
-        const expectedReasons = sortedUnique([
-            ...budget.reasons,
-            ...located.partitionPlan.reasons,
-        ]);
-        if (
-            hashJson(request.budget) !== hashJson(budget) ||
-            hashJson(request.reasons) !== hashJson(expectedReasons) ||
-            request.admitted !== (expectedReasons.length === 0)
-        ) {
-            throw new Error(
-                "MECE request admission does not match its context and budget.",
-            );
-        }
+        assertRequestQuestions(request, includedContexts, located);
+        assertRequestAdmission(request, plan.binding, located);
     }
     for (const [partitionId, { partitionPlan }] of partitions) {
         const asked = askedByPartition.get(partitionId) ?? [];
@@ -291,4 +327,19 @@ export const assertPlanIntegrity = (plan: MecePlan) => {
             "partition request obligation IDs",
         );
     }
+};
+
+/** Verifies manifest, context, partition, and request invariants before evaluation or certification. */
+export const assertPlanIntegrity = (plan: MecePlan) => {
+    assertManifestHashes(plan);
+    assertRuleManifestIntegrity(plan);
+    assertSourceManifestIntegrity(plan);
+    assertObligationCoverage(plan);
+    const contextByObligation = assertContextPlansIntegrity(
+        plan,
+        plan.sourceManifest.expectedSources,
+        plan.sourceManifest.actualSources.map(({ path }) => path),
+    );
+    const partitions = assertPartitionPlansIntegrity(plan, contextByObligation);
+    assertRequestCoverage(plan, contextByObligation, partitions);
 };

@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { extractSourceDependencies } from "@/src/review/dependencies.ts";
-import { createMecePlan } from "@/src/review/mece.ts";
 import { assertPartitionContent } from "@/src/review/mece/partition-plan.ts";
+import { createMecePlan } from "@/src/review/mece.ts";
 import {
     type PartitionSource,
     packSourcePartitions,

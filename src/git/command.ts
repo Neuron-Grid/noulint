@@ -8,7 +8,6 @@ type GitExecError = {
     code?: string;
 };
 
-
 export const runGit: GitRunner = (args, cwd, input) => {
     try {
         return execFileSync("git", [...args], {

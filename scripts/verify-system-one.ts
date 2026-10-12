@@ -1,13 +1,14 @@
 import { resolveApiConfig } from "../src/config/api-config.ts";
-import { summarizeSystemOneUsage } from "../src/review/capabilities.ts";
 import {
     createSystemOneProvider,
+    resolveSystemOneBinding,
     resolveSystemOneSelection,
 } from "../src/review/provider-registry.ts";
 import {
     SystemOneInputLimitError,
     SystemOneProviderError,
 } from "../src/review/providers/system-one/core.ts";
+import { summarizeSystemOneUsage } from "../src/review/system-one-usage.ts";
 import type { Fetch } from "../src/type/review/request.ts";
 import type {
     SystemOneEvaluationContext,
@@ -52,13 +53,15 @@ if (modelId !== "jev" && !experimentalOptIn) {
     throw new Error("Cloudflare verification requires --experimental-opt-in.");
 }
 
+const providerId = modelId === "jev" ? "typesafe" : "cloudflare";
 const environment = {
     ...process.env,
-    NOULINT_PROVIDER: modelId === "jev" ? "typesafe" : "cloudflare",
+    NOULINT_PROVIDER: providerId,
     ...(modelId === "jev" ? {} : { NOULINT_CLOUDFLARE_MODEL: modelId }),
 };
 const configuration = resolveApiConfig(environment);
-let maxResponseBytes = 0;
+const maxResponseBytes = resolveSystemOneBinding(modelId, { providerId })
+    .capabilities.maxResponseBytes;
 const verificationFetch: Fetch = diagnose
     ? async (input, init) => {
           const response = await globalThis.fetch(input, init);
@@ -123,7 +126,6 @@ const context: SystemOneEvaluationContext = {
     ...(experimentalOptIn ? { experimentalOptIn: true } : {}),
 };
 const selection = resolveSystemOneSelection(providerOptions);
-maxResponseBytes = selection.capabilities.maxResponseBytes;
 
 if (runNormalProbe) {
     let unexpectedLocalRequests = 0;

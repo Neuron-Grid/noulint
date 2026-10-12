@@ -3,7 +3,7 @@ import {
     deepFreeze,
     hashJson,
 } from "@/src/review/audit/value.ts";
-import { summarizeSystemOneUsage } from "@/src/review/capabilities.ts";
+import { summarizeSystemOneUsage } from "@/src/review/system-one-usage.ts";
 import type {
     SystemOneProviderModelBinding,
     SystemOneUsageAttempt,

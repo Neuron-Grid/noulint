@@ -63,7 +63,9 @@ export const parseStrictJson = (text: string) => {
             return null;
         }
 
-        const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(index));
+        const number = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(
+            text.slice(index),
+        );
         if (number === null) throw invalidJson();
         index += number[0].length;
         const value = Number(number[0]);

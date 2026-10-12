@@ -1,10 +1,10 @@
-import type { ReviewOutcome, ReviewStatus } from "@/src/type/review/outcome.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
 import type {
     ReviewAnalysis,
     ReviewOutputChannel,
     ReviewRow,
 } from "@/src/type/review/analysis.ts";
+import type { ReviewOutcome, ReviewStatus } from "@/src/type/review/outcome.ts";
+import type { ReviewResult } from "@/src/type/review/result.ts";
 
 export type {
     ReviewAnalysis,
@@ -80,10 +80,7 @@ const buildClassifiedRows = (result: ReviewResult): ClassifiedReviewRow[] =>
                 blocksReview: classification.blocksReview,
             };
         })
-        .sort(
-            (left, right) =>
-                right.row.probability - left.row.probability,
-        );
+        .sort((left, right) => right.row.probability - left.row.probability);
 
 const buildReviewOutcome = (
     rows: readonly ClassifiedReviewRow[],

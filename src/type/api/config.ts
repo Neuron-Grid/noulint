@@ -1,6 +1,4 @@
-export type ApiKeyEnvironmentVariable =
-    | "NOULINT_API_KEY"
-    | "TYPESAFE_API_KEY";
+export type ApiKeyEnvironmentVariable = "NOULINT_API_KEY" | "TYPESAFE_API_KEY";
 
 export type ClefModel = "clef" | "clef-flash";
 

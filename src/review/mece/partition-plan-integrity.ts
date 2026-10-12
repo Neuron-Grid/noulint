@@ -3,9 +3,9 @@ import { verifyPartitionCoverage } from "@/src/review/partition.ts";
 import { contextPolicyFor } from "@/src/review/rules.ts";
 import { exactSet, sortedUnique } from "./identifiers.ts";
 import {
+    assignmentsFor,
     type ContextPartition,
     type ContextPartitionPlan,
-    assignmentsFor,
     coverageSourcesFor,
     dependencyCoverageFor,
     PARTITION_FAILURE_REASONS,

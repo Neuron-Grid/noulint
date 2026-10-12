@@ -8,7 +8,6 @@ type FileSystemError = {
     code?: string;
 };
 
-
 export const resolveGitRoot = (
     cwd: string,
     dependencies: GitRootDependencies,
