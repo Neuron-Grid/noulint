@@ -26,26 +26,30 @@ export type AuditRequestEvidence = ReviewDecisionEvidence & {
     obligationIds: readonly string[];
 };
 
+/** The first received identifier that is unknown or repeated, in received order. */
+const firstObligationIssue = (
+    expectedIds: ReadonlySet<string>,
+    received: readonly string[],
+) =>
+    received
+        .map((id, index) => {
+            if (!expectedIds.has(id))
+                return "an unknown obligation identifier was supplied.";
+            return received.indexOf(id) === index
+                ? null
+                : "an obligation identifier was supplied more than once.";
+        })
+        .find((issue) => issue !== null);
+
 const validateExactObligations = (
     expected: readonly AuditObligation[],
     received: readonly string[],
     phase: "evaluation" | "aggregation" | "request-evidence",
 ) => {
     const expectedIds = new Set(expected.map(({ id }) => id));
-    const receivedIds = new Set<string>();
-    for (const id of received) {
-        if (!expectedIds.has(id)) {
-            fail(phase, "an unknown obligation identifier was supplied.");
-        }
-        if (receivedIds.has(id)) {
-            fail(
-                phase,
-                "an obligation identifier was supplied more than once.",
-            );
-        }
-        receivedIds.add(id);
-    }
-    if (receivedIds.size !== expectedIds.size) {
+    const issue = firstObligationIssue(expectedIds, received);
+    if (issue !== undefined) fail(phase, issue);
+    if (new Set(received).size !== expectedIds.size) {
         fail(phase, "one or more planned obligations are missing.");
     }
 };
@@ -85,86 +89,115 @@ const validateAggregatedResults = (
     );
 };
 
+type UsageEntry = AuditRequestEvidence["usage"][number];
+
+const INVALID_USAGE = "request usage evidence is invalid.";
+
+const isHttpStatus = (status: number) =>
+    Number.isSafeInteger(status) &&
+    (status === 0 || status >= 100) &&
+    status <= 599;
+
+const isTokenCount = (count: number) =>
+    Number.isSafeInteger(count) && count >= 0;
+
+/** Copies one usage entry: a stage, an optional kind, and either an HTTP status or token counts. */
+const copyUsageEntry = (entry: UsageEntry): UsageEntry => {
+    if (
+        typeof entry.stage !== "string" ||
+        entry.stage.trim().length === 0 ||
+        (entry.kind !== undefined &&
+            entry.kind !== "evaluation" &&
+            entry.kind !== "integrity")
+    ) {
+        fail("request-evidence", INVALID_USAGE);
+    }
+    const common = {
+        stage: entry.stage,
+        ...(entry.kind === undefined ? {} : { kind: entry.kind }),
+    };
+    if ("status" in entry) {
+        if (
+            !isHttpStatus(entry.status) ||
+            "inputTokens" in entry ||
+            "outputTokens" in entry
+        ) {
+            fail("request-evidence", INVALID_USAGE);
+        }
+        return { ...common, status: entry.status };
+    }
+    if (!isTokenCount(entry.inputTokens) || !isTokenCount(entry.outputTokens)) {
+        fail("request-evidence", INVALID_USAGE);
+    }
+    return {
+        ...common,
+        inputTokens: entry.inputTokens,
+        outputTokens: entry.outputTokens,
+    };
+};
+
+const hasVerifiedIdentity = (request: AuditRequestEvidence) =>
+    validHash(request.requestHash) &&
+    validHash(request.sourceHash) &&
+    validHash(request.questionSetHash) &&
+    request.integrityStatus === "verified" &&
+    request.method.trim().length > 0 &&
+    request.obligationIds.length > 0;
+
+/** Copies one verified request with validated usage that identifies a safe adopted total. */
+const copyRequestEvidence = (
+    request: AuditRequestEvidence,
+): AuditRequestEvidence => {
+    if (!hasVerifiedIdentity(request)) {
+        fail(
+            "request-evidence",
+            "request evidence is incomplete or has invalid hashes.",
+        );
+    }
+    const usage = request.usage.map(copyUsageEntry);
+    try {
+        reviewUsageForEvidence({ usage });
+    } catch {
+        fail(
+            "request-evidence",
+            "request usage evidence cannot identify a safe adopted evaluation total.",
+        );
+    }
+    return {
+        requestHash: request.requestHash,
+        sourceHash: request.sourceHash,
+        questionSetHash: request.questionSetHash,
+        integrityStatus: request.integrityStatus,
+        method: request.method,
+        usage,
+        obligationIds: [...request.obligationIds],
+    };
+};
+
 const copyAndValidateEvidence = (requests: readonly AuditRequestEvidence[]) => {
     if (requests.length === 0) {
         fail("request-evidence", "at least one verified request is required.");
     }
+    return requests.map(copyRequestEvidence);
+};
 
-    return requests.map((request) => {
-        if (
-            !validHash(request.requestHash) ||
-            !validHash(request.sourceHash) ||
-            !validHash(request.questionSetHash) ||
-            request.integrityStatus !== "verified" ||
-            request.method.trim().length === 0 ||
-            request.obligationIds.length === 0
-        ) {
-            fail(
-                "request-evidence",
-                "request evidence is incomplete or has invalid hashes.",
-            );
-        }
-        const usage = request.usage.map((entry) => {
-            if (
-                typeof entry.stage !== "string" ||
-                entry.stage.trim().length === 0 ||
-                (entry.kind !== undefined &&
-                    entry.kind !== "evaluation" &&
-                    entry.kind !== "integrity")
-            ) {
-                fail("request-evidence", "request usage evidence is invalid.");
-            }
-            const common = {
-                stage: entry.stage,
-                ...(entry.kind === undefined ? {} : { kind: entry.kind }),
-            };
-            if ("status" in entry) {
-                if (
-                    !Number.isSafeInteger(entry.status) ||
-                    (entry.status !== 0 && entry.status < 100) ||
-                    entry.status > 599 ||
-                    "inputTokens" in entry ||
-                    "outputTokens" in entry
-                ) {
-                    fail(
-                        "request-evidence",
-                        "request usage evidence is invalid.",
-                    );
-                }
-                return { ...common, status: entry.status };
-            }
-            if (
-                !Number.isSafeInteger(entry.inputTokens) ||
-                entry.inputTokens < 0 ||
-                !Number.isSafeInteger(entry.outputTokens) ||
-                entry.outputTokens < 0
-            ) {
-                fail("request-evidence", "request usage evidence is invalid.");
-            }
-            return {
-                ...common,
-                inputTokens: entry.inputTokens,
-                outputTokens: entry.outputTokens,
-            };
-        });
-        try {
-            reviewUsageForEvidence({ usage });
-        } catch {
-            fail(
-                "request-evidence",
-                "request usage evidence cannot identify a safe adopted evaluation total.",
-            );
-        }
-        return {
-            requestHash: request.requestHash,
-            sourceHash: request.sourceHash,
-            questionSetHash: request.questionSetHash,
-            integrityStatus: request.integrityStatus,
-            method: request.method,
-            usage,
-            obligationIds: [...request.obligationIds],
-        } satisfies AuditRequestEvidence;
-    });
+/** The summed usage of every verified request; an unsafe total fails the request evidence. */
+const totalRequestUsage = (requests: readonly AuditRequestEvidence[]) => {
+    try {
+        return requests.reduce(
+            (total, request) =>
+                addReviewUsageBreakdowns(
+                    total,
+                    reviewUsageForEvidence(request),
+                ),
+            emptyReviewUsageBreakdown(),
+        );
+    } catch {
+        return fail(
+            "request-evidence",
+            "request usage totals exceed the safe integer range.",
+        );
+    }
 };
 
 /**
@@ -187,20 +220,7 @@ export const createAuditCertificate = (
         verifiedRequests.flatMap(({ obligationIds }) => obligationIds),
         "request-evidence",
     );
-    let usageBreakdown = emptyReviewUsageBreakdown();
-    try {
-        for (const request of verifiedRequests) {
-            usageBreakdown = addReviewUsageBreakdowns(
-                usageBreakdown,
-                reviewUsageForEvidence(request),
-            );
-        }
-    } catch {
-        fail(
-            "request-evidence",
-            "request usage totals exceed the safe integer range.",
-        );
-    }
+    const usageBreakdown = totalRequestUsage(verifiedRequests);
     const evaluatedIds = [...evaluated].sort(compareStrings);
     const aggregatedIds = [...aggregated].sort(compareStrings);
     const statuses = plan.obligations

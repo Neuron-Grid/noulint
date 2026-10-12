@@ -4,6 +4,8 @@ import type {
     ReviewFileIdentity,
     ReviewFileVersionIdentity,
 } from "@/src/type/review/files.ts";
+import type { ReviewOutput } from "@/src/type/review/report.ts";
+import type { Fetch } from "@/src/type/review/request.ts";
 
 export type ReviewSourceName = "diff" | "project" | "staged" | "working-tree";
 
@@ -111,4 +113,8 @@ export type ReviewOptions = ReviewConnectionOptions & {
     /** Optional new certificate bundle path; never overwritten. */
     certificatePath?: string;
     experimentalOptIn?: boolean;
+    /** Receives every report line; defaults to the matching console method. */
+    output?: ReviewOutput;
+    /** HTTP transport for provider requests; defaults to the global fetch. */
+    fetch?: Fetch;
 };

@@ -16,6 +16,7 @@ import type {
     SystemOneModelId,
     SystemOneProvider,
     SystemOneRequest,
+    SystemOneResult,
 } from "../src/type/review/system-one.ts";
 import {
     answerDiagnostics,
@@ -76,25 +77,50 @@ type VerificationRun = ReturnType<typeof parseArguments> & {
     context: SystemOneEvaluationContext;
 };
 
-/** In diagnose mode, logs only HTTP status and answer diagnostics for each response. */
+/** One check's JSON report, the channel it belongs on, and whether the check failed. */
+type CheckReport = {
+    channel: "log" | "error";
+    report: Record<string, unknown>;
+    failed: boolean;
+};
+
+type Output = { log: (line: string) => void; error: (line: string) => void };
+
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+const settle = async <T>(operation: () => Promise<T>): Promise<Settled<T>> => {
+    try {
+        return { ok: true, value: await operation() };
+    } catch (error) {
+        return { ok: false, error };
+    }
+};
+
+const errorName = (error: unknown) =>
+    error instanceof Error ? error.name : "UnknownError";
+
+const providerAttempts = (error: unknown) =>
+    error instanceof SystemOneProviderError ? error.usage : undefined;
+
+/** In diagnose mode, emits only the HTTP status and answer diagnostics for each response. */
 const diagnosticFetch =
-    (transport: Fetch, maxResponseBytes: number): Fetch =>
+    (
+        transport: Fetch,
+        maxResponseBytes: number,
+        emit: (line: string) => void,
+    ): Fetch =>
     async (input, init) => {
         const response = await transport(input, init);
-        if (response.ok) {
-            const body = await readBoundedJson(
-                response.clone(),
-                maxResponseBytes,
-            );
-            console.log(
-                JSON.stringify({
-                    httpStatus: response.status,
-                    answers: answerDiagnostics(body, init),
-                }),
-            );
-        } else {
-            console.log(JSON.stringify({ httpStatus: response.status }));
-        }
+        const diagnostic = response.ok
+            ? {
+                  httpStatus: response.status,
+                  answers: answerDiagnostics(
+                      await readBoundedJson(response.clone(), maxResponseBytes),
+                      init,
+                  ),
+              }
+            : { httpStatus: response.status };
+        emit(JSON.stringify(diagnostic));
         return response;
     };
 
@@ -123,277 +149,336 @@ const VERIFICATION_REQUEST: SystemOneRequest = {
         },
     },
 };
-/** An oversized request must be rejected locally before any HTTP request. */
-const runLocalInvalidCheck = async (run: VerificationRun) => {
-    let unexpectedLocalRequests = 0;
-    const localOnlyFetch: Fetch = async () => {
-        unexpectedLocalRequests += 1;
+
+/** Provider options for a local-only check: placeholder credentials and the given transport. */
+const localProviderOptions = (run: VerificationRun, fetch: Fetch) => {
+    const apiUrl = run.configuration.apiUrl;
+    return run.modelId === "jev"
+        ? {
+              apiKey: "local-only-system-one-check",
+              ...(apiUrl === undefined ? {} : { apiUrl }),
+              fetch,
+          }
+        : {
+              provider: {
+                  name: "cloudflare" as const,
+                  accountId: "0123456789abcdef0123456789abcdef",
+                  apiToken: "local-only-system-one-check",
+                  model: run.modelId,
+              },
+              fetch,
+          };
+};
+
+/**
+ * An oversized request must be rejected locally before any HTTP request. Any
+ * other result breaks the verification precondition and aborts the run.
+ */
+const runLocalInvalidCheck = async (
+    run: VerificationRun,
+): Promise<CheckReport> => {
+    const attempted: string[] = [];
+    const localOnlyFetch: Fetch = async (input) => {
+        attempted.push(input);
         throw new Error(
             "The local-invalid check must not make an HTTP request.",
         );
     };
-    const localApiUrl = run.configuration.apiUrl;
-    const localProviderOptions =
-        run.modelId === "jev"
-            ? {
-                  apiKey: "local-only-system-one-check",
-                  ...(localApiUrl === undefined ? {} : { apiUrl: localApiUrl }),
-                  fetch: localOnlyFetch,
-              }
-            : {
-                  provider: {
-                      name: "cloudflare" as const,
-                      accountId: "0123456789abcdef0123456789abcdef",
-                      apiToken: "local-only-system-one-check",
-                      model: run.modelId,
-                  },
-                  fetch: localOnlyFetch,
-              };
-    try {
-        await createSystemOneProvider(localProviderOptions).evaluate(
+    const outcome = await settle(() =>
+        createSystemOneProvider(
+            localProviderOptions(run, localOnlyFetch),
+        ).evaluate(
             { ...VERIFICATION_REQUEST, state: "x".repeat(50_000) },
             run.context,
-        );
+        ),
+    );
+    if (outcome.ok)
         throw new Error(
             "The local-invalid request unexpectedly passed its byte budget.",
         );
-    } catch (error) {
-        if (
-            !(error instanceof SystemOneInputLimitError) ||
-            unexpectedLocalRequests !== 0
-        )
-            throw error;
-        console.log(
-            JSON.stringify({
-                outcome: "local-invalid-rejected",
-                httpRequests: unexpectedLocalRequests,
-            }),
-        );
-    }
+    if (
+        !(outcome.error instanceof SystemOneInputLimitError) ||
+        attempted.length !== 0
+    )
+        throw outcome.error;
+    return {
+        channel: "log",
+        report: {
+            outcome: "local-invalid-rejected",
+            httpRequests: attempted.length,
+        },
+        failed: false,
+    };
 };
 
-/** Sends the conformance request once; returns whether the probe failed. */
+const probeSuccessReport = (
+    run: VerificationRun,
+    result: SystemOneResult,
+): CheckReport => {
+    const usage = summarizeSystemOneUsage(result.usage);
+    return {
+        channel: "log",
+        report: run.diagnose
+            ? { outcome: "succeeded", usage }
+            : {
+                  outcome: "succeeded",
+                  providerId: result.providerId,
+                  modelId: result.modelId,
+                  requestedModel: result.requestedModel,
+                  reportedModel: result.reportedModel,
+                  capabilityVersion: result.capabilityVersion,
+                  questionIds: result.questionIds,
+                  answers: result.answers,
+                  usage,
+              },
+        failed: false,
+    };
+};
+
+const probeFailureReport = (
+    run: VerificationRun,
+    error: unknown,
+): CheckReport => {
+    const attempts = providerAttempts(error);
+    const usage =
+        attempts === undefined
+            ? {}
+            : { usage: summarizeSystemOneUsage(attempts) };
+    return {
+        channel: "error",
+        report: run.diagnose
+            ? { outcome: "failed", ...usage }
+            : {
+                  outcome: "failed",
+                  modelId: run.modelId,
+                  error: errorName(error),
+                  ...usage,
+              },
+        failed: true,
+    };
+};
+
+/** Sends the conformance request once and reports its outcome. */
 const runNormalProbe = async (
     run: VerificationRun,
     provider: SystemOneProvider,
-) => {
-    try {
-        const result = await provider.evaluate(
-            VERIFICATION_REQUEST,
-            run.context,
-        );
-        console.log(
-            JSON.stringify(
-                run.diagnose
-                    ? {
-                          outcome: "succeeded",
-                          usage: summarizeSystemOneUsage(result.usage),
-                      }
-                    : {
-                          outcome: "succeeded",
-                          providerId: result.providerId,
-                          modelId: result.modelId,
-                          requestedModel: result.requestedModel,
-                          reportedModel: result.reportedModel,
-                          capabilityVersion: result.capabilityVersion,
-                          questionIds: result.questionIds,
-                          answers: result.answers,
-                          usage: summarizeSystemOneUsage(result.usage),
-                      },
-            ),
-        );
-        return false;
-    } catch (error) {
-        const usage =
-            error instanceof SystemOneProviderError
-                ? summarizeSystemOneUsage(error.usage)
-                : undefined;
-        console.error(
-            JSON.stringify(
-                run.diagnose
-                    ? {
-                          outcome: "failed",
-                          ...(usage === undefined ? {} : { usage }),
-                      }
-                    : {
-                          outcome: "failed",
-                          modelId: run.modelId,
-                          error:
-                              error instanceof Error
-                                  ? error.name
-                                  : "UnknownError",
-                          ...(usage === undefined ? {} : { usage }),
-                      },
-            ),
-        );
-        return true;
-    }
+): Promise<CheckReport> => {
+    const outcome = await settle(() =>
+        provider.evaluate(VERIFICATION_REQUEST, run.context),
+    );
+    return outcome.ok
+        ? probeSuccessReport(run, outcome.value)
+        : probeFailureReport(run, outcome.error);
+};
+
+const malformedWireBody = (body: string) => {
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed))
+        throw new Error("Invalid-wire conformance body was not an object.");
+    return JSON.stringify({ ...parsed, questions: [] });
 };
 
 /** A request with an invalid wire body must be sent once and rejected with HTTP 422. */
-const runInvalidWireCheck = async (run: VerificationRun) => {
-    let invalidWireHttpRequests = 0;
+const runInvalidWireCheck = async (
+    run: VerificationRun,
+): Promise<CheckReport> => {
+    const forwarded: string[] = [];
     const invalidWireFetch: Fetch = async (input, init) => {
-        if (invalidWireHttpRequests !== 0 || typeof init?.body !== "string") {
+        if (forwarded.length !== 0 || typeof init?.body !== "string") {
             throw new Error(
                 "Invalid-wire conformance transport did not receive one JSON request.",
             );
         }
-        const body: unknown = JSON.parse(init.body);
-        if (!isRecord(body))
-            throw new Error("Invalid-wire conformance body was not an object.");
-        const malformedBody = JSON.stringify({ ...body, questions: [] });
-        invalidWireHttpRequests += 1;
-        return run.transport(input, { ...init, body: malformedBody });
+        const body = malformedWireBody(init.body);
+        forwarded.push(body);
+        return run.transport(input, { ...init, body });
     };
-    try {
-        const invalidWireProvider = createSystemOneProvider({
+    const outcome = await settle(() =>
+        createSystemOneProvider({
             ...run.providerOptions,
             fetch: invalidWireFetch,
-        });
-        const result = await invalidWireProvider.evaluate(
-            VERIFICATION_REQUEST,
-            run.context,
-        );
-        console.error(
-            JSON.stringify({
+        }).evaluate(VERIFICATION_REQUEST, run.context),
+    );
+    if (outcome.ok)
+        return {
+            channel: "error",
+            report: {
                 outcome: "invalid-wire-unexpectedly-succeeded",
                 modelId: run.modelId,
-                httpRequests: invalidWireHttpRequests,
+                httpRequests: forwarded.length,
                 httpStatus: null,
-                usage: summarizeSystemOneUsage(result.usage),
-            }),
-        );
-        return true;
-    } catch (error) {
-        const attempts =
-            error instanceof SystemOneProviderError ? error.usage : [];
-        const httpStatus = attempts.at(-1)?.httpStatus ?? null;
-        const rejectedWith422 =
-            invalidWireHttpRequests === 1 && httpStatus === 422;
-        console.log(
-            JSON.stringify({
-                outcome: rejectedWith422
-                    ? "invalid-wire-rejected"
-                    : "invalid-wire-unexpected-status",
-                modelId: run.modelId,
-                httpRequests: invalidWireHttpRequests,
-                httpStatus,
-                usage: summarizeSystemOneUsage(attempts),
-            }),
-        );
-        return !rejectedWith422;
-    }
+                usage: summarizeSystemOneUsage(outcome.value.usage),
+            },
+            failed: true,
+        };
+    const attempts = providerAttempts(outcome.error) ?? [];
+    const httpStatus = attempts.at(-1)?.httpStatus ?? null;
+    const rejectedWith422 = forwarded.length === 1 && httpStatus === 422;
+    return {
+        channel: "log",
+        report: {
+            outcome: rejectedWith422
+                ? "invalid-wire-rejected"
+                : "invalid-wire-unexpected-status",
+            modelId: run.modelId,
+            httpRequests: forwarded.length,
+            httpStatus,
+            usage: summarizeSystemOneUsage(attempts),
+        },
+        failed: !rejectedWith422,
+    };
 };
 
-/** A request with invalid credentials must be rejected; returns whether it was accepted. */
-const runInvalidAuthCheck = async (run: VerificationRun) => {
-    const { configuration } = run;
-    const invalidProviderOptions =
-        configuration.provider?.name === "cloudflare"
-            ? {
-                  provider: {
-                      ...configuration.provider,
-                      apiToken: "invalid-system-one-verification-token",
-                  },
-                  fetch: run.transport,
-              }
-            : {
-                  apiKey: "invalid-system-one-verification-key",
-                  ...(configuration.apiUrl === undefined
-                      ? {}
-                      : { apiUrl: configuration.apiUrl }),
-                  fetch: run.transport,
-              };
-    try {
-        const invalidProvider = createSystemOneProvider(invalidProviderOptions);
-        const invalidResult = await invalidProvider.evaluate(
+/** The selected provider's options with deliberately invalid credentials. */
+const invalidCredentialOptions = ({
+    configuration,
+    transport,
+}: VerificationRun) =>
+    configuration.provider?.name === "cloudflare"
+        ? {
+              provider: {
+                  ...configuration.provider,
+                  apiToken: "invalid-system-one-verification-token",
+              },
+              fetch: transport,
+          }
+        : {
+              apiKey: "invalid-system-one-verification-key",
+              ...(configuration.apiUrl === undefined
+                  ? {}
+                  : { apiUrl: configuration.apiUrl }),
+              fetch: transport,
+          };
+
+/** A request with invalid credentials must be rejected. */
+const runInvalidAuthCheck = async (
+    run: VerificationRun,
+): Promise<CheckReport> => {
+    const outcome = await settle(() =>
+        createSystemOneProvider(invalidCredentialOptions(run)).evaluate(
             VERIFICATION_REQUEST,
             run.context,
-        );
-        console.error(
-            JSON.stringify({
+        ),
+    );
+    if (outcome.ok)
+        return {
+            channel: "error",
+            report: {
                 outcome: "invalid-auth-unexpectedly-succeeded",
-                modelId: invalidResult.modelId,
-            }),
-        );
-        return true;
-    } catch (error) {
-        console.log(
-            JSON.stringify({
-                outcome: "invalid-auth-rejected",
-                modelId: run.modelId,
-                ...(run.diagnose
-                    ? {}
-                    : {
-                          error:
-                              error instanceof Error
-                                  ? error.name
-                                  : "UnknownError",
-                      }),
-                ...(error instanceof SystemOneProviderError
-                    ? {
-                          httpStatuses: error.usage.map(
-                              (attempt) => attempt.httpStatus,
-                          ),
-                          usage: summarizeSystemOneUsage(error.usage),
-                      }
-                    : {}),
-            }),
-        );
-        return false;
-    }
+                modelId: outcome.value.modelId,
+            },
+            failed: true,
+        };
+    const attempts = providerAttempts(outcome.error);
+    return {
+        channel: "log",
+        report: {
+            outcome: "invalid-auth-rejected",
+            modelId: run.modelId,
+            ...(run.diagnose ? {} : { error: errorName(outcome.error) }),
+            ...(attempts === undefined
+                ? {}
+                : {
+                      httpStatuses: attempts.map(
+                          (attempt) => attempt.httpStatus,
+                      ),
+                      usage: summarizeSystemOneUsage(attempts),
+                  }),
+        },
+        failed: false,
+    };
 };
 
 /**
- * Runs the selected checks in order. The normal probe runs only without the
- * invalid-request flags, and invalid authentication runs only if nothing failed.
+ * Runs the selected checks in order and publishes each report as soon as its
+ * check completes. The normal probe runs only without the invalid-request
+ * flags, and invalid authentication runs only if nothing failed. Returns
+ * whether any check failed.
  */
-const runVerification = async (run: VerificationRun) => {
+const runVerification = async (
+    run: VerificationRun,
+    publish: (report: CheckReport) => void,
+) => {
     // Resolving the selection first requires the selected provider's credentials.
     const selection = resolveSystemOneSelection(run.providerOptions);
-    let failed = false;
-    if (run.runNormalProbe) {
-        await runLocalInvalidCheck(run);
-        failed = (await runNormalProbe(run, selection.provider)) || failed;
-    }
-    if (run.runInvalidWireRequest) {
-        failed = (await runInvalidWireCheck(run)) || failed;
-    }
-    if (run.runInvalidAuth && !failed) {
-        failed = await runInvalidAuthCheck(run);
-    }
-    return failed;
+    const execute = async (check: () => Promise<CheckReport>) => {
+        const report = await check();
+        publish(report);
+        return report.failed;
+    };
+    const probeFailed =
+        run.runNormalProbe &&
+        [
+            await execute(() => runLocalInvalidCheck(run)),
+            await execute(() => runNormalProbe(run, selection.provider)),
+        ].some(Boolean);
+    const wireFailed =
+        run.runInvalidWireRequest &&
+        (await execute(() => runInvalidWireCheck(run)));
+    const authFailed =
+        run.runInvalidAuth &&
+        !probeFailed &&
+        !wireFailed &&
+        (await execute(() => runInvalidAuthCheck(run)));
+    return probeFailed || wireFailed || authFailed;
 };
 
-const parsed = parseArguments(process.argv.slice(2));
-const providerId = parsed.modelId === "jev" ? "typesafe" : "cloudflare";
-const configuration = resolveApiConfig({
-    ...process.env,
-    NOULINT_PROVIDER: providerId,
-    ...(parsed.modelId === "jev"
-        ? {}
-        : { NOULINT_CLOUDFLARE_MODEL: parsed.modelId }),
-});
-const maxResponseBytes = resolveSystemOneBinding(parsed.modelId, {
-    providerId,
-}).capabilities.maxResponseBytes;
-const transport: Fetch = globalThis.fetch;
-const run: VerificationRun = {
-    ...parsed,
-    transport,
-    configuration,
-    providerOptions: {
-        ...configuration,
-        fetch: parsed.diagnose
-            ? diagnosticFetch(transport, maxResponseBytes)
-            : transport,
-    },
-    context: {
-        evaluationId: `system-one-verification-${Date.now()}`,
-        modelId: parsed.modelId,
-        usagePhase: "conformance",
-        ...(parsed.experimentalOptIn ? { experimentalOptIn: true } : {}),
-    },
+/**
+ * Entrypoint: reads arguments, environment, transport, clock, and output only
+ * from its parameters, and returns the process exit code.
+ */
+const main = async (
+    args: readonly string[],
+    environment: NodeJS.ProcessEnv,
+    transport: Fetch,
+    now: () => number,
+    output: Output,
+) => {
+    const parsed = parseArguments(args);
+    const providerId = parsed.modelId === "jev" ? "typesafe" : "cloudflare";
+    const configuration = resolveApiConfig({
+        ...environment,
+        NOULINT_PROVIDER: providerId,
+        ...(parsed.modelId === "jev"
+            ? {}
+            : { NOULINT_CLOUDFLARE_MODEL: parsed.modelId }),
+    });
+    const maxResponseBytes = resolveSystemOneBinding(parsed.modelId, {
+        providerId,
+    }).capabilities.maxResponseBytes;
+    const run: VerificationRun = {
+        ...parsed,
+        transport,
+        configuration,
+        providerOptions: {
+            ...configuration,
+            fetch: parsed.diagnose
+                ? diagnosticFetch(transport, maxResponseBytes, output.log)
+                : transport,
+        },
+        context: {
+            evaluationId: `system-one-verification-${now()}`,
+            modelId: parsed.modelId,
+            usagePhase: "conformance",
+            ...(parsed.experimentalOptIn ? { experimentalOptIn: true } : {}),
+        },
+    };
+    const failed = await runVerification(run, ({ channel, report }) =>
+        output[channel](JSON.stringify(report)),
+    );
+    return failed ? 2 : 0;
 };
-if (await runVerification(run)) process.exitCode = 2;
+
+if (import.meta.main) {
+    const exitCode = await main(
+        process.argv.slice(2),
+        process.env,
+        globalThis.fetch,
+        Date.now,
+        {
+            log: (line) => console.log(line),
+            error: (line) => console.error(line),
+        },
+    );
+    if (exitCode !== 0) process.exitCode = exitCode;
+}

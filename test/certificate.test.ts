@@ -1,9 +1,11 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+    type CertificateFilesystem,
+    nodeCertificateFilesystem,
     publishCertificates,
     resolveCertificatePath,
 } from "@/src/review/certificate.ts";
@@ -147,19 +149,21 @@ test("rolls back a linked certificate when the post-link snapshot gate fails", (
         const output = join(directory, "certificate.json");
         const source = join(directory, "source.ts");
         fs.writeFileSync(source, "before\n");
-        const originalLink = fs.linkSync;
-        const link = spyOn(fs, "linkSync").mockImplementation(
-            (sourcePath, outputPath) => {
-                originalLink(sourcePath, outputPath);
+        const filesystem: CertificateFilesystem = {
+            ...nodeCertificateFilesystem,
+            link: (sourcePath, outputPath) => {
+                nodeCertificateFilesystem.link(sourcePath, outputPath);
                 fs.writeFileSync(source, "after\n");
             },
-        );
+        };
         let snapshotChecks = 0;
         let artifactVisibleAtPostLinkCheck = false;
 
-        try {
-            expect(() =>
-                publishCertificates(output, [certificate], () => {
+        expect(() =>
+            publishCertificates(
+                output,
+                [certificate],
+                () => {
                     snapshotChecks += 1;
                     if (snapshotChecks === 2) {
                         artifactVisibleAtPostLinkCheck = fs.existsSync(output);
@@ -167,11 +171,10 @@ test("rolls back a linked certificate when the post-link snapshot gate fails", (
                     if (fs.readFileSync(source, "utf8") !== "before\n") {
                         throw new Error("snapshot changed");
                     }
-                }),
-            ).toThrow("snapshot changed");
-        } finally {
-            link.mockRestore();
-        }
+                },
+                filesystem,
+            ),
+        ).toThrow("snapshot changed");
 
         expect(snapshotChecks).toBe(2);
         expect(artifactVisibleAtPostLinkCheck).toBe(true);
@@ -205,27 +208,30 @@ test("does not remove a replacement destination when post-link rollback is neede
 test("reports post-link rollback failure without claiming publication success", () => {
     withTemporaryDirectory((directory) => {
         const output = join(directory, "certificate.json");
-        const originalUnlink = fs.unlinkSync;
-        const unlink = spyOn(fs, "unlinkSync").mockImplementation((path) => {
-            if (String(path) === output) {
-                throw new Error("simulated unlink failure");
-            }
-            return originalUnlink(path);
-        });
+        const filesystem: CertificateFilesystem = {
+            ...nodeCertificateFilesystem,
+            unlink: (path) => {
+                if (path === output) {
+                    throw new Error("simulated unlink failure");
+                }
+                nodeCertificateFilesystem.unlink(path);
+            },
+        };
         let snapshotChecks = 0;
 
-        try {
-            expect(() =>
-                publishCertificates(output, [certificate], () => {
+        expect(() =>
+            publishCertificates(
+                output,
+                [certificate],
+                () => {
                     snapshotChecks += 1;
                     if (snapshotChecks === 2) {
                         throw new Error("snapshot changed");
                     }
-                }),
-            ).toThrow("Certificate publication rollback failed:");
-        } finally {
-            unlink.mockRestore();
-        }
+                },
+                filesystem,
+            ),
+        ).toThrow("Certificate publication rollback failed:");
 
         expect(fs.existsSync(output)).toBe(true);
     });
@@ -249,28 +255,25 @@ test("rejects a corrupt certificate bundle before publication", () => {
 test("reports cleanup failure after publication without invalidating the committed artifact", () => {
     withTemporaryDirectory((directory) => {
         const output = join(directory, "certificate.json");
-        const originalRemove = fs.rmSync;
-        const cleanup = spyOn(fs, "rmSync").mockImplementation(
-            (path, options) => {
-                if (String(path).includes(".noulint-certificate-")) {
-                    throw new Error("simulated cleanup failure");
-                }
-                return originalRemove(path, options);
+        const filesystem: CertificateFilesystem = {
+            ...nodeCertificateFilesystem,
+            removeDirectory: () => {
+                throw new Error("simulated cleanup failure");
             },
-        );
-        let publication: ReturnType<typeof publishCertificates> | undefined;
+        };
 
-        try {
-            publication = publishCertificates(output, [certificate], () => {});
-        } finally {
-            cleanup.mockRestore();
-            for (const entry of fs.readdirSync(directory)) {
-                if (entry.startsWith(".noulint-certificate-")) {
-                    fs.rmSync(join(directory, entry), {
-                        recursive: true,
-                        force: true,
-                    });
-                }
+        const publication = publishCertificates(
+            output,
+            [certificate],
+            () => {},
+            filesystem,
+        );
+        for (const entry of fs.readdirSync(directory)) {
+            if (entry.startsWith(".noulint-certificate-")) {
+                fs.rmSync(join(directory, entry), {
+                    recursive: true,
+                    force: true,
+                });
             }
         }
 

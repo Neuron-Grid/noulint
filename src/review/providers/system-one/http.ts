@@ -18,38 +18,55 @@ export class SystemOneHttpError extends Error {
     }
 }
 
-const readBoundedBody = async (response: Response, maxBytes: number) => {
-    if (response.body === null) return new Uint8Array();
-    const reader = response.body.getReader();
+/** A body read under a byte cap; oversized and failed streams are reported, not thrown. */
+export type BoundedRead =
+    | { status: "read"; bytes: Uint8Array }
+    | { status: "too-large" }
+    | { status: "failed" };
+
+/** Reads a stream up to `maxBytes`, cancelling it as soon as the cap is exceeded.
+ * @param body Response body stream, or null for an empty body.
+ * @param maxBytes Maximum decoded byte count.
+ */
+export const readBoundedBytes = async (
+    body: ReadableStream<Uint8Array> | null,
+    maxBytes: number,
+): Promise<BoundedRead> => {
+    if (body === null) return { status: "read", bytes: new Uint8Array() };
+    const reader = body.getReader();
     const chunks: Uint8Array[] = [];
     let size = 0;
     try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
+        for (
+            let next = await reader.read();
+            !next.done;
+            next = await reader.read()
+        ) {
+            size += next.value.byteLength;
             if (size > maxBytes) {
                 await reader.cancel();
-                throw new SystemOneHttpError(
-                    "response-too-large",
-                    response.status,
-                );
+                return { status: "too-large" };
             }
-            chunks.push(value);
+            chunks.push(next.value);
         }
-    } catch (error) {
-        if (error instanceof SystemOneHttpError) throw error;
-        throw new SystemOneHttpError("transport", response.status);
+    } catch {
+        return { status: "failed" };
     } finally {
         reader.releaseLock();
     }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return bytes;
+    return {
+        status: "read",
+        bytes: new Uint8Array(Buffer.concat(chunks, size)),
+    };
+};
+
+const readBoundedBody = async (response: Response, maxBytes: number) => {
+    const read = await readBoundedBytes(response.body, maxBytes);
+    if (read.status === "read") return read.bytes;
+    throw new SystemOneHttpError(
+        read.status === "too-large" ? "response-too-large" : "transport",
+        response.status,
+    );
 };
 
 /** Computes a bounded retry delay from provider hints and exponential backoff.
@@ -80,8 +97,22 @@ export const systemOneRetryDelayMs = (
     return Math.min(policy.maxBackoffMs, Math.max(advertised, exponential));
 };
 
+/** The process HTTP transport, used when a caller supplies none. */
+export const globalFetch: Fetch = (input, init) =>
+    globalThis.fetch(input, init);
+
 export const waitForSystemOneRetry = async (delayMs: number) =>
     new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+
+const sendWithSignal = (
+    fetch: Fetch,
+    url: string,
+    init: RequestInit,
+    signal: AbortSignal,
+) =>
+    fetch(url, { ...init, redirect: "error", signal }).catch(() => {
+        throw new SystemOneHttpError("transport");
+    });
 
 /** Reads a complete HTTP response under one deadline and a decoded-body byte cap.
  * @param fetch HTTP transport.
@@ -96,35 +127,27 @@ export const fetchSystemOneResponse = async (
     options: { timeoutMs: number; maxResponseBytes: number },
 ) => {
     const controller = new AbortController();
-    let rejectDeadline: (reason: SystemOneHttpError) => void = () => {};
-    const deadline = new Promise<never>((_resolve, reject) => {
-        rejectDeadline = reject;
-    });
+    const deadline = Promise.withResolvers<never>();
     const timer = setTimeout(() => {
         controller.abort();
-        rejectDeadline(new SystemOneHttpError("timeout"));
+        deadline.reject(new SystemOneHttpError("timeout"));
     }, options.timeoutMs);
     const receive = async () => {
-        let response: Response;
-        try {
-            response = await fetch(url, {
-                ...init,
-                redirect: "error",
-                signal: controller.signal,
-            });
-        } catch {
-            throw new SystemOneHttpError("transport");
-        }
-        const bytes = await readBoundedBody(response, options.maxResponseBytes);
+        const response = await sendWithSignal(
+            fetch,
+            url,
+            init,
+            controller.signal,
+        );
         return {
             status: response.status,
             ok: response.ok,
             headers: response.headers,
-            bytes,
+            bytes: await readBoundedBody(response, options.maxResponseBytes),
         };
     };
     try {
-        return await Promise.race([receive(), deadline]);
+        return await Promise.race([receive(), deadline.promise]);
     } finally {
         clearTimeout(timer);
     }

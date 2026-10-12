@@ -8,7 +8,7 @@ import {
     type ContextPlan,
     createContextPlan,
 } from "@/src/review/context-plan.ts";
-import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
+import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
     SystemOneProviderModelBinding,
@@ -191,25 +191,101 @@ const batchContexts = (
         Number.isSafeInteger(maxQuestions) && maxQuestions > 0
             ? maxQuestions
             : 1;
-    const batches: ContextPlan[][] = [];
-    let batch: ContextPlan[] = [];
-    for (const contextPlan of contexts) {
-        const candidate = [...batch, contextPlan];
-        const candidateFits =
-            candidate.length <= batchSize &&
-            assessSystemOneRequestBudget(
-                requestForContexts(state, candidate),
-                binding,
-            ).admitted;
-        if (batch.length > 0 && !candidateFits) {
-            batches.push(batch);
-            batch = [contextPlan];
-        } else {
-            batch = candidate;
-        }
-    }
-    if (batch.length > 0) batches.push(batch);
-    return batches;
+    const fits = (candidate: readonly ContextPlan[]) =>
+        candidate.length <= batchSize &&
+        assessSystemOneRequestBudget(
+            requestForContexts(state, candidate),
+            binding,
+        ).admitted;
+    /** The end of the batch starting at `start`: the first context that no longer fits with it. */
+    const batchEnd = (start: number) => {
+        const overflow = contexts.findIndex(
+            (_contextPlan, index) =>
+                index > start && !fits(contexts.slice(start, index + 1)),
+        );
+        return overflow === -1 ? contexts.length : overflow;
+    };
+    const batchesFrom = (start: number): (readonly ContextPlan[])[] => {
+        if (start >= contexts.length) return [];
+        const end = batchEnd(start);
+        return [contexts.slice(start, end), ...batchesFrom(end)];
+    };
+    return batchesFrom(0);
+};
+
+type PartitionPlanning = PlannedPartitions[number];
+type Partition = PartitionPlanning["plan"]["partitions"][number];
+
+/** One budgeted request for a batch of contexts in one partition, with its admission decision. */
+const plannedRequestFor = (
+    planId: string,
+    partitionPlan: PartitionPlanning["plan"],
+    partition: Partition,
+    request: SystemOneRequest,
+    batch: readonly ContextPlan[],
+    binding: SystemOneProviderModelBinding,
+) => {
+    const budget = assessSystemOneRequestBudget(request, binding);
+    const reasons = new Set<string>([
+        ...budget.reasons,
+        ...partitionPlan.reasons,
+    ]);
+    const obligationIds = batch
+        .map(({ obligationId }) => obligationId)
+        .toSorted(compareStrings);
+    const contextPlanIds = batch.map(({ id }) => id).toSorted(compareStrings);
+    const id = `request:${hashJson({
+        planId,
+        partitionPlanId: partitionPlan.id,
+        partitionId: partition.id,
+        obligationIds,
+        contextPlanIds,
+    })}`;
+    const base = {
+        id,
+        scopeId: partitionPlan.scopeId,
+        partitionPlanId: partitionPlan.id,
+        partitionId: partition.id,
+        request,
+        obligationIds,
+        contextPlanIds,
+        hashes: hashSystemOneRequest(request, binding.modelId),
+        budget,
+        admitted: reasons.size === 0,
+        reasons: [...reasons].toSorted(compareStrings),
+    };
+    return { ...base, plannedRequestHash: hashJson(base) };
+};
+
+/** The requests for one partition: the obligations assigned to it, batched within budget. */
+const partitionRequestsFor = (
+    planId: string,
+    { plan: partitionPlan, contexts, states }: PartitionPlanning,
+    partition: Partition,
+    binding: SystemOneProviderModelBinding,
+) => {
+    const state = states[partition.index];
+    if (state === undefined)
+        throw new Error("MECE partition state is missing.");
+    const asked = contexts
+        .toSorted((left, right) =>
+            compareStrings(left.obligationId, right.obligationId),
+        )
+        .filter(({ obligationId }) =>
+            assignedPartitionIds(partitionPlan, obligationId).includes(
+                partition.id,
+            ),
+        );
+    return batchContexts(state, asked, binding).map((batch) =>
+        plannedRequestFor(
+            planId,
+            partitionPlan,
+            partition,
+            requestForContexts(state, batch),
+            batch,
+            binding,
+        ),
+    );
 };
 
 /** Plans the budgeted requests for every partition and the obligations asked in it. */
@@ -219,67 +295,11 @@ const plannedRequestsFor = (
     binding: SystemOneProviderModelBinding,
 ) =>
     partitionPlanning
-        .flatMap(({ plan: partitionPlan, contexts, states }) => {
-            const grouped = contexts.toSorted((left, right) =>
-                compareStrings(left.obligationId, right.obligationId),
-            );
-            return partitionPlan.partitions.flatMap((partition) => {
-                const state = states[partition.index];
-                if (state === undefined)
-                    throw new Error("MECE partition state is missing.");
-                const asked = grouped.filter(({ obligationId }) =>
-                    assignedPartitionIds(partitionPlan, obligationId).includes(
-                        partition.id,
-                    ),
-                );
-                return batchContexts(state, asked, binding).map(
-                    (currentBatch) => {
-                        const request = requestForContexts(state, currentBatch);
-                        const budget = assessSystemOneRequestBudget(
-                            request,
-                            binding,
-                        );
-                        const reasons = new Set<string>([
-                            ...budget.reasons,
-                            ...partitionPlan.reasons,
-                        ]);
-                        const obligationIds = currentBatch
-                            .map(({ obligationId }) => obligationId)
-                            .toSorted(compareStrings);
-                        const contextPlanIds = currentBatch
-                            .map(({ id }) => id)
-                            .toSorted(compareStrings);
-                        const id = `request:${hashJson({
-                            planId,
-                            partitionPlanId: partitionPlan.id,
-                            partitionId: partition.id,
-                            obligationIds,
-                            contextPlanIds,
-                        })}`;
-                        const base = {
-                            id,
-                            scopeId: partitionPlan.scopeId,
-                            partitionPlanId: partitionPlan.id,
-                            partitionId: partition.id,
-                            request,
-                            obligationIds,
-                            contextPlanIds,
-                            hashes: hashSystemOneRequest(
-                                request,
-                                binding.modelId,
-                            ),
-                            budget,
-                            admitted: reasons.size === 0,
-                            reasons: [...reasons].toSorted(compareStrings),
-                        };
-                        return {
-                            ...base,
-                            plannedRequestHash: hashJson(base),
-                        };
-                    },
-                );
-            });
-        })
+        .flatMap((planning) =>
+            planning.plan.partitions.flatMap((partition) =>
+                partitionRequestsFor(planId, planning, partition, binding),
+            ),
+        )
         .toSorted((left, right) => compareStrings(left.id, right.id));
 
 /**

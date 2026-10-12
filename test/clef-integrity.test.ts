@@ -8,6 +8,7 @@ import {
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 
 import { createClefTestTransport } from "./clef-test-helpers.ts";
+import { failureOf } from "./transport-test-helpers.ts";
 
 const accountId = "0123456789abcdef0123456789abcdef";
 const apiToken = "clef-integrity-fixture-token";
@@ -190,14 +191,14 @@ for (const { model, ceiling } of [
 ] as const) {
     test(`${model} refines a synthetic counter plateau before the 330 kB body guard`, async () => {
         const transport = createClefTestTransport({ ceiling });
-        let bodyGuardHits = 0;
+        const guardedBodies: number[] = [];
         const fetch: Fetch = async (url, init) => {
             const response = await transport.fetch(url, init);
             const bodyBytes = new TextEncoder().encode(
                 String(init?.body),
             ).byteLength;
             if (bodyBytes <= 330_000) return response;
-            bodyGuardHits += 1;
+            guardedBodies.push(bodyBytes);
             return Response.json(
                 {
                     success: false,
@@ -254,7 +255,7 @@ for (const { model, ceiling } of [
                 ),
             ),
         ).toBeLessThan(330_000);
-        expect(bodyGuardHits).toBe(0);
+        expect(guardedBodies).toEqual([]);
         expect(result.kind).toBe("usage-diagnostic");
         expect(result.completeness).toBe("not-proven");
         expect(result.telemetry.observedCounterPlateau.inputTokens).toBe(
@@ -281,24 +282,30 @@ for (const model of ["clef", "clef-flash"] as const) {
             [shortState, [0.21, 0.83, 0.47]],
             [mediumState, [0.31, 0.72, 0.54]],
         ]);
-        const occurrences = new Map<string, number>();
+        /** Captured tokens for a state length; calibration padding grows until the counter ceiling. */
+        const offlineInputTokens = (state: string) => {
+            const tokens =
+                observedTokens.get(state.length) ??
+                (state.startsWith("0 ")
+                    ? Math.min(4096, 149 + state.length)
+                    : undefined);
+            if (tokens === undefined)
+                throw new Error(
+                    `No offline usage fixture for state length ${state.length}.`,
+                );
+            return tokens;
+        };
         const fetch: Fetch = async (url, init) => {
             await transport.fetch(url, init);
             const captured = transport.requests.at(-1);
             if (captured === undefined)
                 throw new Error("Missing synthetic CLEF request.");
             const { body } = captured;
-            const occurrence = occurrences.get(body.state) ?? 0;
-            occurrences.set(body.state, occurrence + 1);
-            let inputTokens = observedTokens.get(body.state.length);
-            if (inputTokens === undefined && body.state.startsWith("0 ")) {
-                inputTokens = Math.min(4096, 149 + body.state.length);
-            }
-            if (inputTokens === undefined) {
-                throw new Error(
-                    `No offline usage fixture for state length ${body.state.length}.`,
-                );
-            }
+            const occurrence =
+                transport.requests.filter(
+                    (request) => request.body.state === body.state,
+                ).length - 1;
+            const inputTokens = offlineInputTokens(body.state);
             const probability =
                 observedProbabilities.get(body.state)?.[occurrence] ?? 0.5;
             return Response.json({
@@ -408,12 +415,7 @@ test("CLEF treats synthetic-probe HTTP 413 as generic diagnostic failure and ret
         model: "clef",
         fetch,
     });
-    let failure: unknown;
-    try {
-        await evaluate(input);
-    } catch (error) {
-        failure = error;
-    }
+    const failure = await failureOf(evaluate(input));
 
     expect(failure).toBeInstanceOf(ProviderUsageError);
     expect(failure).not.toBeInstanceOf(InputLimitError);
@@ -526,12 +528,7 @@ test("CLEF reports counter-plateau saturation as generic diagnostic uncertainty"
         apiToken,
         fetch: transport.fetch,
     });
-    let failure: unknown;
-    try {
-        await evaluate(input);
-    } catch (error) {
-        failure = error;
-    }
+    const failure = await failureOf(evaluate(input));
 
     expect(failure).toBeInstanceOf(ProviderUsageError);
     expect(failure).not.toBeInstanceOf(InputLimitError);
@@ -549,12 +546,7 @@ test("CLEF reports when bounded diagnostics cannot establish a usage plateau", a
         apiToken,
         fetch: transport.fetch,
     });
-    let failure: unknown;
-    try {
-        await evaluate(input);
-    } catch (error) {
-        failure = error;
-    }
+    const failure = await failureOf(evaluate(input));
 
     expect(failure).toBeInstanceOf(ProviderUsageError);
     expect(failure).not.toBeInstanceOf(InputLimitError);

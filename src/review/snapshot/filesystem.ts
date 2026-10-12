@@ -87,10 +87,9 @@ export const captureRootDirectoryIdentity = (root: string) => {
     return directoryIdentity(".", stats);
 };
 
-export const capturePathIdentity = (root: string, path: string) => {
-    const absoluteRoot = resolve(root);
-    const absolutePath = resolve(absoluteRoot, path);
-    const relativePath = relative(absoluteRoot, absolutePath);
+/** The repository-relative path components, rejecting the root itself and escapes. */
+const sourcePathComponents = (absoluteRoot: string, path: string) => {
+    const relativePath = relative(absoluteRoot, resolve(absoluteRoot, path));
     if (
         relativePath.length === 0 ||
         relativePath === ".." ||
@@ -99,43 +98,45 @@ export const capturePathIdentity = (root: string, path: string) => {
     ) {
         throw new Error("Source path is outside the repository root.");
     }
+    return relativePath.split(sep);
+};
 
+/** Identities of each directory above the source, rejecting any non-directory or link. */
+const ancestorIdentities = (
+    absoluteRoot: string,
+    components: readonly string[],
+) =>
+    components.slice(0, -1).map((_component, index) => {
+        const prefix = components.slice(0, index + 1);
+        const stats = lstatSync(join(absoluteRoot, ...prefix), {
+            bigint: true,
+        });
+        if (stats.isSymbolicLink() || !stats.isDirectory()) {
+            throw new UnsupportedPathAncestorError();
+        }
+        return directoryIdentity(prefix.join("/"), stats);
+    });
+
+export const capturePathIdentity = (root: string, path: string) => {
+    const absoluteRoot = resolve(root);
+    const components = sourcePathComponents(absoluteRoot, path);
     const rootStats = lstatSync(absoluteRoot, { bigint: true });
     if (!rootStats.isDirectory() || rootStats.isSymbolicLink()) {
         throw new Error("Repository root is not a regular directory.");
     }
-    const ancestors: ReviewDirectoryIdentity[] = [
+    const ancestors = [
         directoryIdentity(".", rootStats),
+        ...ancestorIdentities(absoluteRoot, components),
     ];
-    const components = relativePath.split(sep);
-    let current = absoluteRoot;
-
-    for (const [index, component] of components.entries()) {
-        current = join(current, component);
-        const stats = lstatSync(current, { bigint: true });
-        const isLast = index === components.length - 1;
-        if (!isLast) {
-            if (stats.isSymbolicLink() || !stats.isDirectory()) {
-                throw new UnsupportedPathAncestorError();
-            }
-            ancestors.push(
-                directoryIdentity(
-                    components.slice(0, index + 1).join("/"),
-                    stats,
-                ),
-            );
-            continue;
-        }
-
-        return {
-            kind: "filesystem" as const,
-            ...versionIdentity(stats),
-            fileType: pathType(stats),
-            ancestors,
-        } satisfies ReviewFileSystemIdentity;
-    }
-
-    throw new Error("Source path is empty.");
+    const stats = lstatSync(join(absoluteRoot, ...components), {
+        bigint: true,
+    });
+    return {
+        kind: "filesystem" as const,
+        ...versionIdentity(stats),
+        fileType: pathType(stats),
+        ancestors,
+    } satisfies ReviewFileSystemIdentity;
 };
 
 const sameVersion = (
@@ -163,65 +164,84 @@ const errorCode = (error: unknown) =>
 const errorMessage = (error: unknown) =>
     error instanceof Error ? error.message : String(error);
 
+const SOURCE_CHANGED: ReviewFileReadResult = {
+    kind: "read-error",
+    message: "Source changed while being collected.",
+};
+
+const unsupportedFileType = (
+    identity: ReviewFileSystemIdentity,
+): ReviewFileReadResult | undefined => {
+    if (identity.fileType === "symbolic-link")
+        return { kind: "unsupported", reason: "symbolic-link" };
+    if (identity.fileType !== "file")
+        return { kind: "unsupported", reason: "not-regular-file" };
+    return undefined;
+};
+
+/** Opens a path without following a final link, and always closes the descriptor. */
+const withNoFollowDescriptor = <T>(
+    path: string,
+    use: (descriptor: number) => T,
+) => {
+    const descriptor = openSync(
+        path,
+        constants.O_RDONLY | constants.O_NOFOLLOW,
+    );
+    try {
+        return use(descriptor);
+    } finally {
+        closeSync(descriptor);
+    }
+};
+
+/** Reads the content only if the file keeps its captured version before, during, and after the read. */
+const readStableContent = (
+    path: string,
+    cwd: string,
+    initial: ReviewFileSystemIdentity,
+) =>
+    withNoFollowDescriptor(resolve(cwd, path), (descriptor) => {
+        if (!sameVersion(initial, fstatSync(descriptor, { bigint: true })))
+            return SOURCE_CHANGED;
+        const content = readFileSync(descriptor);
+        const unchanged =
+            sameVersion(initial, fstatSync(descriptor, { bigint: true })) &&
+            sameIdentity(initial, capturePathIdentity(cwd, path));
+        return unchanged
+            ? ({ kind: "content", content, identity: initial } as const)
+            : SOURCE_CHANGED;
+    });
+
+const readCapturedFile = (
+    path: string,
+    cwd: string,
+    expectedIdentity: ReviewFileIdentity | undefined,
+): ReviewFileReadResult => {
+    const initial = capturePathIdentity(cwd, path);
+    const unsupported = unsupportedFileType(initial);
+    if (unsupported !== undefined) return unsupported;
+    if (
+        expectedIdentity !== undefined &&
+        (!sameIdentity(expectedIdentity, initial) ||
+            expectedIdentity.kind !== "filesystem")
+    ) {
+        return SOURCE_CHANGED;
+    }
+    return readStableContent(path, cwd, initial);
+};
+
 /** Reads one regular worktree file through a no-follow descriptor and checks its identity. */
 export const readWorkingTreeSnapshotFile = (
     path: string,
     cwd: string,
     expectedIdentity?: ReviewFileIdentity,
 ): ReviewFileReadResult => {
-    let descriptor: number | undefined;
     try {
-        const initial = capturePathIdentity(cwd, path);
-        if (initial.fileType === "symbolic-link") {
-            return { kind: "unsupported", reason: "symbolic-link" };
-        }
-        if (initial.fileType !== "file") {
-            return { kind: "unsupported", reason: "not-regular-file" };
-        }
-        if (
-            expectedIdentity !== undefined &&
-            (!sameIdentity(expectedIdentity, initial) ||
-                expectedIdentity.kind !== "filesystem")
-        ) {
-            return {
-                kind: "read-error",
-                message: "Source changed while being collected.",
-            };
-        }
-
-        descriptor = openSync(
-            resolve(cwd, path),
-            constants.O_RDONLY | constants.O_NOFOLLOW,
-        );
-        const opened = fstatSync(descriptor, { bigint: true });
-        if (!sameVersion(initial, opened)) {
-            return {
-                kind: "read-error",
-                message: "Source changed while being collected.",
-            };
-        }
-
-        const content = readFileSync(descriptor);
-        const afterRead = fstatSync(descriptor, { bigint: true });
-        const finalIdentity = capturePathIdentity(cwd, path);
-        if (
-            !sameVersion(initial, afterRead) ||
-            !sameIdentity(initial, finalIdentity)
-        ) {
-            return {
-                kind: "read-error",
-                message: "Source changed while being collected.",
-            };
-        }
-        return { kind: "content", content, identity: initial };
+        return readCapturedFile(path, cwd, expectedIdentity);
     } catch (error) {
-        if (errorCode(error) === "ELOOP") {
-            return { kind: "unsupported", reason: "symbolic-link" };
-        }
-        return { kind: "read-error", message: errorMessage(error) };
-    } finally {
-        if (descriptor !== undefined) {
-            closeSync(descriptor);
-        }
+        return errorCode(error) === "ELOOP"
+            ? { kind: "unsupported", reason: "symbolic-link" }
+            : { kind: "read-error", message: errorMessage(error) };
     }
 };

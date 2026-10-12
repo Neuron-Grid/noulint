@@ -7,6 +7,7 @@ import {
     createMeceEvaluation,
     createMeceFailureReport,
     createMecePlan,
+    evaluateProviderResult,
     verifyMeceCertificate,
 } from "@/src/review/mece.ts";
 import type { SystemOneResult } from "@/src/type/review/system-one.ts";
@@ -83,6 +84,38 @@ test("malformed-answer failures retain sanitized error codes and per-request usa
     expect(JSON.stringify(report)).not.toContain("Does this code satisfy");
     expect(JSON.stringify(report)).not.toContain("export const value = 1");
     expect(JSON.stringify(report)).not.toContain("PRIVATE_SOURCE_MARKER");
+});
+
+test("a malformed provider result is returned as data with its first failed check", () => {
+    const plan = createMecePlan(createInput(), binding, customOptions());
+    const request = firstRequest(plan);
+    const result = createResult(plan, request);
+
+    const answered = evaluateProviderResult(plan, request, result);
+    expect(answered.status).toBe("answered");
+    expect(answered.status === "answered" ? answered.evaluations : []).toEqual(
+        createMeceEvaluation(plan, request, result),
+    );
+
+    expect(
+        evaluateProviderResult(plan, request, {
+            ...result,
+            answers: { "test-rule": { type: "noul", noul: Number.NaN } },
+        }),
+    ).toEqual({
+        status: "answer-malformed",
+        issue: "MECE result contains an invalid Noul answer.",
+    });
+    expect(
+        evaluateProviderResult(plan, request, {
+            ...result,
+            reportedModel: "other-model",
+            answers: { other: { type: "noul", noul: 0.1 } },
+        }),
+    ).toEqual({
+        status: "answer-malformed",
+        issue: "MECE result question and answer IDs do not match the planned request.",
+    });
 });
 
 test("failure reports replace provider error text with safe diagnostics", () => {

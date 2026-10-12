@@ -1,6 +1,6 @@
 import { classify } from "@/src/review/analysis.ts";
 import { deepFreeze, hashJson } from "@/src/review/audit/value.ts";
-import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
+import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import type {
     SystemOneAnswer,
     SystemOneEvaluationContext,
@@ -56,67 +56,95 @@ const plannedPartition = (
     return { partitionPlanId: partitionPlan.id, partitionId: partition.id };
 };
 
+/** The obligation and context plan a request asks about, or a fail-closed error. */
+const plannedObligation = (
+    plan: MecePlan,
+    plannedRequest: MecePlannedRequest,
+    obligationId: string,
+) => {
+    const contextPlan = plan.contextPlans.find(
+        ({ obligationId: id }) => id === obligationId,
+    );
+    const obligation = plan.obligations.find(({ id }) => id === obligationId);
+    if (contextPlan === undefined || obligation === undefined) {
+        throw new Error(
+            "MECE request references an unknown obligation or context plan.",
+        );
+    }
+    if (!plannedRequest.contextPlanIds.includes(contextPlan.id)) {
+        throw new Error(
+            "MECE request context-plan assignment does not match its obligation.",
+        );
+    }
+    return { contextPlan, obligation };
+};
+
+type PlannedObligation = ReturnType<typeof plannedObligation>;
+type QuestionDefinition = MecePlan["questionDefinitions"][number];
+
+/** Whether the request, its context plan, and the question manifest ask the same versioned question. */
+const questionIdentityMatches = (
+    plan: MecePlan,
+    plannedRequest: MecePlannedRequest,
+    { contextPlan, obligation }: PlannedObligation,
+    questionDefinition: QuestionDefinition,
+) => {
+    const ruleDefinition = plan.ruleManifest.rules.find(
+        ({ id }) => id === obligation.ruleId,
+    );
+    const question = plannedRequest.request.questions[obligation.questionId];
+    const contextQuestion =
+        contextPlan.request.questions[obligation.questionId];
+    const contextHashes = hashSystemOneRequest(
+        contextPlan.request,
+        plan.binding.modelId,
+    );
+    return (
+        ruleDefinition !== undefined &&
+        contextPlan.ruleId === obligation.ruleId &&
+        contextPlan.questionId === obligation.questionId &&
+        contextPlan.scopeId === obligation.scopeId &&
+        question !== undefined &&
+        contextQuestion !== undefined &&
+        Object.keys(contextPlan.request.questions).length === 1 &&
+        hashJson(question) === hashJson(contextQuestion) &&
+        questionDefinition.hash ===
+            hashJson({
+                id: questionDefinition.id,
+                version: questionDefinition.version,
+                question,
+            }) &&
+        contextPlan.stateHash === contextHashes.state &&
+        contextPlan.questionHash === contextHashes.questions &&
+        questionDefinition.parentRule.id === ruleDefinition.parentRuleId &&
+        questionDefinition.parentRule.version === ruleDefinition.version
+    );
+};
+
+/** Each obligation of a request with its context plan and verified question definition. */
 const plannedQuestionPlans = (
     plan: MecePlan,
     plannedRequest: MecePlannedRequest,
 ) =>
     plannedRequest.obligationIds.map((obligationId) => {
-        const contextPlan = plan.contextPlans.find(
-            ({ obligationId: id }) => id === obligationId,
-        );
-        const obligation = plan.obligations.find(
-            ({ id }) => id === obligationId,
-        );
-        if (contextPlan === undefined || obligation === undefined) {
-            throw new Error(
-                "MECE request references an unknown obligation or context plan.",
-            );
-        }
-        if (!plannedRequest.contextPlanIds.includes(contextPlan.id)) {
-            throw new Error(
-                "MECE request context-plan assignment does not match its obligation.",
-            );
-        }
+        const planned = plannedObligation(plan, plannedRequest, obligationId);
         const questionDefinition = plan.questionDefinitions.find(
-            ({ id }) => id === contextPlan.questionId,
-        );
-        const ruleDefinition = plan.ruleManifest.rules.find(
-            ({ id }) => id === obligation.ruleId,
-        );
-        const question =
-            plannedRequest.request.questions[obligation.questionId];
-        const contextQuestion =
-            contextPlan.request.questions[obligation.questionId];
-        const contextHashes = hashSystemOneRequest(
-            contextPlan.request,
-            plan.binding.modelId,
+            ({ id }) => id === planned.contextPlan.questionId,
         );
         if (
             questionDefinition === undefined ||
-            ruleDefinition === undefined ||
-            contextPlan.ruleId !== obligation.ruleId ||
-            contextPlan.questionId !== obligation.questionId ||
-            contextPlan.scopeId !== obligation.scopeId ||
-            question === undefined ||
-            contextQuestion === undefined ||
-            Object.keys(contextPlan.request.questions).length !== 1 ||
-            hashJson(question) !== hashJson(contextQuestion) ||
-            questionDefinition.hash !==
-                hashJson({
-                    id: questionDefinition.id,
-                    version: questionDefinition.version,
-                    question,
-                }) ||
-            contextPlan.stateHash !== contextHashes.state ||
-            contextPlan.questionHash !== contextHashes.questions ||
-            questionDefinition.parentRule.id !== ruleDefinition.parentRuleId ||
-            questionDefinition.parentRule.version !== ruleDefinition.version
+            !questionIdentityMatches(
+                plan,
+                plannedRequest,
+                planned,
+                questionDefinition,
+            )
         ) {
             throw new Error(
                 "MECE question, context, or parent identity does not match its obligation.",
             );
         }
-        return { obligation, contextPlan, questionDefinition };
+        return { ...planned, questionDefinition };
     });
 
 const auditIdentityFor = (
@@ -176,40 +204,100 @@ const isValidNoulAnswer = (answer: SystemOneAnswer) =>
     answer.noul >= 0 &&
     answer.noul <= 1;
 
-/** Returns why a provider result is not a valid answer to its admitted request, or `null`. */
-const providerResultIssue = (
+/** Every way a provider result fails to answer its admitted request, in check order. */
+const providerResultIssues = (
     plan: MecePlan,
     plannedRequest: MecePlannedRequest,
     result: SystemOneResult,
     hashes: ReturnType<typeof hashSystemOneRequest>,
 ) => {
-    if (hashJson(hashes) !== hashJson(plannedRequest.hashes))
-        return "MECE planned request hashes are inconsistent.";
     const questionIds = Object.keys(plannedRequest.request.questions);
-    if (
-        !sameStringSet(questionIds, result.questionIds) ||
-        !sameStringSet(questionIds, Object.keys(result.answers))
-    )
-        return "MECE result question and answer IDs do not match the planned request.";
-    if (!resultIdentityMatches(plan, plannedRequest, result, hashes))
-        return "MECE result provider, model, capability, request, or context identity does not match.";
-    if (!isValidUsageEvidence(result.usage))
-        return "MECE usage evidence is invalid.";
-    if (result.usage.some(({ phase }) => phase !== "evaluation"))
-        return "MECE evaluation result contains non-evaluation usage evidence.";
-    if (!result.usage.some(({ outcome }) => outcome === "succeeded"))
-        return "MECE successful evaluation has no successful usage attempt.";
-    if (!Object.values(result.answers).every(isValidNoulAnswer))
-        return "MECE result contains an invalid Noul answer.";
-    return null;
+    const checks = [
+        [
+            hashJson(hashes) === hashJson(plannedRequest.hashes),
+            "MECE planned request hashes are inconsistent.",
+        ],
+        [
+            sameStringSet(questionIds, result.questionIds) &&
+                sameStringSet(questionIds, Object.keys(result.answers)),
+            "MECE result question and answer IDs do not match the planned request.",
+        ],
+        [
+            resultIdentityMatches(plan, plannedRequest, result, hashes),
+            "MECE result provider, model, capability, request, or context identity does not match.",
+        ],
+        [isValidUsageEvidence(result.usage), "MECE usage evidence is invalid."],
+        [
+            result.usage.every(({ phase }) => phase === "evaluation"),
+            "MECE evaluation result contains non-evaluation usage evidence.",
+        ],
+        [
+            result.usage.some(({ outcome }) => outcome === "succeeded"),
+            "MECE successful evaluation has no successful usage attempt.",
+        ],
+        [
+            Object.values(result.answers).every(isValidNoulAnswer),
+            "MECE result contains an invalid Noul answer.",
+        ],
+    ] as const;
+    return checks.flatMap(([passes, issue]) => (passes ? [] : [issue]));
 };
 
-/** Validates one complete provider result and emits a sanitized evaluation per obligation. */
-export const createMeceEvaluation = (
+/** A provider result checked against its admitted request: the answered evaluations, or why it is malformed. */
+export type ProviderResultEvaluation =
+    | { status: "answered"; evaluations: readonly AuditEvaluation[] }
+    | { status: "answer-malformed"; issue: string };
+
+const answeredEvaluation = (
+    plannedRequest: MecePlannedRequest,
+    result: SystemOneResult,
+    hashes: ReturnType<typeof hashSystemOneRequest>,
+    partition: ReturnType<typeof plannedPartition>,
+    usage: ReturnType<typeof sanitizeUsage>,
+    {
+        obligation,
+        contextPlan,
+        questionDefinition,
+    }: ReturnType<typeof plannedQuestionPlans>[number],
+): AuditEvaluation => {
+    const answer: SystemOneAnswer | undefined =
+        result.answers[obligation.questionId];
+    if (answer === undefined || answer.type !== "noul") {
+        throw new Error(
+            `MECE result is missing Noul answer ${obligation.questionId}.`,
+        );
+    }
+    return {
+        obligationId: obligation.id,
+        questionId: obligation.questionId,
+        contextPlanId: contextPlan.id,
+        ...partition,
+        requestId: plannedRequest.id,
+        questionState: "answered" as const,
+        probability: answer.noul,
+        status: classify(answer.noul),
+        evidence: {
+            providerId: result.providerId,
+            modelId: result.modelId,
+            requestedModel: result.requestedModel,
+            reportedModel: result.reportedModel,
+            capabilityVersion: result.capabilityVersion,
+            hashes,
+            questionHash: questionDefinition.hash,
+            usage,
+        },
+    };
+};
+
+/**
+ * Validates one complete provider result. A result that does not answer its
+ * admitted request is returned as `answer-malformed`; an unbound plan throws.
+ */
+export const evaluateProviderResult = (
     plan: MecePlan,
     plannedRequest: MecePlannedRequest,
     result: SystemOneResult,
-) => {
+): ProviderResultEvaluation => {
     assertPlannedRequest(plan, plannedRequest);
     if (!plannedRequest.admitted) {
         throw new Error(
@@ -220,42 +308,73 @@ export const createMeceEvaluation = (
         plannedRequest.request,
         plan.binding.modelId,
     );
-    const issue = providerResultIssue(plan, plannedRequest, result, hashes);
-    if (issue !== null) throw new MeceProviderResultValidationError(issue);
-    const usages = sanitizeUsage(result.usage);
+    const [issue] = providerResultIssues(plan, plannedRequest, result, hashes);
+    if (issue !== undefined) return { status: "answer-malformed", issue };
+    const usage = sanitizeUsage(result.usage);
     const questions = plannedQuestionPlans(plan, plannedRequest);
     const partition = plannedPartition(plan, plannedRequest);
-    return deepFreeze(
-        questions.map(({ obligation, contextPlan, questionDefinition }) => {
-            const answer: SystemOneAnswer | undefined =
-                result.answers[obligation.questionId];
-            if (answer === undefined || answer.type !== "noul") {
-                throw new Error(
-                    `MECE result is missing Noul answer ${obligation.questionId}.`,
-                );
-            }
-            return {
-                obligationId: obligation.id,
-                questionId: obligation.questionId,
-                contextPlanId: contextPlan.id,
-                ...partition,
-                requestId: plannedRequest.id,
-                questionState: "answered" as const,
-                probability: answer.noul,
-                status: classify(answer.noul),
-                evidence: {
-                    providerId: result.providerId,
-                    modelId: result.modelId,
-                    requestedModel: result.requestedModel,
-                    reportedModel: result.reportedModel,
-                    capabilityVersion: result.capabilityVersion,
+    return {
+        status: "answered",
+        evaluations: deepFreeze(
+            questions.map((question) =>
+                answeredEvaluation(
+                    plannedRequest,
+                    result,
                     hashes,
-                    questionHash: questionDefinition.hash,
-                    usage: usages,
-                },
-            } satisfies AuditEvaluation;
-        }),
-    );
+                    partition,
+                    usage,
+                    question,
+                ),
+            ),
+        ),
+    };
+};
+
+/** Validates one complete provider result and emits a sanitized evaluation per obligation; a malformed result throws. */
+export const createMeceEvaluation = (
+    plan: MecePlan,
+    plannedRequest: MecePlannedRequest,
+    result: SystemOneResult,
+) => {
+    const evaluated = evaluateProviderResult(plan, plannedRequest, result);
+    if (evaluated.status === "answer-malformed")
+        throw new MeceProviderResultValidationError(evaluated.issue);
+    return evaluated.evaluations;
+};
+
+/** Rejects a failure stage that contradicts admission: an unadmitted request has no usage or other code. */
+const assertFailureStage = (
+    plannedRequest: MecePlannedRequest,
+    usages: readonly SystemOneUsageAttempt[],
+    code: MeceFailureCode | undefined,
+) => {
+    const conflicts = plannedRequest.admitted
+        ? code === "request-not-admitted"
+        : usages.length > 0 ||
+          (code !== undefined && code !== "request-not-admitted");
+    if (conflicts) {
+        throw new Error(
+            "MECE failure stage conflicts with request admission or usage evidence.",
+        );
+    }
+    if (usages.some(({ phase }) => phase !== "evaluation")) {
+        throw new Error(
+            "MECE failed evaluation contains non-evaluation usage evidence.",
+        );
+    }
+};
+
+/** The failure code: explicit, else implied by admission and by the failure's type. */
+const failureCodeFor = (
+    plannedRequest: MecePlannedRequest,
+    reason: unknown,
+    code: MeceFailureCode | undefined,
+): MeceFailureCode => {
+    if (code !== undefined) return code;
+    if (!plannedRequest.admitted) return "request-not-admitted";
+    return reason instanceof MeceProviderResultValidationError
+        ? "answer-malformed"
+        : "provider-evaluation-failed";
 };
 
 /** Records a failed request without inventing provider answers or losing usage attempts. */
@@ -270,34 +389,17 @@ export const createFailedMeceEvaluations = (
     const questionPlans = plannedQuestionPlans(plan, plannedRequest);
     const partition = plannedPartition(plan, plannedRequest);
     const usages = sanitizeUsage(usage);
-    if (
-        (!plannedRequest.admitted &&
-            (usages.length > 0 ||
-                (options.code !== undefined &&
-                    options.code !== "request-not-admitted"))) ||
-        (plannedRequest.admitted && options.code === "request-not-admitted")
-    ) {
-        throw new Error(
-            "MECE failure stage conflicts with request admission or usage evidence.",
-        );
-    }
-    if (usages.some(({ phase }) => phase !== "evaluation")) {
-        throw new Error(
-            "MECE failed evaluation contains non-evaluation usage evidence.",
-        );
-    }
-    const code =
-        options.code ??
-        (!plannedRequest.admitted
-            ? "request-not-admitted"
-            : reason instanceof MeceProviderResultValidationError
-              ? "answer-malformed"
-              : "provider-evaluation-failed");
-    const questionState = questionStateForFailureCode(code);
+    assertFailureStage(plannedRequest, usages, options.code);
+    const code = failureCodeFor(plannedRequest, reason, options.code);
     const reasonCodes = plannedRequest.admitted
         ? [code]
         : plannedRequest.reasons;
-    const failureReason = safeFailureReason(code, reasonCodes);
+    const error = {
+        code,
+        reason: safeFailureReason(code, reasonCodes),
+        reasonCodes,
+    };
+    const questionState = questionStateForFailureCode(code);
     return deepFreeze(
         questionPlans.map(
             ({ obligation, contextPlan, questionDefinition }) =>
@@ -319,7 +421,7 @@ export const createFailedMeceEvaluations = (
                         questionHash: questionDefinition.hash,
                         usage: usages,
                     },
-                    error: { code, reason: failureReason, reasonCodes },
+                    error,
                 }) satisfies AuditEvaluation,
         ),
     );

@@ -1,12 +1,12 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { main } from "@/src/cli/cli.ts";
 import type { ReviewOutcome } from "@/src/review/review.ts";
 import { runReview } from "@/src/review/review.ts";
-import type { NoulQuestion } from "@/src/type/review/request.ts";
+import type { ReviewOutput } from "@/src/type/review/report.ts";
+import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
 import type { ReviewFileContext } from "@/src/type/review/source.ts";
-import { withoutApiCredentials } from "@/test/cli-test-helpers.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
@@ -76,8 +76,8 @@ type ResponseHandler = (
     requestIndex: number,
 ) => Response | Promise<Response>;
 
+/** The CLI's provider configuration: only the fixture TypeSafe key. */
 const testEnvironment = (): NodeJS.ProcessEnv => ({
-    ...withoutApiCredentials(process.env),
     TYPESAFE_API_KEY: API_KEY,
 });
 
@@ -118,7 +118,11 @@ const reviewResponse = (
     });
 };
 
-const captureMainScenarios = (
+/**
+ * Runs `main` with an injected output and transport: every report line and
+ * provider request of the scenarios is captured without patching globals.
+ */
+const captureMainScenarios = async (
     _cwd: string,
     scenarios: readonly MainScenario[],
     respond: ResponseHandler,
@@ -130,57 +134,31 @@ const captureMainScenarios = (
         error: [],
         all: [],
     };
-    const recordOutput = (channel: OutputChannel, message: unknown) => {
-        const line = String(message);
-        output[channel].push(line);
-        output.all.push(line);
+    const write: ReviewOutput = ({ channel, message }) => {
+        output[channel].push(message);
+        output.all.push(message);
     };
-    const log = spyOn(console, "log").mockImplementation((message) =>
-        recordOutput("log", message),
-    );
-    const warn = spyOn(console, "warn").mockImplementation((message) =>
-        recordOutput("warn", message),
-    );
-    const error = spyOn(console, "error").mockImplementation((message) =>
-        recordOutput("error", message),
-    );
-    const fetchImplementation = Object.assign(
-        async (
-            input: Parameters<typeof globalThis.fetch>[0],
-            init?: Parameters<typeof globalThis.fetch>[1],
-        ) => {
-            const body = String(init?.body);
-            const payload: RequestPayload = JSON.parse(body);
-            const requestIndex = requests.length;
-            requests.push({
-                url: String(input),
-                authorization:
-                    new Headers(init?.headers).get("authorization") ?? "",
-                body,
-                payload,
-            });
-            return respond(payload, requestIndex);
-        },
-        { preconnect: globalThis.fetch.preconnect },
-    );
-    const fetch = spyOn(globalThis, "fetch").mockImplementation(
-        fetchImplementation,
-    );
-
-    const pending = Promise.all(
+    const fetch: Fetch = async (input, init) => {
+        const body = String(init?.body);
+        const payload: RequestPayload = JSON.parse(body);
+        const requestIndex = requests.length;
+        requests.push({
+            url: String(input),
+            authorization:
+                new Headers(init?.headers).get("authorization") ?? "",
+            body,
+            payload,
+        });
+        return respond(payload, requestIndex);
+    };
+    const review: typeof runReview = (options) =>
+        runReview({ ...options, fetch });
+    const outcomes = await Promise.all(
         scenarios.map(({ args }) =>
-            main(args, PROJECT_ROOT, runReview, testEnvironment()),
+            main(args, PROJECT_ROOT, review, testEnvironment(), write),
         ),
     );
-
-    return pending
-        .then((outcomes) => ({ outcomes, requests, output }))
-        .finally(() => {
-            fetch.mockRestore();
-            log.mockRestore();
-            warn.mockRestore();
-            error.mockRestore();
-        });
+    return { outcomes, requests, output };
 };
 
 const callAt = (run: MainRun, index: number): CapturedRequest => {

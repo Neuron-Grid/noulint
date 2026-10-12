@@ -6,8 +6,8 @@ import {
     type SourceSlice,
     sliceSourceBytes,
 } from "@/src/review/partition.ts";
-import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
 import { buildReviewState } from "@/src/review/state.ts";
+import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
     SystemOneProviderModelBinding,

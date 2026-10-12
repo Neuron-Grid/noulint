@@ -29,68 +29,79 @@ const hasExactKeys = (
     Object.keys(value).length === keys.length &&
     keys.every((key) => Object.hasOwn(value, key));
 
+type JsonIssue = string | null;
+
+/** The issue of an own enumerable data property, or of its JSON value. */
+const dataPropertyIssue = (
+    owner: object,
+    key: string,
+    ancestors: readonly object[],
+    invalidProperty: string,
+): JsonIssue => {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+    return descriptor === undefined ||
+        !("value" in descriptor) ||
+        !descriptor.enumerable
+        ? invalidProperty
+        : jsonIssue(descriptor.value, ancestors);
+};
+
+const arrayIssue = (entry: unknown[], ancestors: readonly object[]) =>
+    Object.getPrototypeOf(entry) !== Array.prototype ||
+    Reflect.ownKeys(entry).length !== entry.length + 1
+        ? "Invalid JSON array."
+        : Array.from(entry.keys()).reduce<JsonIssue>(
+              (issue, index) =>
+                  issue ??
+                  dataPropertyIssue(
+                      entry,
+                      String(index),
+                      ancestors,
+                      "Invalid JSON array item.",
+                  ),
+              null,
+          );
+
+const objectIssue = (entry: object, ancestors: readonly object[]) => {
+    if (!isPlainRecord(entry)) return "Invalid JSON object.";
+    const keys = Object.keys(entry);
+    if (Reflect.ownKeys(entry).length !== keys.length)
+        return "Invalid JSON object key.";
+    return keys.reduce<JsonIssue>(
+        (issue, key) =>
+            issue ??
+            dataPropertyIssue(
+                entry,
+                key,
+                ancestors,
+                "Invalid JSON object property.",
+            ),
+        null,
+    );
+};
+
+/** The first reason a value is not plain, acyclic JSON, or null when it is. */
+const jsonIssue = (entry: unknown, ancestors: readonly object[]): JsonIssue => {
+    if (
+        entry === null ||
+        typeof entry === "string" ||
+        typeof entry === "boolean"
+    )
+        return null;
+    if (typeof entry === "number")
+        return Number.isFinite(entry) ? null : "Invalid JSON number.";
+    if (typeof entry !== "object") return "Invalid JSON value.";
+    if (ancestors.includes(entry)) return "Cyclic JSON value.";
+    const path = [...ancestors, entry];
+    return Array.isArray(entry)
+        ? arrayIssue(entry, path)
+        : objectIssue(entry, path);
+};
+
+/** Serializes plain JSON with object keys sorted; non-JSON values throw. */
 const canonicalJson = (value: unknown) => {
-    const active = new WeakSet<object>();
-    const validate = (entry: unknown) => {
-        if (
-            entry === null ||
-            typeof entry === "string" ||
-            typeof entry === "boolean"
-        )
-            return;
-        if (typeof entry === "number") {
-            if (!Number.isFinite(entry))
-                throw new Error("Invalid JSON number.");
-            return;
-        }
-        if (typeof entry !== "object") throw new Error("Invalid JSON value.");
-        if (active.has(entry)) throw new Error("Cyclic JSON value.");
-        active.add(entry);
-        try {
-            if (Array.isArray(entry)) {
-                if (
-                    Object.getPrototypeOf(entry) !== Array.prototype ||
-                    Reflect.ownKeys(entry).length !== entry.length + 1
-                ) {
-                    throw new Error("Invalid JSON array.");
-                }
-                for (let index = 0; index < entry.length; index += 1) {
-                    const descriptor = Object.getOwnPropertyDescriptor(
-                        entry,
-                        String(index),
-                    );
-                    if (
-                        descriptor === undefined ||
-                        !("value" in descriptor) ||
-                        !descriptor.enumerable
-                    ) {
-                        throw new Error("Invalid JSON array item.");
-                    }
-                    validate(descriptor.value);
-                }
-                return;
-            }
-            if (!isPlainRecord(entry)) throw new Error("Invalid JSON object.");
-            const ownKeys = Reflect.ownKeys(entry);
-            const keys = Object.keys(entry);
-            if (ownKeys.length !== keys.length)
-                throw new Error("Invalid JSON object key.");
-            for (const key of keys) {
-                const descriptor = Object.getOwnPropertyDescriptor(entry, key);
-                if (
-                    descriptor === undefined ||
-                    !("value" in descriptor) ||
-                    !descriptor.enumerable
-                ) {
-                    throw new Error("Invalid JSON object property.");
-                }
-                validate(descriptor.value);
-            }
-        } finally {
-            active.delete(entry);
-        }
-    };
-    validate(value);
+    const issue = jsonIssue(value, []);
+    if (issue !== null) throw new Error(issue);
     const serialized = JSON.stringify(value, (_key, entry: unknown) =>
         isPlainRecord(entry)
             ? Object.fromEntries(
@@ -140,6 +151,17 @@ const validateQuestion = (value: unknown) => {
     } satisfies NoulQuestion;
 };
 
+/** A string state is sent as is; an object state is sent as canonical JSON. */
+const wireState = (stateValue: unknown) => {
+    try {
+        if (typeof stateValue === "string") return stateValue;
+        if (isPlainRecord(stateValue)) return canonicalJson(stateValue);
+    } catch {
+        // Fall through to the fixed invalid-input failure.
+    }
+    throw new Error("Invalid Clef input. No request was sent.");
+};
+
 const sha256 = (value: string) =>
     createHash("sha256").update(value, "utf8").digest("hex");
 
@@ -158,14 +180,7 @@ export const prepareClefInput = (input: DecisionInput, model: ClefModel) => {
     if (!isPlainRecord(questionsValue))
         throw new Error("Invalid Clef input. No request was sent.");
 
-    let state: string;
-    try {
-        if (typeof stateValue === "string") state = stateValue;
-        else if (isPlainRecord(stateValue)) state = canonicalJson(stateValue);
-        else throw new Error("Invalid state.");
-    } catch {
-        throw new Error("Invalid Clef input. No request was sent.");
-    }
+    const state = wireState(stateValue);
 
     const entries = Object.entries(questionsValue);
     if (entries.length < 1 || entries.length > 64) {

@@ -69,14 +69,21 @@ const exclusionsFor = (input: ReviewInput) => {
     );
 };
 
+/** The diff's per-file sections, each starting at its `diff --git` header; earlier lines are dropped. */
+const diffSections = (diff: string) => {
+    const lines = diff
+        .split("\n")
+        .map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+    const starts = lines.flatMap((line, index) =>
+        line.startsWith("diff --git ") ? [index] : [],
+    );
+    return starts.map((start, position) =>
+        lines.slice(start, starts[position + 1] ?? lines.length),
+    );
+};
+
 const hasVerifiedDiffDeletion = (diff: string, path: string) => {
-    const sections: string[][] = [];
-    for (const line of diff.split("\n")) {
-        const normalizedLine = line.endsWith("\r") ? line.slice(0, -1) : line;
-        if (normalizedLine.startsWith("diff --git "))
-            sections.push([normalizedLine]);
-        else sections.at(-1)?.push(normalizedLine);
-    }
+    const sections = diffSections(diff);
     const expectedHeader = `diff --git a/${path} b/${path}`;
     return sections.some(
         (section) =>

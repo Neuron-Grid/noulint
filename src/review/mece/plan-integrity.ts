@@ -1,7 +1,7 @@
 import { hashJson } from "@/src/review/audit/value.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 
-import { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
+import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import { assertContextPlansIntegrity } from "./context-plan-integrity.ts";
 import { exactSet, sortedUnique } from "./identifiers.ts";
 import { assignedPartitionIds } from "./partition-plan.ts";
@@ -114,58 +114,72 @@ const assertRuleManifestIntegrity = (plan: MecePlan) => {
     }
 };
 
-const assertSourceManifestIntegrity = (plan: MecePlan) => {
-    const expectedPaths = plan.sourceManifest.expectedSources;
-    const actualPaths = plan.sourceManifest.actualSources.map(
-        ({ path }) => path,
+type SourceManifestSnapshot = NonNullable<
+    MecePlan["sourceManifest"]["snapshot"]
+>;
+
+/** An attached snapshot must list the same sources and files and bind each file's content hash. */
+const assertSnapshotRecordsManifest = (
+    plan: MecePlan,
+    snapshot: SourceManifestSnapshot,
+    actualPaths: readonly string[],
+) => {
+    const { expectedSources, changedPaths, actualSources } =
+        plan.sourceManifest;
+    exactSet(expectedSources, snapshot.expectedSources, "snapshot sources");
+    exactSet(
+        actualPaths,
+        snapshot.files.map(({ path }) => path),
+        "snapshot actual files",
     );
-    const exclusionPaths = plan.sourceManifest.exclusions.map(
-        ({ path }) => path,
-    );
-    const classifiedPaths = [...actualPaths, ...exclusionPaths];
-    exactSet(expectedPaths, classifiedPaths, "source classifications");
-    if (plan.sourceManifest.snapshot !== null) {
-        exactSet(
-            expectedPaths,
-            plan.sourceManifest.snapshot.expectedSources,
-            "snapshot sources",
-        );
-        exactSet(
-            actualPaths,
-            plan.sourceManifest.snapshot.files.map(({ path }) => path),
-            "snapshot actual files",
-        );
-        if (
-            plan.sourceManifest.snapshot.hash !== plan.snapshotHash ||
-            !plan.sourceManifest.changedPaths.every((path) =>
-                expectedPaths.includes(path),
-            )
-        ) {
-            throw new Error(
-                "MECE source snapshot hash or changed-path coverage does not match its manifest.",
-            );
-        }
-        for (const source of plan.sourceManifest.actualSources) {
-            const snapshotFile = plan.sourceManifest.snapshot.files.find(
-                ({ path }) => path === source.path,
-            );
-            if (snapshotFile?.contentHash !== source.contentHash) {
-                throw new Error(
-                    `MECE snapshot content hash does not match ${source.path}.`,
-                );
-            }
-        }
-    } else {
-        const changedPaths = plan.sourceManifest.changedPaths;
-        if (changedPaths.length !== new Set(changedPaths).size) {
-            throw new Error("MECE source manifest duplicates changed paths.");
-        }
-        exactSet(
-            sortedUnique([...changedPaths, ...actualPaths, ...exclusionPaths]),
-            expectedPaths,
-            "independent expected source universe",
+    if (
+        snapshot.hash !== plan.snapshotHash ||
+        !changedPaths.every((path) => expectedSources.includes(path))
+    ) {
+        throw new Error(
+            "MECE source snapshot hash or changed-path coverage does not match its manifest.",
         );
     }
+    for (const source of actualSources) {
+        const snapshotFile = snapshot.files.find(
+            ({ path }) => path === source.path,
+        );
+        if (snapshotFile?.contentHash !== source.contentHash) {
+            throw new Error(
+                `MECE snapshot content hash does not match ${source.path}.`,
+            );
+        }
+    }
+};
+
+/** Without a snapshot, changed, collected, and excluded paths form the expected universe. */
+const assertIndependentSourceUniverse = (
+    plan: MecePlan,
+    classifiedPaths: readonly string[],
+) => {
+    const { changedPaths, expectedSources } = plan.sourceManifest;
+    if (changedPaths.length !== new Set(changedPaths).size) {
+        throw new Error("MECE source manifest duplicates changed paths.");
+    }
+    exactSet(
+        sortedUnique([...changedPaths, ...classifiedPaths]),
+        expectedSources,
+        "independent expected source universe",
+    );
+};
+
+const assertSourceManifestIntegrity = (plan: MecePlan) => {
+    const { expectedSources, actualSources, exclusions, snapshot } =
+        plan.sourceManifest;
+    const actualPaths = actualSources.map(({ path }) => path);
+    const classifiedPaths = [
+        ...actualPaths,
+        ...exclusions.map(({ path }) => path),
+    ];
+    exactSet(expectedSources, classifiedPaths, "source classifications");
+    if (snapshot !== null)
+        assertSnapshotRecordsManifest(plan, snapshot, actualPaths);
+    else assertIndependentSourceUniverse(plan, classifiedPaths);
 };
 
 const assertObligationCoverage = (plan: MecePlan) => {

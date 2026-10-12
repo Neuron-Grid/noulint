@@ -110,54 +110,60 @@ const pathsMatchChangedPaths = (
         ? changedPaths.has(paths.oldPath)
         : changedPaths.has(paths.oldPath) && changedPaths.has(paths.newPath);
 
+/** Splits a quoted `diff --git` header into its old token and the new path after spaces. */
+const parseQuotedHeader = (body: string, changedPaths: ReadonlySet<string>) => {
+    const oldToken = readQuotedPath(body, 0);
+    if (oldToken === null || body[oldToken.end] !== " ") return null;
+    const newEncodedPath = body.slice(oldToken.end + 1).replace(/^ +/u, "");
+    const paths = decodeDiffFilePaths(oldToken.value, newEncodedPath);
+    return paths !== null && pathsMatchChangedPaths(paths, changedPaths)
+        ? paths
+        : null;
+};
+
+/** An unquoted header is ambiguous unless exactly one space split names changed paths. */
+const parseUnquotedHeader = (
+    body: string,
+    changedPaths: ReadonlySet<string>,
+) => {
+    const separators = Array.from(body.matchAll(/ /gu), ({ index }) => index);
+    const matches = separators.flatMap((separator) => {
+        const paths = decodeDiffFilePaths(
+            body.slice(0, separator),
+            body.slice(separator + 1),
+        );
+        return paths !== null && pathsMatchChangedPaths(paths, changedPaths)
+            ? [paths]
+            : [];
+    });
+    return matches.length === 1 ? (matches[0] ?? null) : null;
+};
+
 export const parseDiffFilePaths = (
     line: string,
     changedPaths: ReadonlySet<string>,
 ) => {
     const body = withoutCarriageReturn(line).slice("diff --git ".length);
+    return body.startsWith('"')
+        ? parseQuotedHeader(body, changedPaths)
+        : parseUnquotedHeader(body, changedPaths);
+};
 
-    if (body.startsWith('"')) {
-        const oldToken = readQuotedPath(body, 0);
-        if (oldToken === null || body[oldToken.end] !== " ") return null;
-        let newStart = oldToken.end + 1;
-        while (body[newStart] === " ") newStart += 1;
-        const paths = decodeDiffFilePaths(oldToken.value, body.slice(newStart));
-        return paths !== null && pathsMatchChangedPaths(paths, changedPaths)
-            ? paths
-            : null;
+/** The path of a `---`/`+++` marker body: a quoted token or the text before a tab. */
+const markerPath = (body: string) => {
+    if (!body.startsWith('"')) {
+        const tab = body.indexOf("\t");
+        return tab < 0 ? body : body.slice(0, tab);
     }
-
-    const matches: Array<{ oldPath: string; newPath: string }> = [];
-    let separator = body.indexOf(" ");
-    while (separator >= 0) {
-        const paths = decodeDiffFilePaths(
-            body.slice(0, separator),
-            body.slice(separator + 1),
-        );
-        if (paths !== null && pathsMatchChangedPaths(paths, changedPaths)) {
-            matches.push(paths);
-        }
-        separator = body.indexOf(" ", separator + 1);
-    }
-
-    return matches.length === 1 ? (matches[0] ?? null) : null;
+    const token = readQuotedPath(body, 0);
+    if (token === null) return null;
+    const suffix = body.slice(token.end);
+    return suffix === "" || suffix.startsWith("\t") ? token.value : null;
 };
 
 export const parsePatchMarker = (line: string, prefix: "a" | "b") => {
-    const body = withoutCarriageReturn(line).slice(4);
-    let path: string | null;
-
-    if (body.startsWith('"')) {
-        const token = readQuotedPath(body, 0);
-        if (token === null) return null;
-        const suffix = body.slice(token.end);
-        if (suffix !== "" && !suffix.startsWith("\t")) return null;
-        path = token.value;
-    } else {
-        const tab = body.indexOf("\t");
-        path = tab < 0 ? body : body.slice(0, tab);
-    }
-
+    const path = markerPath(withoutCarriageReturn(line).slice(4));
+    if (path === null) return null;
     if (path === "/dev/null") return { path: null };
     if (!path.startsWith(`${prefix}/`) || path.length === 2) return null;
     return { path: path.slice(2) };

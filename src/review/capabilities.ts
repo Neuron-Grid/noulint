@@ -5,6 +5,7 @@ import type {
 } from "@/src/type/review/system-one.ts";
 
 import { resolveSystemOneBinding } from "./providers/system-one/catalog.ts";
+import { wireBodyFor, wireRequestFor } from "./providers/system-one/wire.ts";
 
 export { summarizeSystemOneUsage } from "./system-one-usage.ts";
 
@@ -21,30 +22,17 @@ export const getModelCapabilities = (
         providerId === undefined ? {} : { providerId },
     ).capabilities;
 
+const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength;
+
+/** Measures the exact wire input and body the binding would send; unserializable input is reported, not thrown. */
 const measureSystemOneRequest = (
     request: SystemOneRequest,
     binding: SystemOneProviderModelBinding,
 ) => {
     try {
-        const entries = Object.entries(request.questions);
-        const wireQuestions =
-            binding.questionIdStrategy === "sequential"
-                ? Object.fromEntries(
-                      entries.map(([, question], index) => [
-                          `q${index}`,
-                          question,
-                      ]),
-                  )
-                : request.questions;
-        const requestInput = JSON.stringify({
-            state: request.state,
-            questions: wireQuestions,
-        });
-        const body = JSON.stringify({
-            model: binding.requestModel,
-            state: request.state,
-            questions: wireQuestions,
-        });
+        const wire = wireRequestFor(request, binding.questionIdStrategy);
+        const requestInput = JSON.stringify(wire.request);
+        const body = wireBodyFor(binding, wire);
         const state =
             typeof request.state === "string"
                 ? request.state
@@ -56,22 +44,19 @@ const measureSystemOneRequest = (
         ) {
             return { kind: "serialization-failure" as const };
         }
-        const encoder = new TextEncoder();
-        const stateBytes = encoder.encode(state).byteLength;
         const longestQuestionBytes = Math.max(
             0,
-            ...entries.map(([, question]) => {
+            ...Object.values(request.questions).map((question) => {
                 const serialized = JSON.stringify(question);
-                return serialized === undefined
-                    ? 0
-                    : encoder.encode(serialized).byteLength;
+                return serialized === undefined ? 0 : utf8Bytes(serialized);
             }),
         );
         return {
             kind: "measured" as const,
-            inputBytes: encoder.encode(requestInput).byteLength,
-            requestBytes: encoder.encode(body).byteLength,
-            statePlusLongestQuestionBytes: stateBytes + longestQuestionBytes,
+            inputBytes: utf8Bytes(requestInput),
+            requestBytes: utf8Bytes(body),
+            statePlusLongestQuestionBytes:
+                utf8Bytes(state) + longestQuestionBytes,
         };
     } catch {
         return { kind: "serialization-failure" as const };
@@ -101,38 +86,40 @@ export const assessSystemOneRequestBudget = (
     }
     const { requestBytes, inputBytes, statePlusLongestQuestionBytes } =
         measurement;
-    const reasons: string[] = [];
-    const contextInputByteLimit =
-        capabilities.contextWindowTokens -
-        capabilities.contextSafetyMarginTokens;
     const inputByteLimit = Math.min(
         capabilities.maxInputBytes,
-        contextInputByteLimit,
+        capabilities.contextWindowTokens -
+            capabilities.contextSafetyMarginTokens,
     );
-    if (
-        capabilities.maxQuestions !== null &&
-        Object.keys(request.questions).length > capabilities.maxQuestions
-    ) {
-        reasons.push("question-count");
-    }
-    if (
-        Object.values(request.questions).some(
-            (question) =>
-                !capabilities.supportedQuestionTypes.includes(question.type),
-        )
-    ) {
-        reasons.push("unsupported-question-type");
-    }
-    if (inputBytes > inputByteLimit) reasons.push("input-byte-budget");
-    if (requestBytes > capabilities.maxBodyBytes) reasons.push("body-limit");
-    if (
-        capabilities.maxStatePlusLongestQuestionTokens !== undefined &&
-        statePlusLongestQuestionBytes >
-            capabilities.maxStatePlusLongestQuestionTokens -
-                (capabilities.stateQuestionSafetyMarginTokens ?? 0)
-    ) {
-        reasons.push("state-plus-longest-question-budget");
-    }
+    const questions = Object.values(request.questions);
+    const exceeded = [
+        [
+            "question-count",
+            capabilities.maxQuestions !== null &&
+                questions.length > capabilities.maxQuestions,
+        ],
+        [
+            "unsupported-question-type",
+            questions.some(
+                (question) =>
+                    !capabilities.supportedQuestionTypes.includes(
+                        question.type,
+                    ),
+            ),
+        ],
+        ["input-byte-budget", inputBytes > inputByteLimit],
+        ["body-limit", requestBytes > capabilities.maxBodyBytes],
+        [
+            "state-plus-longest-question-budget",
+            capabilities.maxStatePlusLongestQuestionTokens !== undefined &&
+                statePlusLongestQuestionBytes >
+                    capabilities.maxStatePlusLongestQuestionTokens -
+                        (capabilities.stateQuestionSafetyMarginTokens ?? 0),
+        ],
+    ] as const;
+    const reasons = exceeded.flatMap(([reason, applies]) =>
+        applies ? [reason] : [],
+    );
 
     return {
         admitted: reasons.length === 0,

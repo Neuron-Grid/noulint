@@ -24,48 +24,44 @@ export type {
     ReviewUsageTotals,
 } from "@/src/type/review/result.ts";
 
-/** Writes a report line through the matching console method. */
+/** The console boundary: writes a report line through the matching console method. */
 export const writeToConsole: ReviewOutput = ({ channel, message }) => {
     console[channel](message);
 };
 
-const printReport = (report: ReviewReport, write: ReviewOutput) => {
-    for (const line of report.lines) {
-        write(line);
-    }
+const writeLines = (
+    lines: readonly ReviewReport["lines"][number][],
+    write: ReviewOutput,
+) => {
+    for (const line of lines) write(line);
+};
+
+/** Writes the review report through `write` and returns its outcome. */
+export const printReviewResult = (
+    result: ReviewResult,
+    write: ReviewOutput,
+) => {
+    const report = buildReviewReport(result);
+    writeLines(report.lines, write);
     return report.outcome;
 };
 
-export const printReviewResult = (
-    result: ReviewResult,
-    write: ReviewOutput = writeToConsole,
-) => printReport(buildReviewReport(result), write);
-
-/** Writes aggregate provider request and token usage through the selected output. */
+/** Writes aggregate provider request and token usage through `write`. */
 export const printReviewUsageSummary = (
     usage: ReviewUsageBreakdown,
-    write: ReviewOutput = writeToConsole,
-) => {
-    for (const line of buildReviewUsageLines(usage, "overall")) {
-        write(line);
-    }
-};
+    write: ReviewOutput,
+) => writeLines(buildReviewUsageLines(usage, "overall"), write);
 
 /**
- * Writes selected review details through the supplied output or matching console method.
+ * Writes selected review details through `write`.
  * @param results Detail results to write, in display order.
  * @param selection The selected targets and counts for the summary line.
- * @param write Optional output callback, defaulting to the console.
+ * @param write Output that receives each report line.
  * @example
- * printReviewDetails(results, selection);
+ * printReviewDetails(results, selection, writeToConsole);
  */
 export const printReviewDetails = (
     results: readonly ReviewDetailResult[],
     selection: ReviewDetailSelection,
-    write: ReviewOutput = writeToConsole,
-) => {
-    const lines = buildDetailReport(results, selection);
-    for (const line of lines) {
-        write(line);
-    }
-};
+    write: ReviewOutput,
+) => writeLines(buildDetailReport(results, selection), write);

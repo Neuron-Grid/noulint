@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 
 import {
     InputLimitError,
@@ -6,6 +6,7 @@ import {
     RequestBodyLimitError,
 } from "@/src/review/decision.ts";
 import {
+    CLEF_DIAGNOSTIC_DEADLINE_MS,
     createClefProbe,
     createClefUsageDiagnostics,
 } from "@/src/review/providers/cloudflare-clef.ts";
@@ -13,6 +14,7 @@ import type { ClefModel } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 
 import { createClefTestTransport } from "./clef-test-helpers.ts";
+import { failureOf, scriptedTransport } from "./transport-test-helpers.ts";
 
 const accountId = "0123456789abcdef0123456789abcdef";
 const apiToken = "clef-fixture-token";
@@ -169,12 +171,7 @@ test("Clef rejects invalid UTF-8 in success and error bodies without exposing ra
             fetch: async () =>
                 new Response(invalidUtf8MessagesBody.slice(), { status }),
         });
-        let failure: unknown;
-        try {
-            await probe(input);
-        } catch (error) {
-            failure = error;
-        }
+        const failure = await failureOf(probe(input));
         expect(failure).toBeInstanceOf(Error);
         const message = failure instanceof Error ? failure.message : "";
         expect(message).toContain("Cloudflare response was not valid UTF-8");
@@ -262,13 +259,12 @@ const badResults: Array<{ name: string; payload: unknown; message: string }> = [
 ];
 for (const { name, payload, message } of badResults) {
     test(`Clef rejects ${name} rather than filling a result`, async () => {
-        let requests = 0;
-        const evaluate = withResponse(async () => {
-            requests += 1;
-            return Response.json({ ...envelope, result: payload });
-        });
+        const transport = scriptedTransport(() =>
+            Response.json({ ...envelope, result: payload }),
+        );
+        const evaluate = withResponse(transport.fetch);
         await expect(evaluate(input)).rejects.toThrow(message);
-        expect(requests).toBe(1);
+        expect(transport.calls).toHaveLength(1);
     });
 }
 
@@ -284,10 +280,8 @@ for (const scenario of [
     { status: 302, code: 1000, message: "HTTP 302" },
 ]) {
     test(`Clef HTTP ${scenario.status}/${scenario.code} never retries or triggers token partitioning`, async () => {
-        let requests = 0;
-        const probe = withResponse(async () => {
-            requests += 1;
-            return Response.json(
+        const transport = scriptedTransport(() =>
+            Response.json(
                 {
                     success: false,
                     errors: [
@@ -299,14 +293,10 @@ for (const scenario of [
                     result,
                 },
                 { status: scenario.status, headers: { "retry-after": "0" } },
-            );
-        });
-        let failure: unknown;
-        try {
-            await probe(input);
-        } catch (error) {
-            failure = error;
-        }
+            ),
+        );
+        const probe = withResponse(transport.fetch);
+        const failure = await failureOf(probe(input));
         expect(failure).toBeInstanceOf(Error);
         expect(failure).toBeInstanceOf(ProviderUsageError);
         expect(failure instanceof InputLimitError).toBe(
@@ -324,36 +314,32 @@ for (const scenario of [
         expect(message).toContain(scenario.message);
         expect(message).not.toContain(apiToken);
         expect(message).not.toContain("PRIVATE_CODE");
-        expect(requests).toBe(1);
+        expect(transport.calls).toHaveLength(1);
     });
 }
 
 test("Clef keeps actual HTTP 413 as an input limit without disabling later diagnostics", async () => {
     const transport = createClefTestTransport({ ceiling: 4096 });
-    let requests = 0;
-    const fetch: Fetch = async (url, init) => {
-        requests += 1;
-        if (requests === 1) {
-            return Response.json(
-                {
-                    success: false,
-                    errors: [
-                        { code: 5021, message: "context estimate exceeded" },
-                    ],
-                    messages: [],
-                },
-                { status: 413 },
-            );
-        }
-        return transport.fetch(url, init);
-    };
-    const evaluate = createClefUsageDiagnostics({ accountId, apiToken, fetch });
-    let failure: unknown;
-    try {
-        await evaluate(input);
-    } catch (error) {
-        failure = error;
-    }
+    const firstRejected = scriptedTransport(({ index, url, init }) =>
+        index === 0
+            ? Response.json(
+                  {
+                      success: false,
+                      errors: [
+                          { code: 5021, message: "context estimate exceeded" },
+                      ],
+                      messages: [],
+                  },
+                  { status: 413 },
+              )
+            : transport.fetch(url, init),
+    );
+    const evaluate = createClefUsageDiagnostics({
+        accountId,
+        apiToken,
+        fetch: firstRejected.fetch,
+    });
+    const failure = await failureOf(evaluate(input));
 
     expect(failure).toBeInstanceOf(InputLimitError);
     expect(failure).toBeInstanceOf(ProviderUsageError);
@@ -367,7 +353,7 @@ test("Clef keeps actual HTTP 413 as an input limit without disabling later diagn
         "RULE:c1": { noul: 0.25 },
         "RULE.c1": { noul: 0.25 },
     });
-    expect(requests).toBeGreaterThan(1);
+    expect(firstRejected.calls.length).toBeGreaterThan(1);
 });
 
 for (const [body, message] of [
@@ -397,18 +383,12 @@ test("Clef sanitizes transport and interrupted-body failures without retrying", 
                 }),
             ),
     ];
-    for (const transport of transports) {
-        let requests = 0;
-        const probe = withResponse(async (url, init) => {
-            requests += 1;
-            return transport(url, init);
-        });
-        let failure: unknown;
-        try {
-            await probe(input);
-        } catch (error) {
-            failure = error;
-        }
+    for (const failing of transports) {
+        const transport = scriptedTransport(({ url, init }) =>
+            failing(url, init),
+        );
+        const probe = withResponse(transport.fetch);
+        const failure = await failureOf(probe(input));
         expect(failure).toBeInstanceOf(ProviderUsageError);
         if (failure instanceof ProviderUsageError) {
             expect(failure.message).toBe(
@@ -416,16 +396,13 @@ test("Clef sanitizes transport and interrupted-body failures without retrying", 
             );
             expect(failure.usage).toEqual([{ stage: "actual-1", status: 0 }]);
         }
-        expect(requests).toBe(1);
+        expect(transport.calls).toHaveLength(1);
     }
 });
 
 test("Clef rejects empty/excess questions and keeps the smaller diagnostic body cap", async () => {
-    let requests = 0;
-    const fetch: Fetch = async () => {
-        requests += 1;
-        return Response.json(envelope);
-    };
+    const transport = scriptedTransport(() => Response.json(envelope));
+    const { fetch } = transport;
     for (const model of ["clef", "clef-flash"] as const) {
         const evaluate = withResponse(fetch, model);
         for (const count of [0, 65]) {
@@ -444,7 +421,7 @@ test("Clef rejects empty/excess questions and keeps the smaller diagnostic body 
             probe({ ...input, state: "あ".repeat(6000) }),
         ).rejects.toThrow("16 KiB probe limit");
     }
-    expect(requests).toBe(0);
+    expect(transport.calls).toEqual([]);
 });
 
 for (const model of ["clef", "clef-flash"] as const) {
@@ -480,11 +457,8 @@ for (const model of ["clef", "clef-flash"] as const) {
 }
 
 test("Clef rejects an oversized UTF-8 review body, including question content, before HTTP", async () => {
-    let requests = 0;
-    const evaluate = withResponse(async () => {
-        requests += 1;
-        return Response.json(envelope);
-    });
+    const transport = scriptedTransport(() => Response.json(envelope));
+    const evaluate = withResponse(transport.fetch);
     const oversized = "あ".repeat(4_544_000);
     for (const request of [
         { ...input, state: oversized },
@@ -495,19 +469,14 @@ test("Clef rejects an oversized UTF-8 review body, including question content, b
             },
         },
     ]) {
-        let failure: unknown;
-        try {
-            await evaluate(request);
-        } catch (error) {
-            failure = error;
-        }
+        const failure = await failureOf(evaluate(request));
         expect(failure).toBeInstanceOf(RequestBodyLimitError);
         expect(failure).not.toBeInstanceOf(InputLimitError);
         expect(failure instanceof Error ? failure.message : "").toBe(
             "Clef request exceeds the 13 MiB body limit. No request was sent.",
         );
     }
-    expect(requests).toBe(0);
+    expect(transport.calls).toEqual([]);
 });
 
 test("Clef accepts 64 questions without changing their internal IDs", async () => {
@@ -532,44 +501,46 @@ test("Clef accepts 64 questions without changing their internal IDs", async () =
 });
 
 test("Clef deadline covers a stalled response body and aborts the request", async () => {
-    let signal: AbortSignal | null | undefined;
-    let closeStream: (() => void) | undefined;
-    let requests = 0;
-    const probe = withResponse(async (_url, init) => {
-        requests += 1;
-        signal = init?.signal;
-        return new Response(
-            new ReadableStream({
-                start(controller) {
-                    closeStream = () => controller.close();
-                },
-            }),
-        );
+    const stalledStreams: ReadableStreamDefaultController[] = [];
+    const transport = scriptedTransport(
+        () =>
+            new Response(
+                new ReadableStream({
+                    start(controller) {
+                        stalledStreams.push(controller);
+                    },
+                }),
+            ),
+    );
+    const probe = createClefProbe({
+        accountId,
+        apiToken,
+        fetch: transport.fetch,
+        deadlineMs: 1,
     });
-    const originalSetTimeout = globalThis.setTimeout;
-    const acceleratedSetTimeout = Object.assign(
-        (...args: Parameters<typeof globalThis.setTimeout>) => {
-            const [callback, delay, ...timerArgs] = args;
-            return originalSetTimeout(
-                callback,
-                delay === 120_000 ? 1 : delay,
-                ...timerArgs,
-            );
-        },
-        { __promisify__: originalSetTimeout.__promisify__ },
-    );
-    const timeout = spyOn(globalThis, "setTimeout").mockImplementation(
-        acceleratedSetTimeout,
-    );
     try {
         await expect(probe(input)).rejects.toThrow(
             "Cloudflare request timed out.",
         );
-        expect(timeout).toHaveBeenCalledWith(expect.any(Function), 120_000);
-        expect(signal?.aborted).toBe(true);
-        expect(requests).toBe(1);
+        expect(transport.calls).toHaveLength(1);
+        expect(transport.calls[0]?.init?.signal?.aborted).toBe(true);
     } finally {
-        timeout.mockRestore();
-        closeStream?.();
+        for (const controller of stalledStreams) controller.close();
     }
 }, 15_000);
+
+test("Clef diagnostics default to a two-minute deadline and reject invalid ones before HTTP", () => {
+    expect(CLEF_DIAGNOSTIC_DEADLINE_MS).toBe(120_000);
+    const transport = scriptedTransport(() => Response.json(envelope));
+    for (const deadlineMs of [0, -1, 1.5, Number.NaN]) {
+        expect(() =>
+            createClefProbe({
+                accountId,
+                apiToken,
+                fetch: transport.fetch,
+                deadlineMs,
+            }),
+        ).toThrow("Invalid Clef diagnostic deadline.");
+    }
+    expect(transport.calls).toEqual([]);
+});

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -6,6 +6,10 @@ import { runReview } from "@/src/index.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
 import { collectReviewInput } from "@/src/review/source.ts";
+import type {
+    ReviewOutput,
+    ReviewReportLine,
+} from "@/src/type/review/report.ts";
 import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
 import { createClefTestTransport } from "@/test/clef-test-helpers.ts";
 import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
@@ -17,18 +21,17 @@ const cloudflareProvider = {
     apiToken: "clef-review-fixture-token",
 } as const;
 
-const installClefFetch = (
-    fetcher: ReturnType<typeof createClefTestTransport>["fetch"],
-) =>
-    spyOn(globalThis, "fetch").mockImplementation(
-        Object.assign(
-            async (
-                input: Parameters<typeof globalThis.fetch>[0],
-                init?: RequestInit,
-            ) => fetcher(String(input), init),
-            { preconnect: globalThis.fetch.preconnect },
-        ),
-    );
+/** Collects every report line a run writes through its injected output. */
+const collectOutput = () => {
+    const lines: ReviewReportLine[] = [];
+    const output: ReviewOutput = (line) => {
+        lines.push(line);
+    };
+    return {
+        output,
+        text: () => lines.map(({ message }) => message).join("\n"),
+    };
+};
 
 const expectsApiKey = (
     message: string | undefined,
@@ -55,17 +58,6 @@ const typeSafeFetchFor =
         });
     };
 
-const installTypeSafeFetch = (fetcher: Fetch) =>
-    spyOn(globalThis, "fetch").mockImplementation(
-        Object.assign(
-            async (
-                input: Parameters<typeof globalThis.fetch>[0],
-                init?: RequestInit,
-            ) => fetcher(String(input), init),
-            { preconnect: globalThis.fetch.preconnect },
-        ),
-    );
-
 test("public API legacy options keep TypeSafe routing and reject incomplete responses", async () => {
     const requests: Array<{ url: string; authorization: string | null }> = [];
     const responses = [
@@ -73,85 +65,76 @@ test("public API legacy options keep TypeSafe routing and reject incomplete resp
         completeReviewAnswers(),
         { F01_SHARED_MUTABLE_STATE: { type: "noul", noul: 0.1 } },
     ];
-    const fetch = spyOn(globalThis, "fetch").mockImplementation(
-        Object.assign(
-            async (
-                input: Parameters<typeof globalThis.fetch>[0],
-                init?: RequestInit,
-            ) => {
-                requests.push({
-                    url: String(input),
-                    authorization: new Headers(init?.headers).get(
-                        "authorization",
-                    ),
-                });
-                return Response.json({
-                    answers: responses.shift(),
-                    model: "jev-1.13.0",
-                    usage: { input_tokens: 1, output_tokens: 1 },
-                });
-            },
-            { preconnect: globalThis.fetch.preconnect },
-        ),
-    );
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    try {
-        const outcomes = [
-            await withTemporaryRepository((cwd) =>
-                runReview({
-                    cwd,
-                    source: "project",
-                    apiKey: "legacy-default-key",
-                }),
-            ),
-            await withTemporaryRepository((cwd) =>
-                runReview({
-                    cwd,
-                    source: "project",
-                    apiKey: "legacy-custom-key",
-                    apiUrl: "https://proxy.example/review/",
-                }),
-            ),
-            await withTemporaryRepository((cwd) =>
-                runReview({
-                    cwd,
-                    source: "project",
-                    apiKey: "legacy-default-key",
-                }),
-            ),
-        ];
-        expect(outcomes.slice(0, 2)).toEqual([
-            { status: "PASS", exitCode: 0 },
-            { status: "PASS", exitCode: 0 },
-        ]);
-        expect(outcomes[2]).toMatchObject({
-            status: "ERROR",
-            exitCode: 2,
-            message:
-                "Audit incomplete: 20 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
+    const fetch: Fetch = async (url, init) => {
+        requests.push({
+            url,
+            authorization: new Headers(init?.headers).get("authorization"),
         });
-        const incomplete = outcomes[2];
-        if (!incomplete || incomplete.status !== "ERROR")
-            throw new Error("Expected an incomplete MECE audit.");
-        expect(incomplete.auditFailure?.certificate).toBe("not-issued");
-        expect(requests).toEqual([
-            {
-                url: "https://api.typesafe.ai/v1/systemone",
-                authorization: "Bearer legacy-default-key",
-            },
-            {
-                url: "https://proxy.example/review/v1/systemone",
-                authorization: "Bearer legacy-custom-key",
-            },
-            {
-                url: "https://api.typesafe.ai/v1/systemone",
-                authorization: "Bearer legacy-default-key",
-            },
-        ]);
-    } finally {
-        fetch.mockRestore();
-        log.mockRestore();
-    }
+        return Response.json({
+            answers: responses[requests.length - 1],
+            model: "jev-1.13.0",
+            usage: { input_tokens: 1, output_tokens: 1 },
+        });
+    };
+    const { output } = collectOutput();
+    const outcomes = [
+        await withTemporaryRepository((cwd) =>
+            runReview({
+                cwd,
+                source: "project",
+                apiKey: "legacy-default-key",
+                fetch,
+                output,
+            }),
+        ),
+        await withTemporaryRepository((cwd) =>
+            runReview({
+                cwd,
+                source: "project",
+                apiKey: "legacy-custom-key",
+                apiUrl: "https://proxy.example/review/",
+                fetch,
+                output,
+            }),
+        ),
+        await withTemporaryRepository((cwd) =>
+            runReview({
+                cwd,
+                source: "project",
+                apiKey: "legacy-default-key",
+                fetch,
+                output,
+            }),
+        ),
+    ];
+    expect(outcomes.slice(0, 2)).toEqual([
+        { status: "PASS", exitCode: 0 },
+        { status: "PASS", exitCode: 0 },
+    ]);
+    expect(outcomes[2]).toMatchObject({
+        status: "ERROR",
+        exitCode: 2,
+        message:
+            "Audit incomplete: 20 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
+    });
+    const incomplete = outcomes[2];
+    if (!incomplete || incomplete.status !== "ERROR")
+        throw new Error("Expected an incomplete MECE audit.");
+    expect(incomplete.auditFailure?.certificate).toBe("not-issued");
+    expect(requests).toEqual([
+        {
+            url: "https://api.typesafe.ai/v1/systemone",
+            authorization: "Bearer legacy-default-key",
+        },
+        {
+            url: "https://proxy.example/review/v1/systemone",
+            authorization: "Bearer legacy-custom-key",
+        },
+        {
+            url: "https://api.typesafe.ai/v1/systemone",
+            authorization: "Bearer legacy-default-key",
+        },
+    ]);
 });
 
 test("programmatic detail limits are validated before input collection", async () => {
@@ -187,131 +170,110 @@ test("deletion-only git diff is sent without source context", async () => {
 
 test("Cloudflare review rejects changed source before sending the audit", async () => {
     const transport = createClefTestTransport();
-    const fetch = installClefFetch(transport.fetch);
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-
-    try {
-        const outcome = await withTemporaryRepository(async (cwd) => {
-            mkdirSync(join(cwd, "dist"));
-            writeFileSync(join(cwd, "dist", "generated.ts"), "generated();\n");
-            warn.mockImplementation(() => {
+    const outcome = await withTemporaryRepository(async (cwd) => {
+        mkdirSync(join(cwd, "dist"));
+        writeFileSync(join(cwd, "dist", "generated.ts"), "generated();\n");
+        // The source changes while the skipped-source warning is reported.
+        const output: ReviewOutput = ({ channel }) => {
+            if (channel === "warn")
                 writeFileSync(
                     join(cwd, "tracked.ts"),
                     "export const tracked = 2;\n",
                 );
-            });
-
-            return runReview({
-                cwd,
-                source: "project",
-                provider: cloudflareProvider,
-                experimentalOptIn: true,
-            });
+        };
+        return runReview({
+            cwd,
+            source: "project",
+            provider: cloudflareProvider,
+            experimentalOptIn: true,
+            fetch: transport.fetch,
+            output,
         });
+    });
 
-        expect(outcome).toEqual({
-            status: "ERROR",
-            exitCode: 2,
-            message: "Review source snapshot changed or was altered.",
-        });
-        expect(transport.requests).toHaveLength(0);
-    } finally {
-        fetch.mockRestore();
-        warn.mockRestore();
-    }
+    expect(outcome).toEqual({
+        status: "ERROR",
+        exitCode: 2,
+        message: "Review source snapshot changed or was altered.",
+    });
+    expect(transport.requests).toHaveLength(0);
 });
 
 test("review rejects changed membership after the audit", async () => {
-    let cwd = "";
-    let added = false;
-    let fetchCalls = 0;
-    const fetch = installTypeSafeFetch(async (_url, init) => {
-        fetchCalls += 1;
-        if (!added) {
-            writeFileSync(
-                join(cwd, "added.ts"),
-                "export const added = true;\n",
-            );
-            added = true;
-        }
-        return typeSafeFetchFor(0.1)(
-            "https://api.typesafe.ai/v1/systemone",
-            init,
-        );
+    const sent: string[] = [];
+    const captured = collectOutput();
+    const outcome = await withTemporaryRepository(async (cwd) => {
+        // The first provider request adds a file, so the post-audit snapshot differs.
+        const fetch: Fetch = async (url, init) => {
+            if (sent.length === 0)
+                writeFileSync(
+                    join(cwd, "added.ts"),
+                    "export const added = true;\n",
+                );
+            sent.push(url);
+            return typeSafeFetchFor(0.1)(url, init);
+        };
+        return runReview({
+            cwd,
+            source: "project",
+            apiKey: "membership-test-key",
+            fetch,
+            output: captured.output,
+        });
     });
-    const log = spyOn(console, "log").mockImplementation(() => {});
 
-    try {
-        const outcome = await withTemporaryRepository(async (repository) => {
-            cwd = repository;
-            return runReview({
-                cwd,
-                source: "project",
-                apiKey: "membership-test-key",
-            });
-        });
-
-        expect(outcome).toMatchObject({
-            status: "ERROR",
-            exitCode: 2,
-            message: "Review source snapshot changed or was altered.",
-        });
-        if (outcome.status !== "ERROR")
-            throw new Error("Expected snapshot failure.");
-        expect(outcome.usageAttempts).toHaveLength(1);
-        expect(fetchCalls).toBe(1);
-        const output = log.mock.calls.flat().join("\n");
-        expect(output).not.toContain("Audit integrity: verified");
-        expect(output).not.toContain("PASS");
-        expect(output).toContain("Overall total provider usage:");
-    } finally {
-        fetch.mockRestore();
-        log.mockRestore();
-    }
+    expect(outcome).toMatchObject({
+        status: "ERROR",
+        exitCode: 2,
+        message: "Review source snapshot changed or was altered.",
+    });
+    if (outcome.status !== "ERROR")
+        throw new Error("Expected snapshot failure.");
+    expect(outcome.usageAttempts).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    expect(captured.text()).not.toContain("Audit integrity: verified");
+    expect(captured.text()).not.toContain("PASS");
+    expect(captured.text()).toContain("Overall total provider usage:");
 });
 
 test("final snapshot gate runs before any baseline or detail certificate is published", async () => {
     const publishedBundles: Array<readonly MeceCertificate[]> = [];
-    let gateCalls = 0;
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    try {
-        const outcome = await withTemporaryRepository((cwd) =>
-            runReviewRequest(
-                {
-                    input: collectReviewInput(cwd, "project", {
-                        completeContext: true,
-                    }),
-                    apiKey: "snapshot-gate-test-key",
-                    fetch: typeSafeFetchFor(0.95),
-                    details: 1,
-                },
-                (bundle) => {
-                    publishedBundles.push(bundle);
-                },
-                () => {
-                    gateCalls += 1;
-                    throw new Error("Snapshot changed before publication.");
-                },
-            ),
-        );
-        expect(outcome).toMatchObject({
-            status: "ERROR",
-            exitCode: 2,
-            message: "Snapshot changed before publication.",
-        });
-        if (outcome.status !== "ERROR")
-            throw new Error("Expected snapshot failure.");
-        expect(outcome.usageAttempts).toHaveLength(2);
-        expect(gateCalls).toBe(1);
-        expect(publishedBundles).toHaveLength(0);
-        const output = log.mock.calls.flat().join("\n");
-        expect(output).toContain("Overall total provider usage:");
-        expect(output).not.toContain("Audit integrity: verified");
-        expect(output).not.toContain("BLOCK");
-        expect(output).not.toContain("DETAIL");
-    } finally {
-        log.mockRestore();
-    }
+    const gateChecks: string[] = [];
+    const captured = collectOutput();
+    const outcome = await withTemporaryRepository((cwd) =>
+        runReviewRequest(
+            {
+                input: collectReviewInput(cwd, "project", {
+                    completeContext: true,
+                }),
+                apiKey: "snapshot-gate-test-key",
+                fetch: typeSafeFetchFor(0.95),
+                details: 1,
+            },
+            (bundle) => {
+                publishedBundles.push(bundle);
+            },
+            () => {
+                gateChecks.push("checked");
+                throw new Error("Snapshot changed before publication.");
+            },
+            captured.output,
+        ),
+    );
+    expect(outcome).toMatchObject({
+        status: "ERROR",
+        exitCode: 2,
+        message: "Snapshot changed before publication.",
+    });
+    if (outcome.status !== "ERROR")
+        throw new Error("Expected snapshot failure.");
+    expect(outcome.usageAttempts).toHaveLength(2);
+    expect(gateChecks).toEqual(["checked"]);
+    expect(publishedBundles).toHaveLength(0);
+    expect(captured.text()).toContain("Overall total provider usage:");
+    expect(captured.text()).not.toContain("Audit integrity: verified");
+    expect(captured.text()).not.toContain("BLOCK");
+    expect(captured.text()).not.toContain("DETAIL");
 });
 
 test("rejects a certificate destination inside the Git root when review starts in a subdirectory", async () => {

@@ -2,13 +2,13 @@ import { compareStrings } from "@/src/review/audit/value.ts";
 import type {
     AuditContextAnchor,
     AuditRuleDefinition,
-} from "@/src/review/rules.ts";
+} from "@/src/review/audit-rules.ts";
 import {
     contextPolicyFor,
     DEFAULT_AUDIT_RULE_IDS,
     DEFAULT_AUDIT_RULES,
-    questionsForSource,
-} from "@/src/review/rules.ts";
+} from "@/src/review/audit-rules.ts";
+import { questionsForSource } from "@/src/review/rules.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import { exactSet } from "./identifiers.ts";

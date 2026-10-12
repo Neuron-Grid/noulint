@@ -5,6 +5,7 @@ import type {
     ReviewFileCollectionDependencies,
     ReviewFileExclusion,
     ReviewFileIdentity,
+    ReviewFileReadResult,
 } from "@/src/type/review/files.ts";
 import type {
     ReviewFileUnsupportedReason,
@@ -79,16 +80,21 @@ const readError = (
     },
 });
 
+/** A path either excluded before reading, or readable with its pre-read identity. */
+type PreReadDecision =
+    | { kind: "excluded"; collected: CollectedPath }
+    | { kind: "readable"; identity: ReviewFileIdentity | undefined };
+
 /**
- * Collects one path. Unsupported identities, sensitive paths, and generated
- * paths are excluded before reading; an identity that could not be captured is
- * a read error; read content containing NUL bytes is excluded as binary.
+ * Applies the pre-read rules: unsupported identities, sensitive paths, and
+ * generated paths are excluded; an identity that could not be captured is a
+ * read error.
  */
-const collectPath = (
+const decideBeforeRead = (
     path: string,
     cwd: string,
     dependencies: ReviewFileCollectionDependencies,
-): CollectedPath => {
+): PreReadDecision => {
     const capture = dependencies.captureIdentity?.(path, cwd) ?? {
         kind: "captured",
         identity: undefined,
@@ -96,26 +102,37 @@ const collectPath = (
     const identity = capture.kind === "captured" ? capture.identity : undefined;
     const unsupportedReason =
         identity === undefined ? undefined : unsupportedIdentity(identity);
+    const excluded = (collected: CollectedPath): PreReadDecision => ({
+        kind: "excluded",
+        collected,
+    });
     if (unsupportedReason !== undefined)
-        return unsupported(path, unsupportedReason, identity);
+        return excluded(unsupported(path, unsupportedReason, identity));
     if (dependencies.isSensitivePath(path))
-        return {
+        return excluded({
             kind: "sensitive",
             exclusion: { path, reason: "sensitive", ...withIdentity(identity) },
-        };
+        });
     if (dependencies.isGeneratedPath(path))
-        return {
+        return excluded({
             kind: "generated",
             exclusion: { path, reason: "generated", ...withIdentity(identity) },
-        };
+        });
     if (capture.kind === "failed")
-        return {
+        return excluded({
             kind: "unsupported",
             skipped: { path, reason: "read-error", message: capture.message },
             exclusion: { path, reason: "read-error", detail: capture.message },
-        };
+        });
+    return { kind: "readable", identity };
+};
 
-    const result = dependencies.readFile(path, cwd, identity);
+/** Classifies a read result; content containing NUL bytes is excluded as binary. */
+const collectedFromRead = (
+    path: string,
+    result: ReviewFileReadResult,
+    identity: ReviewFileIdentity | undefined,
+): CollectedPath => {
     if (result.kind === "unsupported")
         return unsupported(path, result.reason, identity);
     if (result.kind === "read-error")
@@ -135,6 +152,22 @@ const collectPath = (
         kind: "file",
         file: { path, content: result.content, ...withIdentity(readIdentity) },
     };
+};
+
+/** Collects one path: the pre-read rules first, then the read result. */
+const collectPath = (
+    path: string,
+    cwd: string,
+    dependencies: ReviewFileCollectionDependencies,
+): CollectedPath => {
+    const decision = decideBeforeRead(path, cwd, dependencies);
+    return decision.kind === "excluded"
+        ? decision.collected
+        : collectedFromRead(
+              path,
+              dependencies.readFile(path, cwd, decision.identity),
+              decision.identity,
+          );
 };
 
 /** Collects each path in order and groups the files, exclusions, and skip lists. */

@@ -16,6 +16,22 @@ const installer = fileURLToPath(
     new URL("../scripts/install.ps1", import.meta.url),
 );
 
+/**
+ * Host facts this suite reads once. PowerShell inherits the host environment
+ * because Windows requires its system variables; each run adds its own values.
+ */
+const HOST: Readonly<{
+    platform: NodeJS.Platform;
+    environment: Readonly<NodeJS.ProcessEnv>;
+    temporaryDirectory: string;
+    systemRoot: string;
+}> = Object.freeze({
+    platform: process.platform,
+    environment: Object.freeze({ ...process.env }),
+    temporaryDirectory: tmpdir(),
+    systemRoot: process.env["SystemRoot"] ?? "C:\\Windows",
+});
+
 // インストーラーとリリースパイプラインが受け付けるタグの条件を一致させます。
 test("installer release-tag pattern matches GitLab CI", () => {
     const ci = readFileSync(
@@ -64,9 +80,12 @@ test("swap rollback is armed before replacement and resolved in finally", () => 
 
 const powerShell =
     Bun.which("pwsh") ??
-    (process.platform === "win32" ? Bun.which("powershell.exe") : null);
+    (HOST.platform === "win32" ? Bun.which("powershell.exe") : null);
 
-function runPowerShell(code: string, env: Record<string, string> = {}) {
+function runPowerShell(
+    code: string,
+    env: Readonly<Record<string, string>> = {},
+) {
     if (!powerShell) throw new Error("PowerShell is unavailable");
 
     const result = Bun.spawnSync({
@@ -77,7 +96,11 @@ function runPowerShell(code: string, env: Record<string, string> = {}) {
             "-EncodedCommand",
             Buffer.from(code, "utf16le").toString("base64"),
         ],
-        env: { ...process.env, NOULINT_INSTALL_SCRIPT: installer, ...env },
+        env: {
+            ...HOST.environment,
+            NOULINT_INSTALL_SCRIPT: installer,
+            ...env,
+        },
         stdout: "pipe",
         stderr: "pipe",
         timeout: 15_000,
@@ -93,7 +116,7 @@ function runPowerShell(code: string, env: Record<string, string> = {}) {
 
 const windowsX64 =
     powerShell !== null &&
-    process.platform === "win32" &&
+    HOST.platform === "win32" &&
     runPowerShell(
         "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()",
     ).output.trim() === "X64";
@@ -110,7 +133,7 @@ if (powerShell) {
     ]) {
         test(`rejects invalid release tag ${JSON.stringify(tag)} without side effects`, () => {
             const localAppData = mkdtempSync(
-                join(tmpdir(), "noulint-invalid-tag-"),
+                join(HOST.temporaryDirectory, "noulint-invalid-tag-"),
             );
             try {
                 const result = runPowerShell(
@@ -130,7 +153,7 @@ if (powerShell) {
     for (const tag of ["v1.2.3-01", "v1.2.3-..+..", "v1.2.3+build.7"]) {
         test(`accepts CI release tag ${tag} before platform or network checks`, () => {
             const localAppData = mkdtempSync(
-                join(tmpdir(), "noulint-valid-tag-"),
+                join(HOST.temporaryDirectory, "noulint-valid-tag-"),
             );
             try {
                 const result = runPowerShell(
@@ -253,7 +276,9 @@ function withInstallDirectory(
     existing: boolean,
     check: (directory: string, target: string) => void,
 ) {
-    const localAppData = mkdtempSync(join(tmpdir(), "noulint-install-"));
+    const localAppData = mkdtempSync(
+        join(HOST.temporaryDirectory, "noulint-install-"),
+    );
     const directory = join(localAppData, "Noulint", "bin");
     const target = join(directory, "noulint.exe");
     try {
@@ -439,11 +464,7 @@ if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry 
     test.skip("download and checksum failure tests require Windows x64 and PowerShell", () => {});
 }
 
-const hostname = join(
-    process.env["SystemRoot"] ?? "C:\\Windows",
-    "System32",
-    "hostname.exe",
-);
+const hostname = join(HOST.systemRoot, "System32", "hostname.exe");
 if (windowsX64 && existsSync(hostname)) {
     const versionLine =
         readFileSync(installer, "utf8")

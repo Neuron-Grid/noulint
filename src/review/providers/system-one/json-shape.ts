@@ -18,9 +18,41 @@ const exactKeys = (
         );
     });
 
-const isJsonValue = (
+/** True for an own, enumerable data property whose value is JSON. */
+const isJsonProperty = (
+    owner: object,
+    key: string,
+    ancestors: readonly object[],
+): boolean => {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+    return (
+        descriptor !== undefined &&
+        "value" in descriptor &&
+        descriptor.enumerable === true &&
+        isJsonValueWithin(descriptor.value, ancestors)
+    );
+};
+
+/** A plain dense array: only its indexes and `length` are own keys. */
+const isJsonArray = (value: unknown[], ancestors: readonly object[]) =>
+    Reflect.ownKeys(value).length === value.length + 1 &&
+    Array.from(value.keys()).every((index) =>
+        isJsonProperty(value, String(index), ancestors),
+    );
+
+/** A plain object without symbol or non-enumerable own keys. */
+const isJsonObject = (value: object, ancestors: readonly object[]) => {
+    const keys = Object.keys(value);
+    return (
+        Reflect.ownKeys(value).length === keys.length &&
+        keys.every((key) => isJsonProperty(value, key, ancestors))
+    );
+};
+
+/** JSON validity below `ancestors`; a value that contains itself is a cycle and not JSON. */
+const isJsonValueWithin = (
     value: unknown,
-    active = new WeakSet<object>(),
+    ancestors: readonly object[],
 ): value is SystemOneJsonValue => {
     if (
         value === null ||
@@ -29,45 +61,17 @@ const isJsonValue = (
     )
         return true;
     if (typeof value === "number") return Number.isFinite(value);
-    if (typeof value !== "object" || active.has(value)) return false;
-    active.add(value);
-    let valid = false;
-    if (
-        Array.isArray(value) &&
+    if (typeof value !== "object" || ancestors.includes(value)) return false;
+    const path = [...ancestors, value];
+    return Array.isArray(value) &&
         Object.getPrototypeOf(value) === Array.prototype
-    ) {
-        const ownKeys = Reflect.ownKeys(value);
-        valid = ownKeys.length === value.length + 1;
-        for (let index = 0; valid && index < value.length; index += 1) {
-            const descriptor = Object.getOwnPropertyDescriptor(
-                value,
-                String(index),
-            );
-            valid =
-                descriptor !== undefined &&
-                "value" in descriptor &&
-                descriptor.enumerable === true &&
-                isJsonValue(descriptor.value, active);
-        }
-    } else if (Object.getPrototypeOf(value) === Object.prototype) {
-        const keys = Object.keys(value);
-        valid = Reflect.ownKeys(value).length === keys.length;
-        for (const key of keys) {
-            const descriptor = Object.getOwnPropertyDescriptor(value, key);
-            if (
-                descriptor === undefined ||
-                !("value" in descriptor) ||
-                descriptor.enumerable !== true ||
-                !isJsonValue(descriptor.value, active)
-            ) {
-                valid = false;
-                break;
-            }
-        }
-    }
-    active.delete(value);
-    return valid;
+        ? isJsonArray(value, path)
+        : Object.getPrototypeOf(value) === Object.prototype &&
+              isJsonObject(value, path);
 };
+
+const isJsonValue = (value: unknown): value is SystemOneJsonValue =>
+    isJsonValueWithin(value, []);
 
 const nonEmptyString = (value: unknown): value is string =>
     typeof value === "string" && value.trim().length > 0;
@@ -81,55 +85,60 @@ const finiteProbability = (value: unknown): value is number =>
 const probabilitySumIsOne = (values: readonly number[]) =>
     Math.abs(values.reduce((sum, value) => sum + value, 0) - 1) <= 1e-6;
 
+const jsonArraysEqual = (
+    left: readonly SystemOneJsonValue[],
+    right: readonly SystemOneJsonValue[],
+) =>
+    left.length === right.length &&
+    Array.from(left.keys()).every((index) => {
+        const leftValue = left[index];
+        const rightValue = right[index];
+        return (
+            leftValue !== undefined &&
+            rightValue !== undefined &&
+            jsonValuesEqual(leftValue, rightValue)
+        );
+    });
+
+const jsonObjectsEqual = (
+    left: { readonly [key: string]: SystemOneJsonValue },
+    right: { readonly [key: string]: SystemOneJsonValue },
+) => {
+    const leftKeys = Object.keys(left);
+    return (
+        leftKeys.length === Object.keys(right).length &&
+        leftKeys.every((key) => {
+            const leftValue = left[key];
+            const rightValue = right[key];
+            return (
+                Object.hasOwn(right, key) &&
+                leftValue !== undefined &&
+                rightValue !== undefined &&
+                jsonValuesEqual(leftValue, rightValue)
+            );
+        })
+    );
+};
+
 const jsonValuesEqual = (
     left: SystemOneJsonValue,
     right: SystemOneJsonValue,
-) => {
-    const pending: Array<[SystemOneJsonValue, SystemOneJsonValue]> = [
-        [left, right],
-    ];
-    while (pending.length > 0) {
-        const pair = pending.pop();
-        if (pair === undefined) continue;
-        const [currentLeft, currentRight] = pair;
-        if (currentLeft === currentRight) continue;
-        if (
-            currentLeft === null ||
-            currentRight === null ||
-            typeof currentLeft !== "object" ||
-            typeof currentRight !== "object"
-        )
-            return false;
-        if (Array.isArray(currentLeft) || Array.isArray(currentRight)) {
-            if (
-                !Array.isArray(currentLeft) ||
-                !Array.isArray(currentRight) ||
-                currentLeft.length !== currentRight.length
-            ) {
-                return false;
-            }
-            for (let index = 0; index < currentLeft.length; index += 1) {
-                const leftValue = currentLeft[index];
-                const rightValue = currentRight[index];
-                if (leftValue === undefined || rightValue === undefined)
-                    return false;
-                pending.push([leftValue, rightValue]);
-            }
-            continue;
-        }
-        const leftKeys = Object.keys(currentLeft);
-        const rightKeys = Object.keys(currentRight);
-        if (leftKeys.length !== rightKeys.length) return false;
-        for (const key of leftKeys) {
-            if (!Object.hasOwn(currentRight, key)) return false;
-            const leftValue = currentLeft[key];
-            const rightValue = currentRight[key];
-            if (leftValue === undefined || rightValue === undefined)
-                return false;
-            pending.push([leftValue, rightValue]);
-        }
-    }
-    return true;
+): boolean => {
+    if (left === right) return true;
+    if (
+        left === null ||
+        right === null ||
+        typeof left !== "object" ||
+        typeof right !== "object"
+    )
+        return false;
+    if (Array.isArray(left) || Array.isArray(right))
+        return (
+            Array.isArray(left) &&
+            Array.isArray(right) &&
+            jsonArraysEqual(left, right)
+        );
+    return jsonObjectsEqual(left, right);
 };
 
 export {

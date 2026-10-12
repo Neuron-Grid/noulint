@@ -27,37 +27,33 @@ export type GitIndexSnapshot = {
     fileIdentity: ReviewFileVersionIdentity;
 };
 
+const parseGitIndexEntry = (record: string): GitIndexEntry => {
+    const separator = record.indexOf("\t");
+    const [mode, objectId, stageField] = record.slice(0, separator).split(" ");
+    const stage = Number(stageField);
+    const path = record.slice(separator + 1);
+    if (
+        separator < 0 ||
+        mode === undefined ||
+        objectId === undefined ||
+        !/^[0-9a-f]+$/.test(objectId) ||
+        !Number.isSafeInteger(stage) ||
+        stage < 0 ||
+        stage > 3 ||
+        path.length === 0
+    ) {
+        throw new Error("Git returned malformed index entries.");
+    }
+    return { mode, objectId, stage, path };
+};
+
 const parseGitIndexEntries = (output: Buffer) => {
     const records = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
         .decode(output)
         .split("\0");
-    if (records.at(-1) === "") {
-        records.pop();
-    }
-
-    const entries: GitIndexEntry[] = [];
-    for (const record of records) {
-        const separator = record.indexOf("\t");
-        const fields = record.slice(0, separator).split(" ");
-        const path = record.slice(separator + 1);
-        const mode = fields[0];
-        const objectId = fields[1];
-        const stage = Number(fields[2]);
-        if (
-            separator < 0 ||
-            mode === undefined ||
-            objectId === undefined ||
-            !/^[0-9a-f]+$/.test(objectId) ||
-            !Number.isSafeInteger(stage) ||
-            stage < 0 ||
-            stage > 3 ||
-            path.length === 0
-        ) {
-            throw new Error("Git returned malformed index entries.");
-        }
-        entries.push({ mode, objectId, stage, path });
-    }
-    return entries;
+    return (records.at(-1) === "" ? records.slice(0, -1) : records).map(
+        parseGitIndexEntry,
+    );
 };
 
 export const captureGitIndex = (cwd: string) => {
@@ -68,14 +64,11 @@ export const captureGitIndex = (cwd: string) => {
     const absoluteIndexPath = isAbsolute(indexPath)
         ? indexPath
         : resolve(cwd, indexPath);
-    const entriesByPath = new Map<string, GitIndexEntry[]>();
-    for (const entry of parseGitIndexEntries(output)) {
-        const entries = entriesByPath.get(entry.path) ?? [];
-        entries.push(entry);
-        entriesByPath.set(entry.path, entries);
-    }
     return {
-        entriesByPath,
+        entriesByPath: Map.groupBy(
+            parseGitIndexEntries(output),
+            (entry) => entry.path,
+        ),
         treeHash: hashSnapshotValue(output),
         fileIdentity: captureAbsoluteFileVersion(absoluteIndexPath),
     };
@@ -187,44 +180,51 @@ export const readDiff = (
         : output.toString("utf8");
 };
 
+/** Whether Git configures an external diff command; an unset key exits with status 1. */
+const hasConfiguredExternalDiff = (cwd: string) => {
+    try {
+        return runGit(["config", "--get", "diff.external"], cwd).length > 0;
+    } catch (error) {
+        if (error instanceof Error && "status" in error && error.status === 1)
+            return false;
+        throw error;
+    }
+};
+
+/** Paths whose `diff` attribute names a driver, read from `check-attr -z` triples. */
+const pathsWithNamedDiffDriver = (output: Buffer) => {
+    const fields = output.toString("utf8").split("\0");
+    return Array.from(
+        { length: Math.floor(fields.length / 3) },
+        (_, record) => ({
+            path: fields[record * 3],
+            driver: fields[record * 3 + 2],
+        }),
+    ).flatMap(({ path, driver }) =>
+        // A named driver may transform lines or replace the diff entirely. Its
+        // unified-diff syntax alone cannot prove a mapping back to source lines.
+        path !== undefined &&
+        driver !== "unspecified" &&
+        driver !== "set" &&
+        driver !== "unset"
+            ? [path]
+            : [],
+    );
+};
+
 export const collectUnanchoredDiffPaths = (
     cwd: string,
     paths: readonly string[],
     externalDiff: string | undefined,
 ) => {
     if (paths.length === 0) return [];
-
-    if (externalDiff !== undefined) return [...paths];
-    try {
-        if (runGit(["config", "--get", "diff.external"], cwd).length > 0) {
-            return [...paths];
-        }
-    } catch (error) {
-        if (
-            !(error instanceof Error && "status" in error && error.status === 1)
-        ) {
-            throw error;
-        }
-    }
-
-    const attributes = runGit(
-        ["check-attr", "-z", "--stdin", "diff"],
-        cwd,
-        Buffer.from(`${paths.join("\0")}\0`),
-    )
-        .toString("utf8")
-        .split("\0");
-    const unanchored: string[] = [];
-    for (let index = 0; index + 2 < attributes.length; index += 3) {
-        const path = attributes[index];
-        const driver = attributes[index + 2];
-        // A named driver may transform lines or replace the diff entirely. Its
-        // unified-diff syntax alone cannot prove a mapping back to source lines.
-        const namedDriver =
-            driver !== "unspecified" && driver !== "set" && driver !== "unset";
-        if (path !== undefined && namedDriver) {
-            unanchored.push(path);
-        }
-    }
-    return unanchored;
+    if (externalDiff !== undefined || hasConfiguredExternalDiff(cwd))
+        return [...paths];
+    return pathsWithNamedDiffDriver(
+        runGit(
+            ["check-attr", "-z", "--stdin", "diff"],
+            cwd,
+            Buffer.from(`${paths.join("\0")}\0`),
+        ),
+    );
 };

@@ -4,12 +4,14 @@ import {
     type GitIndexSnapshot,
 } from "@/src/review/source/git.ts";
 import {
-    assertCollectionStable,
-    collectionState,
     inventoryFor,
-    pathStatesFor,
-    type sourceStrategies,
+    type SourceInventory,
 } from "@/src/review/source/inventory.ts";
+import {
+    type PathState,
+    pathStatesFor,
+} from "@/src/review/source/path-states.ts";
+import type { sourceStrategies } from "@/src/review/source/strategies.ts";
 import type { ReviewDirectoryIdentity } from "@/src/type/review/files.ts";
 import type { ReviewSourceName } from "@/src/type/review/source.ts";
 
@@ -84,6 +86,33 @@ export const closeCollectionPass = (
         pass: { rootIdentity, index, inventory, pathStates },
         diff,
     } satisfies { pass: CollectionPass; diff: string };
+};
+
+const collectionState = (
+    inventory: SourceInventory,
+    states: readonly PathState[],
+    index: GitIndexSnapshot | undefined,
+    rootIdentity: ReviewDirectoryIdentity | undefined,
+) => ({
+    paths: inventory.paths,
+    expectedSources: inventory.expectedSources,
+    ignorePolicies: inventory.ignorePolicies,
+    pathStates: states,
+    ...(index === undefined
+        ? {}
+        : {
+              indexTreeHash: index.treeHash,
+              indexFileIdentity: index.fileIdentity,
+          }),
+    ...(rootIdentity === undefined ? {} : { rootIdentity }),
+});
+
+const assertCollectionStable = (before: unknown, after: unknown) => {
+    if (JSON.stringify(before) !== JSON.stringify(after)) {
+        throw new Error(
+            "Source changed while the review snapshot was being collected.",
+        );
+    }
 };
 
 const stateOf = (pass: CollectionPass) =>

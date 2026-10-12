@@ -2,76 +2,107 @@ import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
 import type {
     AuditDependencyRelation,
     AuditRuleDefinition,
-} from "@/src/review/rules.ts";
+} from "@/src/review/audit-rules.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import { sortedUnique } from "./identifiers.ts";
 import type { SourceManifest } from "./source-manifest.ts";
 
-export const resolveRuleSources = (
-    input: ReviewInput,
-    sourceManifest: SourceManifest,
+/** Expands one non-relation required source: a target wildcard, the obligation's file, or a path. */
+const expandRequiredSource = (
+    source: string,
     rule: AuditRuleDefinition,
-    perFilePath?: string,
-    relation?: AuditDependencyRelation,
-) => {
-    const actualPaths = new Set(
-        sourceManifest.actualSources.map(({ path }) => path),
-    );
-    const expectedPaths = new Set(sourceManifest.expectedSources);
-    const requested = new Set<string>();
-    if (perFilePath !== undefined) requested.add(perFilePath);
-    if (rule.scope === "relation") {
-        for (const path of rule.requiredSources) requested.add(path);
-        if (relation !== undefined) {
-            requested.add(relation.from);
-            requested.add(relation.to);
-        }
-    } else {
-        for (const source of rule.requiredSources) {
-            if (source === "@target" || source === "@all") {
-                // Inventory exclusions explain the audit boundary; only explicitly
-                // named dependencies may require an excluded source.
-                for (const path of actualPaths) requested.add(path);
-                if (input.source !== "project") requested.add("@diff");
-            } else if (source === "@file") {
-                if (perFilePath === undefined) {
-                    throw new Error(
-                        `MECE rule ${rule.id} uses @file outside file scope.`,
-                    );
-                }
-                requested.add(perFilePath);
-            } else if (source === "@diff") {
-                requested.add(source);
-            } else {
-                requested.add(source);
-            }
-        }
-    }
-    if (input.source !== "project") requested.add("@diff");
-
-    const missingSources: string[] = [];
-    const sourceIds: string[] = [];
-    for (const source of requested) {
-        if (source === "@diff") {
-            if (input.source === "project") {
-                throw new Error(
-                    `MECE project rule ${rule.id} cannot require a diff source.`,
-                );
-            }
-            sourceIds.push("diff");
-            continue;
-        }
-        if (!expectedPaths.has(source)) {
+    input: ReviewInput,
+    actualPaths: ReadonlySet<string>,
+    perFilePath: string | undefined,
+): string[] => {
+    if (source === "@target" || source === "@all")
+        // Inventory exclusions explain the audit boundary; only explicitly
+        // named dependencies may require an excluded source.
+        return [
+            ...actualPaths,
+            ...(input.source === "project" ? [] : ["@diff"]),
+        ];
+    if (source === "@file") {
+        if (perFilePath === undefined) {
             throw new Error(
-                `MECE rule ${rule.id} requires an unknown snapshot source ${source}.`,
+                `MECE rule ${rule.id} uses @file outside file scope.`,
             );
         }
-        if (actualPaths.has(source)) sourceIds.push(`file:${source}`);
-        else missingSources.push(source);
+        return [perFilePath];
     }
-    const requiredSources = [...requested].toSorted(compareStrings);
-    const dependencies =
-        relation === undefined ? [...rule.dependencyRelations] : [relation];
+    return [source];
+};
+
+/** Every source the obligation requests, deduplicated in first-requested order. */
+const requestedSourcesFor = (
+    input: ReviewInput,
+    actualPaths: ReadonlySet<string>,
+    rule: AuditRuleDefinition,
+    perFilePath: string | undefined,
+    relation: AuditDependencyRelation | undefined,
+) => {
+    const ruleSources =
+        rule.scope === "relation"
+            ? [
+                  ...rule.requiredSources,
+                  ...(relation === undefined
+                      ? []
+                      : [relation.from, relation.to]),
+              ]
+            : rule.requiredSources.flatMap((source) =>
+                  expandRequiredSource(
+                      source,
+                      rule,
+                      input,
+                      actualPaths,
+                      perFilePath,
+                  ),
+              );
+    return [
+        ...new Set([
+            ...(perFilePath === undefined ? [] : [perFilePath]),
+            ...ruleSources,
+            ...(input.source === "project" ? [] : ["@diff"]),
+        ]),
+    ];
+};
+
+type ResolvedSource =
+    | { kind: "id"; id: string }
+    | { kind: "missing"; path: string };
+
+/** Binds a requested source to a snapshot source ID, or records it as an excluded expected source. */
+const resolveSource = (
+    source: string,
+    input: ReviewInput,
+    rule: AuditRuleDefinition,
+    expectedPaths: ReadonlySet<string>,
+    actualPaths: ReadonlySet<string>,
+): ResolvedSource => {
+    if (source === "@diff") {
+        if (input.source === "project") {
+            throw new Error(
+                `MECE project rule ${rule.id} cannot require a diff source.`,
+            );
+        }
+        return { kind: "id", id: "diff" };
+    }
+    if (!expectedPaths.has(source)) {
+        throw new Error(
+            `MECE rule ${rule.id} requires an unknown snapshot source ${source}.`,
+        );
+    }
+    return actualPaths.has(source)
+        ? { kind: "id", id: `file:${source}` }
+        : { kind: "missing", path: source };
+};
+
+/** Every dependency relation must stay inside the snapshot and the required sources. */
+const assertDependenciesCovered = (
+    dependencies: readonly AuditDependencyRelation[],
+    expectedPaths: ReadonlySet<string>,
+    requiredSources: readonly string[],
+) => {
     for (const dependency of dependencies) {
         if (
             !expectedPaths.has(dependency.from) ||
@@ -90,10 +121,45 @@ export const resolveRuleSources = (
             );
         }
     }
+};
+
+export const resolveRuleSources = (
+    input: ReviewInput,
+    sourceManifest: SourceManifest,
+    rule: AuditRuleDefinition,
+    perFilePath?: string,
+    relation?: AuditDependencyRelation,
+) => {
+    const actualPaths = new Set(
+        sourceManifest.actualSources.map(({ path }) => path),
+    );
+    const expectedPaths = new Set(sourceManifest.expectedSources);
+    const requested = requestedSourcesFor(
+        input,
+        actualPaths,
+        rule,
+        perFilePath,
+        relation,
+    );
+    const resolved = requested.map((source) =>
+        resolveSource(source, input, rule, expectedPaths, actualPaths),
+    );
+    const requiredSources = requested.toSorted(compareStrings);
+    const dependencies =
+        relation === undefined ? [...rule.dependencyRelations] : [relation];
+    assertDependenciesCovered(dependencies, expectedPaths, requiredSources);
     return {
         requiredSources,
-        sourceIds: sortedUnique(sourceIds),
-        missingSources: sortedUnique(missingSources),
+        sourceIds: sortedUnique(
+            resolved.flatMap((source) =>
+                source.kind === "id" ? [source.id] : [],
+            ),
+        ),
+        missingSources: sortedUnique(
+            resolved.flatMap((source) =>
+                source.kind === "missing" ? [source.path] : [],
+            ),
+        ),
         dependencyRelations: dependencies.toSorted((left, right) =>
             compareStrings(left.id, right.id),
         ),
@@ -117,51 +183,49 @@ type ObligationSpec =
           relation: AuditDependencyRelation;
       };
 
+/** The obligations one enabled rule creates: once globally, per collected file, or per relation. */
+const obligationSpecsFor = (
+    input: ReviewInput,
+    rule: AuditRuleDefinition,
+): ObligationSpec[] => {
+    if (rule.scope === "global") {
+        const scopeId = input.source === "project" ? "project" : "diff";
+        return [{ kind: "global", id: `${scopeId}:${rule.id}`, scopeId, rule }];
+    }
+    if (rule.scope === "file") {
+        if (input.sourceContext.length === 0) {
+            throw new Error(
+                `File-scoped MECE rule ${rule.id} has no collected source files.`,
+            );
+        }
+        return input.sourceContext.map((file) => {
+            const scopeId = `file:${hash(file.path)}`;
+            return {
+                kind: "file",
+                id: `${scopeId}:${rule.id}`,
+                scopeId,
+                rule,
+                filePath: file.path,
+            };
+        });
+    }
+    return rule.dependencyRelations.map((relation) => {
+        const scopeId = `relation:${hashJson({ ruleId: rule.id, relationId: relation.id })}`;
+        return {
+            kind: "relation",
+            id: `${scopeId}:${rule.id}`,
+            scopeId,
+            rule,
+            relation,
+        };
+    });
+};
+
 export const createObligationSpecs = (
     input: ReviewInput,
     rules: readonly AuditRuleDefinition[],
-) => {
-    const specs: ObligationSpec[] = [];
-    const enabledRules = rules.filter(({ enabled }) => enabled);
-    for (const rule of enabledRules) {
-        if (rule.scope === "global") {
-            const scopeId = input.source === "project" ? "project" : "diff";
-            specs.push({
-                kind: "global",
-                id: `${scopeId}:${rule.id}`,
-                scopeId,
-                rule,
-            });
-            continue;
-        }
-        if (rule.scope === "file") {
-            if (input.sourceContext.length === 0) {
-                throw new Error(
-                    `File-scoped MECE rule ${rule.id} has no collected source files.`,
-                );
-            }
-            for (const file of input.sourceContext) {
-                const scopeId = `file:${hash(file.path)}`;
-                specs.push({
-                    kind: "file",
-                    id: `${scopeId}:${rule.id}`,
-                    scopeId,
-                    rule,
-                    filePath: file.path,
-                });
-            }
-            continue;
-        }
-        for (const relation of rule.dependencyRelations) {
-            const scopeId = `relation:${hashJson({ ruleId: rule.id, relationId: relation.id })}`;
-            specs.push({
-                kind: "relation",
-                id: `${scopeId}:${rule.id}`,
-                scopeId,
-                rule,
-                relation,
-            });
-        }
-    }
-    return specs.toSorted((left, right) => compareStrings(left.id, right.id));
-};
+) =>
+    rules
+        .filter(({ enabled }) => enabled)
+        .flatMap((rule) => obligationSpecsFor(input, rule))
+        .toSorted((left, right) => compareStrings(left.id, right.id));

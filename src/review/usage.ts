@@ -38,96 +38,64 @@ const addSafeIntegers = (left: number, right: number) => {
 };
 
 const validateTotals = (totals: ReviewUsageTotals) => {
-    const values = [totals.requests, totals.input_tokens, totals.output_tokens];
-    if (totals.unknownUsageRequests !== undefined) {
-        values.push(totals.unknownUsageRequests);
-    }
-    for (const value of values) {
-        if (!Number.isSafeInteger(value) || value < 0) {
-            throw new Error(
-                "Review usage values must be non-negative safe integers.",
-            );
-        }
+    const values = [
+        totals.requests,
+        totals.input_tokens,
+        totals.output_tokens,
+        ...(totals.unknownUsageRequests === undefined
+            ? []
+            : [totals.unknownUsageRequests]),
+    ];
+    if (values.some((value) => !Number.isSafeInteger(value) || value < 0)) {
+        throw new Error(
+            "Review usage values must be non-negative safe integers.",
+        );
     }
 };
+
+/** Adds two validated totals of one usage kind; any sum outside the safe range throws. */
+const addUsageTotals = (
+    left: ReviewUsageTotals,
+    right: ReviewUsageTotals,
+): ReviewUsageTotals =>
+    includeUnknownUsageRequests(
+        {
+            requests: addSafeIntegers(left.requests, right.requests),
+            input_tokens: addSafeIntegers(
+                left.input_tokens,
+                right.input_tokens,
+            ),
+            output_tokens: addSafeIntegers(
+                left.output_tokens,
+                right.output_tokens,
+            ),
+        },
+        addSafeIntegers(
+            unknownUsageRequestsFor(left),
+            unknownUsageRequestsFor(right),
+        ),
+    );
 
 export const totalReviewUsage = (usage: ReviewUsageBreakdown) => {
     validateTotals(usage.evaluation);
     validateTotals(usage.integrity);
-    const unknownUsageRequests = addSafeIntegers(
-        unknownUsageRequestsFor(usage.evaluation),
-        unknownUsageRequestsFor(usage.integrity),
-    );
-    return includeUnknownUsageRequests(
-        {
-            requests: addSafeIntegers(
-                usage.evaluation.requests,
-                usage.integrity.requests,
-            ),
-            input_tokens: addSafeIntegers(
-                usage.evaluation.input_tokens,
-                usage.integrity.input_tokens,
-            ),
-            output_tokens: addSafeIntegers(
-                usage.evaluation.output_tokens,
-                usage.integrity.output_tokens,
-            ),
-        },
-        unknownUsageRequests,
-    );
+    return addUsageTotals(usage.evaluation, usage.integrity);
 };
 
 export const addReviewUsageBreakdowns = (
     left: ReviewUsageBreakdown,
     right: ReviewUsageBreakdown,
 ) => {
-    validateTotals(left.evaluation);
-    validateTotals(left.integrity);
-    validateTotals(right.evaluation);
-    validateTotals(right.integrity);
-    const evaluationUnknownUsageRequests = addSafeIntegers(
-        unknownUsageRequestsFor(left.evaluation),
-        unknownUsageRequestsFor(right.evaluation),
-    );
-    const integrityUnknownUsageRequests = addSafeIntegers(
-        unknownUsageRequestsFor(left.integrity),
-        unknownUsageRequestsFor(right.integrity),
-    );
+    for (const totals of [
+        left.evaluation,
+        left.integrity,
+        right.evaluation,
+        right.integrity,
+    ])
+        validateTotals(totals);
     const usage = {
-        evaluation: includeUnknownUsageRequests(
-            {
-                requests: addSafeIntegers(
-                    left.evaluation.requests,
-                    right.evaluation.requests,
-                ),
-                input_tokens: addSafeIntegers(
-                    left.evaluation.input_tokens,
-                    right.evaluation.input_tokens,
-                ),
-                output_tokens: addSafeIntegers(
-                    left.evaluation.output_tokens,
-                    right.evaluation.output_tokens,
-                ),
-            },
-            evaluationUnknownUsageRequests,
-        ),
-        integrity: includeUnknownUsageRequests(
-            {
-                requests: addSafeIntegers(
-                    left.integrity.requests,
-                    right.integrity.requests,
-                ),
-                input_tokens: addSafeIntegers(
-                    left.integrity.input_tokens,
-                    right.integrity.input_tokens,
-                ),
-                output_tokens: addSafeIntegers(
-                    left.integrity.output_tokens,
-                    right.integrity.output_tokens,
-                ),
-            },
-            integrityUnknownUsageRequests,
-        ),
+        evaluation: addUsageTotals(left.evaluation, right.evaluation),
+        integrity: addUsageTotals(left.integrity, right.integrity),
     };
     totalReviewUsage(usage);
     return usage;
@@ -148,56 +116,76 @@ const kindForObservation = (observation: ReviewUsageObservation) => {
         : "integrity";
 };
 
-export const reviewUsageForObservations = (
-    observations: readonly ReviewUsageObservation[],
-    options: { rejected?: boolean } = {},
-) => {
-    let usage: ReviewUsageBreakdown = emptyReviewUsageBreakdown();
-    for (const observation of observations) {
+const isUsageStatus = (status: number) =>
+    Number.isSafeInteger(status) &&
+    (status === 0 || status >= 100) &&
+    status <= 599;
+
+const isTokenCount = (count: number) =>
+    Number.isSafeInteger(count) && count >= 0;
+
+/** One observation's totals: an HTTP status is one unknown-usage request; tokens are one known request. */
+const observedTotals = (
+    observation: ReviewUsageObservation,
+): ReviewUsageTotals => {
+    if ("status" in observation) {
         if (
-            typeof observation.stage !== "string" ||
-            observation.stage.trim().length === 0
+            !isUsageStatus(observation.status) ||
+            "inputTokens" in observation ||
+            "outputTokens" in observation
         ) {
             throw new Error("Review usage evidence is invalid.");
         }
-        const observedKind = kindForObservation(observation);
-        const kind = options.rejected ? "integrity" : observedKind;
-        const counts: ReviewUsageBreakdown = emptyReviewUsageBreakdown();
-        if ("status" in observation) {
-            if (
-                !Number.isSafeInteger(observation.status) ||
-                (observation.status !== 0 && observation.status < 100) ||
-                observation.status > 599 ||
-                "inputTokens" in observation ||
-                "outputTokens" in observation
-            ) {
-                throw new Error("Review usage evidence is invalid.");
-            }
-            counts[kind] = {
-                requests: 0,
-                input_tokens: 0,
-                output_tokens: 0,
-                unknownUsageRequests: 1,
-            };
-        } else {
-            if (
-                !Number.isSafeInteger(observation.inputTokens) ||
-                observation.inputTokens < 0 ||
-                !Number.isSafeInteger(observation.outputTokens) ||
-                observation.outputTokens < 0
-            ) {
-                throw new Error("Review usage evidence is invalid.");
-            }
-            counts[kind] = {
-                requests: 1,
-                input_tokens: observation.inputTokens,
-                output_tokens: observation.outputTokens,
-            };
-        }
-        usage = addReviewUsageBreakdowns(usage, counts);
+        return {
+            requests: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            unknownUsageRequests: 1,
+        };
     }
-    return usage;
+    if (
+        !isTokenCount(observation.inputTokens) ||
+        !isTokenCount(observation.outputTokens)
+    ) {
+        throw new Error("Review usage evidence is invalid.");
+    }
+    return {
+        requests: 1,
+        input_tokens: observation.inputTokens,
+        output_tokens: observation.outputTokens,
+    };
 };
+
+/** One validated observation as a breakdown under its kind; rejected attempts count as integrity. */
+const observationBreakdown = (
+    observation: ReviewUsageObservation,
+    rejected: boolean,
+): ReviewUsageBreakdown => {
+    if (
+        typeof observation.stage !== "string" ||
+        observation.stage.trim().length === 0
+    ) {
+        throw new Error("Review usage evidence is invalid.");
+    }
+    const observedKind = kindForObservation(observation);
+    const totals = observedTotals(observation);
+    return (rejected ? "integrity" : observedKind) === "evaluation"
+        ? { evaluation: totals, integrity: emptyTotals() }
+        : { evaluation: emptyTotals(), integrity: totals };
+};
+
+export const reviewUsageForObservations = (
+    observations: readonly ReviewUsageObservation[],
+    options: { rejected?: boolean } = {},
+) =>
+    observations.reduce<ReviewUsageBreakdown>(
+        (usage, observation) =>
+            addReviewUsageBreakdowns(
+                usage,
+                observationBreakdown(observation, options.rejected === true),
+            ),
+        emptyReviewUsageBreakdown(),
+    );
 
 export const reviewUsageForEvidence = (evidence: {
     usage: readonly ReviewUsageObservation[];
@@ -236,7 +224,8 @@ const evaluationUsageMatches = (
     usage.evaluation.input_tokens === result.input_tokens &&
     usage.evaluation.output_tokens === result.output_tokens;
 
-export const reviewUsageForResult = (result: ReviewResult) => {
+/** The usage a result adopts: its request evidence, else its breakdown, else its reported usage. */
+const adoptedUsageFor = (result: ReviewResult): ReviewUsageBreakdown => {
     const requestEvidence = result.requestEvidence?.map(
         ({ evidence }) => evidence,
     );
@@ -245,10 +234,8 @@ export const reviewUsageForResult = (result: ReviewResult) => {
         : result.evidence === undefined
           ? []
           : [result.evidence];
-
-    let usage: ReviewUsageBreakdown;
-    if (evidence.length > 0) {
-        usage = evidence.reduce(
+    if (evidence.length > 0)
+        return evidence.reduce(
             (combined, item) =>
                 addReviewUsageBreakdowns(
                     combined,
@@ -256,21 +243,20 @@ export const reviewUsageForResult = (result: ReviewResult) => {
                 ),
             emptyReviewUsageBreakdown(),
         );
-    } else if (result.usageBreakdown !== undefined) {
-        usage = result.usageBreakdown;
-        totalReviewUsage(usage);
-    } else {
-        usage = {
-            evaluation: {
-                requests: 1,
-                input_tokens: result.usage.input_tokens,
-                output_tokens: result.usage.output_tokens,
-            },
-            integrity: emptyTotals(),
-        };
-        totalReviewUsage(usage);
-    }
+    const usage = result.usageBreakdown ?? {
+        evaluation: {
+            requests: 1,
+            input_tokens: result.usage.input_tokens,
+            output_tokens: result.usage.output_tokens,
+        },
+        integrity: emptyTotals(),
+    };
+    totalReviewUsage(usage);
+    return usage;
+};
 
+export const reviewUsageForResult = (result: ReviewResult) => {
+    const usage = adoptedUsageFor(result);
     if (!evaluationUsageMatches(usage, result.usage)) {
         throw new Error(
             "Review usage evidence does not match the adopted evaluation usage.",

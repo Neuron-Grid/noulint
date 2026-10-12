@@ -12,19 +12,25 @@ type RunCliOptions = {
     environment?: NodeJS.ProcessEnv;
 };
 
+const API_CREDENTIAL_VARIABLES: ReadonlySet<string> = new Set([
+    "TYPESAFE_API_KEY",
+    "NOULINT_API_URL",
+    "NOULINT_API_KEY",
+    "NOULINT_PROVIDER",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_API_TOKEN",
+    "NOULINT_CLOUDFLARE_MODEL",
+]);
+
+/** The environment without the variables that select or authenticate a provider. */
 export const withoutApiCredentials = (
     environment: NodeJS.ProcessEnv,
-): NodeJS.ProcessEnv => {
-    const sanitized = { ...environment };
-    delete sanitized["TYPESAFE_API_KEY"];
-    delete sanitized["NOULINT_API_URL"];
-    delete sanitized["NOULINT_API_KEY"];
-    delete sanitized["NOULINT_PROVIDER"];
-    delete sanitized["CLOUDFLARE_ACCOUNT_ID"];
-    delete sanitized["CLOUDFLARE_API_TOKEN"];
-    delete sanitized["NOULINT_CLOUDFLARE_MODEL"];
-    return sanitized;
-};
+): NodeJS.ProcessEnv =>
+    Object.fromEntries(
+        Object.entries(environment).filter(
+            ([name]) => !API_CREDENTIAL_VARIABLES.has(name),
+        ),
+    );
 
 export const createCliRunner = (runtime: CliRuntime) => {
     const cliPath = join(runtime.projectRoot, "src", "cli", "cli.ts");

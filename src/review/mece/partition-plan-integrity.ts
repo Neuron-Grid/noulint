@@ -1,6 +1,6 @@
 import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
+import { contextPolicyFor } from "@/src/review/audit-rules.ts";
 import { verifyPartitionCoverage } from "@/src/review/partition.ts";
-import { contextPolicyFor } from "@/src/review/rules.ts";
 import { exactSet, sortedUnique } from "./identifiers.ts";
 import {
     assignmentsFor,
@@ -237,6 +237,38 @@ const assertDependencyRecord = (
     }
 };
 
+type PartitionPlanRecord = MecePlan["partitionPlans"][number];
+
+/** One partition plan's identity, delivery, coverage, dependency, and assignment records. */
+const assertPartitionPlan = (
+    plan: MecePlan,
+    partitionPlan: PartitionPlanRecord,
+    contextByObligation: ReadonlyMap<string, ContextPlan>,
+    ruleById: ReadonlyMap<string, MecePlan["ruleManifest"]["rules"][number]>,
+) => {
+    const { id, ...body } = partitionPlan;
+    if (id !== `partition-plan:${hashJson(body)}`) {
+        throw new Error("MECE partition plan ID does not bind its contents.");
+    }
+    const contexts = contextsOf(partitionPlan, contextByObligation);
+    const first = assertPlanMatchesContexts(partitionPlan, contexts, ruleById);
+    if (partitionPlan.method === "whole-context")
+        assertWholeContextDelivery(partitionPlan, contexts, first);
+    else assertPackedDelivery(partitionPlan, contexts);
+    assertCoverageRecord(plan, partitionPlan, first);
+    assertDependencyRecord(partitionPlan, first);
+    const assignments = assignmentsFor(
+        contexts,
+        partitionPlan.partitions,
+        (ruleId) => ruleById.get(ruleId) ?? {},
+    );
+    if (hashJson(assignments) !== hashJson(partitionPlan.assignments)) {
+        throw new Error(
+            "MECE partition assignments do not match their rule anchors.",
+        );
+    }
+};
+
 /**
  * Verifies, without source content, that every obligation has exactly one
  * partition plan, that each plan is justified by its ContextPlans and rule policy,
@@ -266,33 +298,7 @@ export const assertPartitionPlansIntegrity = (
     );
     const located = new Map<string, LocatedPartition>();
     for (const partitionPlan of plan.partitionPlans) {
-        const { id, ...body } = partitionPlan;
-        if (id !== `partition-plan:${hashJson(body)}`) {
-            throw new Error(
-                "MECE partition plan ID does not bind its contents.",
-            );
-        }
-        const contexts = contextsOf(partitionPlan, contextByObligation);
-        const first = assertPlanMatchesContexts(
-            partitionPlan,
-            contexts,
-            ruleById,
-        );
-        if (partitionPlan.method === "whole-context")
-            assertWholeContextDelivery(partitionPlan, contexts, first);
-        else assertPackedDelivery(partitionPlan, contexts);
-        assertCoverageRecord(plan, partitionPlan, first);
-        assertDependencyRecord(partitionPlan, first);
-        const assignments = assignmentsFor(
-            contexts,
-            partitionPlan.partitions,
-            (ruleId) => ruleById.get(ruleId) ?? {},
-        );
-        if (hashJson(assignments) !== hashJson(partitionPlan.assignments)) {
-            throw new Error(
-                "MECE partition assignments do not match their rule anchors.",
-            );
-        }
+        assertPartitionPlan(plan, partitionPlan, contextByObligation, ruleById);
         partitionPlan.partitions.forEach((partition, index) => {
             assertPartitionShape(partitionPlan, partition, index);
             if (located.has(partition.id))

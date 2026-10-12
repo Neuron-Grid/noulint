@@ -12,56 +12,54 @@ export const DEFAULT_API_URL = "https://api.typesafe.ai";
 const INVALID_API_URL_MESSAGE =
     "Invalid NOULINT_API_URL. Use an absolute HTTPS URL without credentials, query, or fragment.";
 
-export const resolveApiUrl = (apiUrl?: string) => {
-    if (apiUrl === undefined) {
-        return DEFAULT_API_URL;
-    }
+/** The text form must be a nonempty HTTPS URL without whitespace, controls, backslashes, query, or fragment. */
+const hasValidUrlText = (apiUrl: string) =>
+    apiUrl.length > 0 &&
+    !/[\s\p{Cc}\\]/u.test(apiUrl) &&
+    !/[?#]/u.test(apiUrl) &&
+    /^https:\/\//iu.test(apiUrl);
 
-    const hasInvalidCharacters = /[\s\p{Cc}\\]/u.test(apiUrl);
-    const hasQueryOrFragment = /[?#]/u.test(apiUrl);
-    const hasHttpsAuthority = /^https:\/\//iu.test(apiUrl);
-    const hasInvalidApiUrl =
-        apiUrl.length === 0 ||
-        hasInvalidCharacters ||
-        hasQueryOrFragment ||
-        !hasHttpsAuthority;
-
-    if (hasInvalidApiUrl) {
-        throw new Error(INVALID_API_URL_MESSAGE);
-    }
-
+/** The authority must be present, carry no user information, and not end in an empty port. */
+const hasValidAuthority = (apiUrl: string) => {
     const authorityAndPath = apiUrl.slice(8);
     const pathStart = authorityAndPath.indexOf("/");
     const authority =
         pathStart === -1
             ? authorityAndPath
             : authorityAndPath.slice(0, pathStart);
-    const hasInvalidAuthority =
-        authority.length === 0 ||
-        authority.includes("@") ||
-        authority.endsWith(":");
+    return (
+        authority.length > 0 &&
+        !authority.includes("@") &&
+        !authority.endsWith(":")
+    );
+};
 
-    if (hasInvalidAuthority) {
-        throw new Error(INVALID_API_URL_MESSAGE);
-    }
-
-    let parsedUrl: URL;
+const parsedUrl = (apiUrl: string) => {
     try {
-        parsedUrl = new URL(apiUrl);
+        return new URL(apiUrl);
     } catch {
+        return undefined;
+    }
+};
+
+export const resolveApiUrl = (apiUrl?: string) => {
+    if (apiUrl === undefined) {
+        return DEFAULT_API_URL;
+    }
+    if (!hasValidUrlText(apiUrl) || !hasValidAuthority(apiUrl)) {
         throw new Error(INVALID_API_URL_MESSAGE);
     }
-
+    const url = parsedUrl(apiUrl);
     if (
-        parsedUrl.protocol !== "https:" ||
-        !parsedUrl.hostname ||
-        parsedUrl.username ||
-        parsedUrl.password
+        url === undefined ||
+        url.protocol !== "https:" ||
+        !url.hostname ||
+        url.username ||
+        url.password
     ) {
         throw new Error(INVALID_API_URL_MESSAGE);
     }
-
-    return parsedUrl.href.replace(/\/+$/u, "");
+    return url.href.replace(/\/+$/u, "");
 };
 
 export const resolveCloudflareAccountId = (value?: string) => {
@@ -84,8 +82,88 @@ export const resolveClefModel = (model: string = "clef") => {
     return model;
 };
 
-type TypesafeProvider = Extract<ReviewProvider, { name: "typesafe" }>;
-type CloudflareProvider = Extract<ReviewProvider, { name: "cloudflare" }>;
+type ProviderName = ReviewProvider["name"];
+type ProviderOf<Name extends ProviderName> = Extract<
+    ReviewProvider,
+    { name: Name }
+>;
+type ResolvedOf<Name extends ProviderName> = Extract<
+    ResolvedReviewProvider,
+    { name: Name }
+>;
+
+/** A resolved provider whose required credentials are present. */
+type CredentialedReviewProvider =
+    | (ResolvedOf<"typesafe"> & { apiKey: string })
+    | (ResolvedOf<"cloudflare"> & { accountId: string; apiToken: string });
+
+type CredentialedOf<Name extends ProviderName> = Extract<
+    CredentialedReviewProvider,
+    { name: Name }
+>;
+
+/**
+ * How one provider's options are normalized and which credentials it needs.
+ * Adding a provider adds one entry; the shared resolution flow is unchanged.
+ */
+type ProviderConfig<Name extends ProviderName> = {
+    resolve: (
+        provider: ProviderOf<Name>,
+        apiKeyEnvironmentVariable: ApiKeyEnvironmentVariable | undefined,
+    ) => ResolvedOf<Name>;
+    requireCredentials: (resolved: ResolvedOf<Name>) => CredentialedOf<Name>;
+};
+
+const PROVIDER_CONFIGS: { [Name in ProviderName]: ProviderConfig<Name> } = {
+    typesafe: {
+        resolve: (provider, apiKeyEnvironmentVariable) => ({
+            name: "typesafe",
+            apiKey: provider.apiKey?.trim(),
+            apiUrl: resolveApiUrl(provider.apiUrl),
+            apiKeyEnvironmentVariable:
+                apiKeyEnvironmentVariable ??
+                (provider.apiUrl === undefined
+                    ? "TYPESAFE_API_KEY"
+                    : "NOULINT_API_KEY"),
+        }),
+        requireCredentials: (provider) => {
+            if (!provider.apiKey) {
+                throw new Error(
+                    `Missing ${provider.apiKeyEnvironmentVariable}. Set it in the environment before a review is required.`,
+                );
+            }
+            return { ...provider, apiKey: provider.apiKey };
+        },
+    },
+    cloudflare: {
+        resolve: (provider) => ({
+            name: "cloudflare",
+            accountId: resolveCloudflareAccountId(provider.accountId),
+            apiToken: provider.apiToken?.trim(),
+            model: resolveClefModel(provider.model),
+        }),
+        requireCredentials: (provider) => {
+            if (!provider.accountId) {
+                throw new Error(
+                    "Missing CLOUDFLARE_ACCOUNT_ID. Set it before a review is required.",
+                );
+            }
+            if (!provider.apiToken) {
+                throw new Error(
+                    "Missing CLOUDFLARE_API_TOKEN. Set it before a review is required.",
+                );
+            }
+            return {
+                ...provider,
+                accountId: provider.accountId,
+                apiToken: provider.apiToken,
+            };
+        },
+    },
+};
+
+const isProviderName = (name: unknown): name is ProviderName =>
+    typeof name === "string" && Object.hasOwn(PROVIDER_CONFIGS, name);
 
 /**
  * Normalizes the two accepted option forms to one provider request. Legacy
@@ -123,66 +201,35 @@ const requestedProvider = (
     return { provider };
 };
 
-const resolveTypesafeProvider = (
-    provider: TypesafeProvider,
+const resolveWith = <Name extends ProviderName>(
+    name: Name,
+    provider: ProviderOf<Name>,
     apiKeyEnvironmentVariable: ApiKeyEnvironmentVariable | undefined,
-): ResolvedReviewProvider => ({
-    name: "typesafe",
-    apiKey: provider.apiKey?.trim(),
-    apiUrl: resolveApiUrl(provider.apiUrl),
-    apiKeyEnvironmentVariable:
-        apiKeyEnvironmentVariable ??
-        (provider.apiUrl === undefined
-            ? "TYPESAFE_API_KEY"
-            : "NOULINT_API_KEY"),
-});
+) => {
+    const config: ProviderConfig<Name> = PROVIDER_CONFIGS[name];
+    return config.resolve(provider, apiKeyEnvironmentVariable);
+};
 
-const resolveCloudflareProvider = (
-    provider: CloudflareProvider,
-): ResolvedReviewProvider => ({
-    name: "cloudflare",
-    accountId: resolveCloudflareAccountId(provider.accountId),
-    apiToken: provider.apiToken?.trim(),
-    model: resolveClefModel(provider.model),
-});
+const requireWith = <Name extends ProviderName>(
+    name: Name,
+    provider: ResolvedOf<Name>,
+) => {
+    const config: ProviderConfig<Name> = PROVIDER_CONFIGS[name];
+    return config.requireCredentials(provider);
+};
 
 /** Resolves explicit provider options without reading process environment or requiring credentials. */
-export const resolveReviewProvider = (options: ReviewConnectionOptions) => {
+export const resolveReviewProvider = (
+    options: ReviewConnectionOptions,
+): ResolvedReviewProvider => {
     const { provider, apiKeyEnvironmentVariable } = requestedProvider(options);
-    if (provider.name === "cloudflare") {
-        return resolveCloudflareProvider(provider);
-    }
-    if (provider.name !== "typesafe") {
+    if (!isProviderName(provider.name)) {
         throw new Error("Invalid review provider. Use typesafe or cloudflare.");
     }
-    return resolveTypesafeProvider(provider, apiKeyEnvironmentVariable);
+    return resolveWith(provider.name, provider, apiKeyEnvironmentVariable);
 };
 
 /** Requires only the selected provider's credentials, immediately before a review is sent. */
 export const requireProviderCredentials = (
     provider: ResolvedReviewProvider,
-) => {
-    if (provider.name === "cloudflare") {
-        if (!provider.accountId) {
-            throw new Error(
-                "Missing CLOUDFLARE_ACCOUNT_ID. Set it before a review is required.",
-            );
-        }
-        if (!provider.apiToken) {
-            throw new Error(
-                "Missing CLOUDFLARE_API_TOKEN. Set it before a review is required.",
-            );
-        }
-        return {
-            ...provider,
-            accountId: provider.accountId,
-            apiToken: provider.apiToken,
-        };
-    }
-    if (!provider.apiKey) {
-        throw new Error(
-            `Missing ${provider.apiKeyEnvironmentVariable}. Set it in the environment before a review is required.`,
-        );
-    }
-    return { ...provider, apiKey: provider.apiKey };
-};
+): CredentialedReviewProvider => requireWith(provider.name, provider);

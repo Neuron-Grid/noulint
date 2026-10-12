@@ -22,6 +22,61 @@ export const decisionInputHash = (input: DecisionInput) => {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
+const isProbability = (value: unknown): value is number =>
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 1;
+
+const isTokenCount = (value: unknown): value is number =>
+    typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** The response record and its answers object, which must hold exactly the requested IDs. */
+const exactAnswers = (response: unknown, expectedIds: readonly string[]) => {
+    if (!isRecord(response) || !isRecord(response["answers"])) {
+        throw new Error("Review response has no answer object.");
+    }
+    const answers = response["answers"];
+    const hasExactAnswerIds =
+        Object.keys(answers).length === expectedIds.length &&
+        expectedIds.every((id) => Object.hasOwn(answers, id));
+    if (!hasExactAnswerIds) {
+        throw new Error("Review response answer IDs do not match the request.");
+    }
+    return { record: response, answers };
+};
+
+const noulProbability = (answer: unknown) => {
+    if (!isRecord(answer) || answer["type"] !== "noul") {
+        throw new Error("Review response contains an invalid Noul answer.");
+    }
+    const probability = answer["noul"];
+    if (!isProbability(probability)) {
+        throw new Error(
+            "Review response contains an invalid Noul probability.",
+        );
+    }
+    return probability;
+};
+
+const reportedModel = (response: Record<string, unknown>) => {
+    const model = response["model"];
+    if (typeof model !== "string" || model.trim().length === 0) {
+        throw new Error("Review response has an invalid model.");
+    }
+    return model;
+};
+
+const reportedTokenUsage = (response: Record<string, unknown>) => {
+    const usage = response["usage"];
+    const inputTokens = isRecord(usage) ? usage["input_tokens"] : undefined;
+    const outputTokens = isRecord(usage) ? usage["output_tokens"] : undefined;
+    if (!isTokenCount(inputTokens) || !isTokenCount(outputTokens)) {
+        throw new Error("Review response has invalid token usage.");
+    }
+    return { input_tokens: inputTokens, output_tokens: outputTokens };
+};
+
 /**
  * Validates an external Noul payload against all requested IDs.
  * Returns only internal review fields; missing answers or metadata throw an Error.
@@ -38,60 +93,13 @@ export const validateDecisionResponse = (
     ) {
         throw new Error("Review question IDs must be nonempty and unique.");
     }
-    if (!isRecord(response) || !isRecord(response["answers"])) {
-        throw new Error("Review response has no answer object.");
-    }
-    const answers = response["answers"];
-    const hasExactAnswerIds =
-        Object.keys(answers).length === expectedIds.length &&
-        expectedIds.every((id) => Object.hasOwn(answers, id));
-    if (!hasExactAnswerIds) {
-        throw new Error("Review response answer IDs do not match the request.");
-    }
-
-    const entries = expectedIds.map((id) => {
-        const answer = answers[id];
-        if (!isRecord(answer) || answer["type"] !== "noul") {
-            throw new Error("Review response contains an invalid Noul answer.");
-        }
-        const probability = answer["noul"];
-        if (
-            typeof probability !== "number" ||
-            !Number.isFinite(probability) ||
-            probability < 0 ||
-            probability > 1
-        ) {
-            throw new Error(
-                "Review response contains an invalid Noul probability.",
-            );
-        }
-        return [id, { noul: probability }] as const;
-    });
-
-    const model = response["model"];
-    if (typeof model !== "string" || model.trim().length === 0) {
-        throw new Error("Review response has an invalid model.");
-    }
-    const usage = response["usage"];
-    if (!isRecord(usage)) {
-        throw new Error("Review response has invalid token usage.");
-    }
-    const inputTokens = usage["input_tokens"];
-    const outputTokens = usage["output_tokens"];
-    if (
-        typeof inputTokens !== "number" ||
-        typeof outputTokens !== "number" ||
-        !Number.isSafeInteger(inputTokens) ||
-        !Number.isSafeInteger(outputTokens) ||
-        inputTokens < 0 ||
-        outputTokens < 0
-    ) {
-        throw new Error("Review response has invalid token usage.");
-    }
-
+    const { record, answers } = exactAnswers(response, expectedIds);
+    const entries = expectedIds.map(
+        (id) => [id, { noul: noulProbability(answers[id]) }] as const,
+    );
     return {
         answers: Object.fromEntries(entries),
-        model,
-        usage: { input_tokens: inputTokens, output_tokens: outputTokens },
+        model: reportedModel(record),
+        usage: reportedTokenUsage(record),
     } satisfies ReviewResult;
 };

@@ -1,3 +1,4 @@
+import { readBoundedBytes } from "../../src/review/providers/system-one/http.ts";
 import type { SystemOneQuestionType } from "../../src/type/review/system-one.ts";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -11,27 +12,28 @@ const isSystemOneQuestionType = (
 const isFiniteNumber = (value: unknown): value is number =>
     typeof value === "number" && Number.isFinite(value);
 
-const readRequestQuestions = (init?: RequestInit) => {
-    if (typeof init?.body !== "string") return undefined;
+const parseJsonText = (text: string): unknown => {
     try {
-        const requestBody: unknown = JSON.parse(init.body);
-        if (!isRecord(requestBody) || !isRecord(requestBody["questions"]))
-            return undefined;
-        const questionIds = Object.keys(requestBody["questions"]);
-        const questionTypes: SystemOneQuestionType[] = [];
-        for (const questionId of questionIds) {
-            const question = requestBody["questions"][questionId];
-            if (
-                !isRecord(question) ||
-                !isSystemOneQuestionType(question["type"])
-            )
-                return undefined;
-            questionTypes.push(question["type"]);
-        }
-        return { questionIds, questionTypes };
+        return JSON.parse(text);
     } catch {
         return undefined;
     }
+};
+
+const readRequestQuestions = (init?: RequestInit) => {
+    if (typeof init?.body !== "string") return undefined;
+    const requestBody = parseJsonText(init.body);
+    if (!isRecord(requestBody) || !isRecord(requestBody["questions"]))
+        return undefined;
+    const entries = Object.entries(requestBody["questions"]);
+    const questionTypes = entries.flatMap(([, question]) =>
+        isRecord(question) && isSystemOneQuestionType(question["type"])
+            ? [question["type"]]
+            : [],
+    );
+    return questionTypes.length === entries.length
+        ? { questionIds: entries.map(([id]) => id), questionTypes }
+        : undefined;
 };
 
 const questionIndexForAnswer = (
@@ -53,23 +55,26 @@ const questionIndexForAnswer = (
     return sequentialIndex;
 };
 
+const isScoreIndexKey = (key: string) => {
+    const scoreIndex = Number(key);
+    return (
+        Number.isSafeInteger(scoreIndex) &&
+        scoreIndex >= 0 &&
+        String(scoreIndex) === key
+    );
+};
+
+/** The probability-weighted score over well-formed index keys, or null when it overflows. */
 const observedWeightedScore = (probabilities: unknown) => {
     if (!isRecord(probabilities)) return null;
-    let weighted = 0;
-    const entries = Object.entries(probabilities);
-    for (const [key, probability] of entries) {
-        const scoreIndex = Number(key);
-        if (
-            !isFiniteNumber(probability) ||
-            !Number.isSafeInteger(scoreIndex) ||
-            scoreIndex < 0 ||
-            String(scoreIndex) !== key
-        )
-            continue;
-        weighted += scoreIndex * probability;
-        if (!Number.isFinite(weighted)) return null;
-    }
-    return weighted;
+    const weighted = Object.entries(probabilities).reduce(
+        (sum, [key, probability]) =>
+            isFiniteNumber(probability) && isScoreIndexKey(key)
+                ? sum + Number(key) * probability
+                : sum,
+        0,
+    );
+    return Number.isFinite(weighted) ? weighted : null;
 };
 
 const diagnosticForAnswer = (
@@ -163,38 +168,15 @@ export const answerDiagnostics = (
         .toSorted((left, right) => left.questionIndex - right.questionIndex);
 };
 
+/** Reads a bounded JSON diagnostic body; oversized, unreadable, or non-JSON bodies yield undefined. */
 export const readBoundedJson = async (
     response: { body: ReadableStream<Uint8Array> | null },
     maxBytes: number,
 ) => {
-    if (response.body === null) return undefined;
-    const reader = response.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
+    const read = await readBoundedBytes(response.body, maxBytes);
+    if (read.status !== "read") return undefined;
     try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
-            if (size > maxBytes) {
-                await reader.cancel();
-                return undefined;
-            }
-            chunks.push(value);
-        }
-    } catch {
-        return undefined;
-    } finally {
-        reader.releaseLock();
-    }
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    try {
-        return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+        return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
     } catch {
         return undefined;
     }

@@ -1,9 +1,9 @@
+import type { AuditRuleDefinition } from "@/src/review/audit-rules.ts";
 import {
     type createMecePlan,
     meceEvaluationContext,
 } from "@/src/review/mece.ts";
 import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/providers/system-one/catalog.ts";
-import type { AuditRuleDefinition } from "@/src/review/rules.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type {
     ReviewFileContext,

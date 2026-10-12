@@ -4,6 +4,7 @@ import { hash } from "@/src/review/audit.ts";
 import {
     type CoverageChunk,
     type CoverageSource,
+    checkPartitionCoverage,
     chunkIdFor,
     type PartitionSource,
     packSourcePartitions,
@@ -262,6 +263,36 @@ test("coverage proof detects gaps, overlaps, duplicates, unknown sources, and ha
             [],
         ]),
     ).toThrow(/has no source chunks/);
+});
+
+test("coverage check returns its first failure as data and verification throws the same reason", () => {
+    const source = file("src/a.ts", "line one\nline two\nline three\n");
+    const sources = [coverageSource(source)];
+    const gapped = [[chunk(source, 0, 9)], [chunk(source, 18, 29)]];
+
+    expect(checkPartitionCoverage(sources, gapped)).toEqual({
+        ok: false,
+        reason: "Source file:src/a.ts has a coverage gap at bytes 9-18.",
+    });
+    expect(() => verifyPartitionCoverage(sources, gapped)).toThrow(
+        "Source file:src/a.ts has a coverage gap at bytes 9-18.",
+    );
+    // A partition-level failure is reported before any source-level one.
+    expect(
+        checkPartitionCoverage(sources, [[chunk(source, 0, 9)], []]),
+    ).toEqual({ ok: false, reason: "Partition 1 has no source chunks." });
+    expect(
+        checkPartitionCoverage(sources, [
+            [chunk(source, 0, 9)],
+            [chunk(source, 9, 29)],
+        ]),
+    ).toEqual({
+        ok: true,
+        value: verifyPartitionCoverage(sources, [
+            [chunk(source, 0, 9)],
+            [chunk(source, 9, 29)],
+        ]),
+    });
 });
 
 test("pinned sources must appear whole in every partition", () => {

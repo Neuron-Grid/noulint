@@ -1,4 +1,7 @@
-import { parseStrictJson } from "@/src/review/providers/strict-json.ts";
+import {
+    parseStrictJson,
+    type StrictJsonParse,
+} from "@/src/review/providers/strict-json.ts";
 import {
     SystemOneInputLimitError,
     SystemOneProviderError,
@@ -42,21 +45,77 @@ export type SystemOneExchange<Accepted> = {
     accept: (payload: unknown) => { usage: AttemptUsage; value: Accepted };
 };
 
-/** Decodes a strict UTF-8 JSON body; an OK response must decode, an error response may not. */
-const decodePayload = (
-    response: { ok: boolean; bytes: Uint8Array },
-    providerName: string,
-): unknown => {
+type Received = Awaited<ReturnType<typeof fetchSystemOneResponse>>;
+
+/**
+ * One classified attempt. `rejected` is a non-OK HTTP response; `invalid` is a
+ * transport failure, timeout, undecodable body, or unacceptable OK payload.
+ */
+type AttemptOutcome<Accepted> =
+    | { kind: "accepted"; record: SystemOneUsageAttempt; value: Accepted }
+    | {
+          kind: "rejected";
+          record: SystemOneUsageAttempt;
+          headers: Headers;
+          payload: unknown;
+      }
+    | { kind: "invalid"; record: SystemOneUsageAttempt; headers: Headers };
+
+type FailedAttempt<Accepted> = Exclude<
+    AttemptOutcome<Accepted>,
+    { kind: "accepted" }
+>;
+
+type Acceptance<Accepted> =
+    | { status: "accepted"; usage: AttemptUsage; value: Accepted }
+    | { status: "rejected" };
+
+const recordFor =
+    (phase: SystemOneUsageAttempt["phase"], attempt: number) =>
+    (
+        outcome: SystemOneUsageAttempt["outcome"],
+        httpStatus: number,
+        usage: AttemptUsage | undefined,
+    ): SystemOneUsageAttempt => ({
+        phase,
+        attempt,
+        retry: attempt > 1,
+        outcome,
+        httpStatus,
+        usage: usage ?? { unit: "unknown" },
+    });
+
+type RecordAttempt = ReturnType<typeof recordFor>;
+
+const invalidAttempt = <Accepted>(
+    record: RecordAttempt,
+    httpStatus: number,
+    headers: Headers,
+    usage?: AttemptUsage,
+): AttemptOutcome<Accepted> => ({
+    kind: "invalid",
+    record: record(httpStatus === 0 ? "unknown" : "failed", httpStatus, usage),
+    headers,
+});
+
+/** Decodes strict UTF-8 JSON; any decoding or parsing failure is reported as data. */
+const decodeStrictJson = (bytes: Uint8Array): StrictJsonParse => {
     try {
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(
-            response.bytes,
+        return parseStrictJson(
+            new TextDecoder("utf-8", { fatal: true }).decode(bytes),
         );
-        return parseStrictJson(text);
     } catch {
-        if (response.ok)
-            throw new Error(`${providerName} returned invalid UTF-8 or JSON.`);
-        return undefined;
+        return { ok: false, reason: "invalid-json" };
     }
+};
+
+/** An OK response must decode; an error response's undecodable body has no payload. */
+const decodePayload = (response: Received, providerName: string): unknown => {
+    const decoded = decodeStrictJson(response.bytes);
+    if (decoded.ok) return decoded.value;
+    if (response.ok)
+        throw new Error(`${providerName} returned invalid UTF-8 or JSON.`);
+    return undefined;
 };
 
 const statusOf = (error: unknown, fallback: number) =>
@@ -66,6 +125,116 @@ const statusOf = (error: unknown, fallback: number) =>
         ? error.status
         : fallback;
 
+const postInit = ({
+    bearerToken,
+    body,
+}: Pick<SystemOneExchange<unknown>, "bearerToken" | "body">) => ({
+    method: "POST",
+    headers: {
+        Authorization: `Bearer ${bearerToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+    },
+    body,
+});
+
+const acceptPayload = <Accepted>(
+    exchange: SystemOneExchange<Accepted>,
+    payload: unknown,
+): Acceptance<Accepted> => {
+    try {
+        return { status: "accepted", ...exchange.accept(payload) };
+    } catch {
+        return { status: "rejected" };
+    }
+};
+
+/** Classifies a received response; a decode or usage failure throws and the caller marks it invalid. */
+const classifyResponse = <Accepted>(
+    exchange: SystemOneExchange<Accepted>,
+    response: Received,
+    record: RecordAttempt,
+): AttemptOutcome<Accepted> => {
+    const payload = decodePayload(response, exchange.providerName);
+    const reportedUsage = exchange.usageFrom(payload);
+    if (!response.ok)
+        return {
+            kind: "rejected",
+            record: record("failed", response.status, reportedUsage),
+            headers: response.headers,
+            payload,
+        };
+    const accepted = acceptPayload(exchange, payload);
+    return accepted.status === "accepted"
+        ? {
+              kind: "accepted",
+              record: record("succeeded", response.status, accepted.usage),
+              value: accepted.value,
+          }
+        : invalidAttempt(
+              record,
+              response.status,
+              response.headers,
+              reportedUsage,
+          );
+};
+
+/** Sends one attempt and returns its classified outcome; it never throws for provider behavior. */
+const sendAttempt = async <Accepted>(
+    exchange: SystemOneExchange<Accepted>,
+    attempt: number,
+): Promise<AttemptOutcome<Accepted>> => {
+    const record = recordFor(exchange.usagePhase, attempt);
+    const received = await fetchSystemOneResponse(
+        exchange.fetch,
+        exchange.url,
+        postInit(exchange),
+        exchange.capabilities,
+    ).then(
+        (response) => ({ received: true as const, response }),
+        (error: unknown) => ({
+            received: false as const,
+            status: statusOf(error, 0),
+        }),
+    );
+    if (!received.received)
+        return invalidAttempt(record, received.status, new Headers());
+    try {
+        return classifyResponse(exchange, received.response, record);
+    } catch {
+        return invalidAttempt(
+            record,
+            received.response.status,
+            received.response.headers,
+        );
+    }
+};
+
+/** The terminal error for a failed attempt, carrying the complete attempt ledger. */
+const failureFor = <Accepted>(
+    exchange: SystemOneExchange<Accepted>,
+    outcome: FailedAttempt<Accepted>,
+    usage: readonly SystemOneUsageAttempt[],
+) => {
+    const { providerName } = exchange;
+    const status = outcome.record.httpStatus;
+    if (outcome.kind === "rejected") {
+        const inputLimit = exchange.inputLimitMessage(status, outcome.payload);
+        return inputLimit === null
+            ? new SystemOneProviderError(
+                  `${providerName} request failed (HTTP ${status}).`,
+                  usage,
+              )
+            : new SystemOneInputLimitError(inputLimit, usage);
+    }
+    return new SystemOneProviderError(
+        status === 0
+            ? `${providerName} request failed or timed out.`
+            : `${providerName} response was invalid (HTTP ${status}).`,
+        usage,
+    );
+};
+
 /**
  * Sends one request with bounded retries. Every attempt, including failed and
  * unknown ones, is recorded with its usage; a final failure throws a provider
@@ -74,99 +243,29 @@ const statusOf = (error: unknown, fallback: number) =>
 export const exchangeSystemOneRequest = async <Accepted>(
     exchange: SystemOneExchange<Accepted>,
 ): Promise<{ value: Accepted; usage: SystemOneUsageAttempt[] }> => {
-    const { capabilities, providerName, usagePhase } = exchange;
+    const { capabilities, usagePhase } = exchange;
     const maxAttempts =
         usagePhase === "conformance" ? 1 : capabilities.retry.maxAttempts;
-    const usage: SystemOneUsageAttempt[] = [];
-    const record = (
+    const retries = (status: number, attempt: number) =>
+        capabilities.retry.statuses.includes(status) && attempt < maxAttempts;
+    const run = async (
         attempt: number,
-        outcome: SystemOneUsageAttempt["outcome"],
-        httpStatus: number,
-        attemptUsage: AttemptUsage | undefined,
-    ) =>
-        usage.push({
-            phase: usagePhase,
-            attempt,
-            retry: attempt > 1,
-            outcome,
-            httpStatus,
-            usage: attemptUsage ?? { unit: "unknown" },
-        });
-    const retries = (httpStatus: number, attempt: number) =>
-        capabilities.retry.statuses.some(
-            (retryStatus) => retryStatus === httpStatus,
-        ) && attempt < maxAttempts;
-    const waitAfter = (headers: Headers, attempt: number) =>
-        exchange.wait(
-            systemOneRetryDelayMs(headers, attempt, capabilities.retry),
+        ledger: readonly SystemOneUsageAttempt[],
+    ): Promise<{ value: Accepted; usage: SystemOneUsageAttempt[] }> => {
+        const outcome = await sendAttempt(exchange, attempt);
+        const usage = [...ledger, outcome.record];
+        if (outcome.kind === "accepted") return { value: outcome.value, usage };
+        if (!retries(outcome.record.httpStatus, attempt))
+            throw failureFor(exchange, outcome, usage);
+        await exchange.wait(
+            systemOneRetryDelayMs(outcome.headers, attempt, capabilities.retry),
         );
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-        let httpStatus = 0;
-        let headers = new Headers();
-        let reportedUsage: AttemptUsage | undefined;
-        try {
-            const response = await fetchSystemOneResponse(
-                exchange.fetch,
-                exchange.url,
-                {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${exchange.bearerToken}`,
-                        "Content-Type": "application/json",
-                        Accept: "application/json",
-                    },
-                    body: exchange.body,
-                },
-                capabilities,
-            );
-            httpStatus = response.status;
-            headers = response.headers;
-            const payload = decodePayload(response, providerName);
-            reportedUsage = exchange.usageFrom(payload);
-            if (!response.ok) {
-                record(attempt, "failed", httpStatus, reportedUsage);
-                if (retries(httpStatus, attempt)) {
-                    await waitAfter(headers, attempt);
-                    continue;
-                }
-                const inputLimit = exchange.inputLimitMessage(
-                    httpStatus,
-                    payload,
-                );
-                if (inputLimit !== null)
-                    throw new SystemOneInputLimitError(inputLimit, usage);
-                throw new SystemOneProviderError(
-                    `${providerName} request failed (HTTP ${httpStatus}).`,
-                    usage,
-                );
-            }
-            const accepted = exchange.accept(payload);
-            record(attempt, "succeeded", httpStatus, accepted.usage);
-            return { value: accepted.value, usage };
-        } catch (error) {
-            if (error instanceof SystemOneProviderError) throw error;
-            const status = statusOf(error, httpStatus);
-            record(
-                attempt,
-                status === 0 ? "unknown" : "failed",
-                status,
-                reportedUsage,
-            );
-            if (retries(status, attempt)) {
-                await waitAfter(headers, attempt);
-                continue;
-            }
-            throw new SystemOneProviderError(
-                status === 0
-                    ? `${providerName} request failed or timed out.`
-                    : `${providerName} response was invalid (HTTP ${status}).`,
-                usage,
-            );
-        }
-    }
-    throw new SystemOneProviderError(
-        `${providerName} retry budget was exhausted.`,
-        usage,
-    );
+        return run(attempt + 1, usage);
+    };
+    if (maxAttempts < 1)
+        throw new SystemOneProviderError(
+            `${exchange.providerName} retry budget was exhausted.`,
+            [],
+        );
+    return run(1, []);
 };

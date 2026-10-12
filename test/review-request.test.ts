@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 
 import {
     createReviewRequest,
@@ -6,25 +6,24 @@ import {
 } from "@/src/review/client.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
 import type { ReviewInput } from "@/src/review/source.ts";
+import type { ReviewOutput } from "@/src/type/review/report.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
-const captureReviewOutput = (output: string[]) => {
-    const log = spyOn(console, "log").mockImplementation((message) => {
-        output.push(String(message));
-    });
-    const warn = spyOn(console, "warn").mockImplementation((message) => {
-        output.push(String(message));
-    });
-    const error = spyOn(console, "error").mockImplementation((message) => {
-        output.push(String(message));
-    });
-
-    return () => {
-        log.mockRestore();
-        warn.mockRestore();
-        error.mockRestore();
+/** Collects every report line a run writes through its output. */
+const collectOutput = () => {
+    const lines: string[] = [];
+    const write: ReviewOutput = ({ message }) => {
+        lines.push(message);
     };
+    return { lines, write };
 };
+
+/** The rejection of an operation, or undefined when it resolves. */
+const failureOf = (operation: Promise<unknown>) =>
+    operation.then(
+        () => undefined,
+        (error: unknown) => error,
+    );
 
 const REVIEW_INPUT: ReviewInput = {
     source: "staged",
@@ -54,8 +53,7 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
     const authorizationHeaders: string[] = [];
     const requestUrls: string[] = [];
     const requestModels: string[] = [];
-    const output: string[] = [];
-    const restoreOutput = captureReviewOutput(output);
+    const { lines: output, write } = collectOutput();
     const response =
         (probability: number) =>
         async (input: string, init?: RequestInit): Promise<Response> => {
@@ -76,18 +74,20 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
             });
         };
 
-    try {
-        const pass = await runReviewRequest({
-            input: REVIEW_INPUT,
-            apiKey: `  ${apiKey}  `,
-            fetch: response(0.1),
-        });
-        const block = await runReviewRequest({
-            input: REVIEW_INPUT,
-            apiKey,
-            fetch: response(0.95),
-        });
-        const failed = await runReviewRequest({
+    const pass = await runReviewRequest(
+        { input: REVIEW_INPUT, apiKey: `  ${apiKey}  `, fetch: response(0.1) },
+        undefined,
+        undefined,
+        write,
+    );
+    const block = await runReviewRequest(
+        { input: REVIEW_INPUT, apiKey, fetch: response(0.95) },
+        undefined,
+        undefined,
+        write,
+    );
+    const failed = await runReviewRequest(
+        {
             input: REVIEW_INPUT,
             apiKey,
             fetch: async () =>
@@ -95,33 +95,34 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
                     { error: `request rejected for ${apiKey}` },
                     { status: 400 },
                 ),
-        });
+        },
+        undefined,
+        undefined,
+        write,
+    );
 
-        expect(pass.exitCode).toBe(0);
-        expect(block.exitCode).toBe(1);
-        expect(failed.exitCode).toBe(2);
-        expect(authorizationHeaders).toEqual([
-            `Bearer ${apiKey}`,
-            `Bearer ${apiKey}`,
-        ]);
-        expect(requestUrls).toEqual([
-            "https://api.typesafe.ai/v1/systemone",
-            "https://api.typesafe.ai/v1/systemone",
-        ]);
-        expect(requestModels).toEqual(["jev-1.13.0", "jev-1.13.0"]);
-        expect(JSON.stringify(failed)).not.toContain(apiKey);
-        expect(output.join("\n")).not.toContain(apiKey);
-    } finally {
-        restoreOutput();
-    }
+    expect(pass.exitCode).toBe(0);
+    expect(block.exitCode).toBe(1);
+    expect(failed.exitCode).toBe(2);
+    expect(authorizationHeaders).toEqual([
+        `Bearer ${apiKey}`,
+        `Bearer ${apiKey}`,
+    ]);
+    expect(requestUrls).toEqual([
+        "https://api.typesafe.ai/v1/systemone",
+        "https://api.typesafe.ai/v1/systemone",
+    ]);
+    expect(requestModels).toEqual(["jev-1.13.0", "jev-1.13.0"]);
+    expect(JSON.stringify(failed)).not.toContain(apiKey);
+    expect(output.join("\n")).not.toContain(apiKey);
 });
 
 test("post-evaluation certificate failure retains every provider attempt", async () => {
-    let requests = 0;
+    const sentBodies: string[] = [];
     const request = createReviewRequest({
         apiKey: "test-api-key",
         fetch: async (_url, init) => {
-            requests += 1;
+            sentBodies.push(String(init?.body));
             const body: { questions: Record<string, { type: "noul" }> } =
                 JSON.parse(String(init?.body));
             return Response.json({
@@ -145,17 +146,14 @@ test("post-evaluation certificate failure retains every provider attempt", async
             { type: "noul" as const, instructions: "x".repeat(2_000) },
         ]),
     );
-    let failure: unknown;
-    try {
-        await request(
+    const failure = await failureOf(
+        request(
             REVIEW_INPUT,
             { partitioned: false },
             { questionOverride: questions },
-        );
-    } catch (error) {
-        failure = error;
-    }
-    expect(requests).toBe(2);
+        ),
+    );
+    expect(sentBodies).toHaveLength(2);
     expect(failure).toBeInstanceOf(MeceFinalizationError);
     if (!(failure instanceof MeceFinalizationError))
         throw new Error("Expected finalization failure.");
@@ -177,73 +175,67 @@ test("post-evaluation certificate failure retains every provider attempt", async
 });
 
 test("unrepresentable usage totals suppress publication without losing the retry ledger", async () => {
-    let requests = 0;
-    let published = false;
-    const output: string[] = [];
-    const restoreOutput = captureReviewOutput(output);
-    try {
-        const outcome = await runReviewRequest(
-            {
-                input: REVIEW_INPUT,
-                apiKey: "test-api-key",
-                fetch: async () => {
-                    requests += 1;
-                    const usage = {
-                        input_tokens: Number.MAX_SAFE_INTEGER,
-                        output_tokens: 1,
-                    };
-                    return requests === 1
-                        ? Response.json({ usage }, { status: 429 })
-                        : Response.json({
-                              answers: completeReviewAnswers(),
-                              model: "jev-1.13.0",
-                              usage,
-                          });
-                },
+    const sentBodies: string[] = [];
+    const publications: (readonly unknown[])[] = [];
+    const { lines: output, write } = collectOutput();
+    const usage = {
+        input_tokens: Number.MAX_SAFE_INTEGER,
+        output_tokens: 1,
+    };
+    const outcome = await runReviewRequest(
+        {
+            input: REVIEW_INPUT,
+            apiKey: "test-api-key",
+            fetch: async (_url, init) => {
+                sentBodies.push(String(init?.body));
+                return sentBodies.length === 1
+                    ? Response.json({ usage }, { status: 429 })
+                    : Response.json({
+                          answers: completeReviewAnswers(),
+                          model: "jev-1.13.0",
+                          usage,
+                      });
             },
-            () => {
-                published = true;
+        },
+        (certificates) => {
+            publications.push(certificates);
+        },
+        undefined,
+        write,
+    );
+    expect(outcome.status).toBe("ERROR");
+    expect(publications).toEqual([]);
+    expect(sentBodies).toHaveLength(2);
+    if (outcome.status !== "ERROR") throw new Error("Expected audit failure.");
+    expect(outcome.usageAttempts).toEqual([
+        {
+            phase: "evaluation",
+            attempt: 1,
+            retry: false,
+            outcome: "failed",
+            httpStatus: 429,
+            usage: {
+                unit: "tokens",
+                input: Number.MAX_SAFE_INTEGER,
+                output: 1,
             },
-        );
-        expect(outcome.status).toBe("ERROR");
-        expect(published).toBe(false);
-        expect(requests).toBe(2);
-        if (outcome.status !== "ERROR")
-            throw new Error("Expected audit failure.");
-        expect(outcome.usageAttempts).toEqual([
-            {
-                phase: "evaluation",
-                attempt: 1,
-                retry: false,
-                outcome: "failed",
-                httpStatus: 429,
-                usage: {
-                    unit: "tokens",
-                    input: Number.MAX_SAFE_INTEGER,
-                    output: 1,
-                },
+        },
+        {
+            phase: "evaluation",
+            attempt: 2,
+            retry: true,
+            outcome: "succeeded",
+            httpStatus: 200,
+            usage: {
+                unit: "tokens",
+                input: Number.MAX_SAFE_INTEGER,
+                output: 1,
             },
-            {
-                phase: "evaluation",
-                attempt: 2,
-                retry: true,
-                outcome: "succeeded",
-                httpStatus: 200,
-                usage: {
-                    unit: "tokens",
-                    input: Number.MAX_SAFE_INTEGER,
-                    output: 1,
-                },
-            },
-        ]);
-        expect(output.join("\n")).toContain(
-            "only the attempt ledger is available",
-        );
-        expect(output.join("\n")).not.toContain("Total provider usage:");
-        expect(output.join("\n")).not.toContain("Audit integrity: verified");
-    } finally {
-        restoreOutput();
-    }
+        },
+    ]);
+    expect(output.join("\n")).toContain("only the attempt ledger is available");
+    expect(output.join("\n")).not.toContain("Total provider usage:");
+    expect(output.join("\n")).not.toContain("Audit integrity: verified");
 });
 
 test("custom HTTPS endpoint uses its key and preserves the SDK path and model", async () => {
@@ -253,8 +245,7 @@ test("custom HTTPS endpoint uses its key and preserves the SDK path and model", 
     const requestUrls: string[] = [];
     const requestModels: string[] = [];
     const redirects: Array<RequestInit["redirect"]> = [];
-    const output: string[] = [];
-    const restoreOutput = captureReviewOutput(output);
+    const { lines: output, write } = collectOutput();
     const fetchResponse = async (
         input: string,
         init?: RequestInit,
@@ -273,15 +264,14 @@ test("custom HTTPS endpoint uses its key and preserves the SDK path and model", 
         });
     };
 
-    let failed: Awaited<ReturnType<typeof runReviewRequest>>;
-    try {
-        const passed = await runReviewRequest({
-            input: REVIEW_INPUT,
-            apiKey,
-            apiUrl,
-            fetch: fetchResponse,
-        });
-        failed = await runReviewRequest({
+    const passed = await runReviewRequest(
+        { input: REVIEW_INPUT, apiKey, apiUrl, fetch: fetchResponse },
+        undefined,
+        undefined,
+        write,
+    );
+    const failed = await runReviewRequest(
+        {
             input: REVIEW_INPUT,
             apiKey,
             apiUrl,
@@ -290,13 +280,14 @@ test("custom HTTPS endpoint uses its key and preserves the SDK path and model", 
                     { error: `request rejected for ${apiKey}` },
                     { status: 400 },
                 ),
-        });
+        },
+        undefined,
+        undefined,
+        write,
+    );
 
-        expect(passed.exitCode).toBe(0);
-        expect(failed.exitCode).toBe(2);
-    } finally {
-        restoreOutput();
-    }
+    expect(passed.exitCode).toBe(0);
+    expect(failed.exitCode).toBe(2);
 
     expect(requestUrls).toEqual(["https://127.0.0.1:8443/proxy/v1/systemone"]);
     expect(authorizationHeaders).toEqual([`Bearer ${apiKey}`]);
@@ -319,18 +310,23 @@ test("unsafe API URLs fail before fetch and do not echo their raw value", async 
         "https://proxy.example?",
         "https://proxy.example#",
     ];
-    let fetchCalls = 0;
+    const fetchedUrls: string[] = [];
 
     for (const apiUrl of unsafeApiUrls) {
-        const outcome = await runReviewRequest({
-            input: REVIEW_INPUT,
-            apiKey: "test-api-key",
-            apiUrl,
-            fetch: async () => {
-                fetchCalls += 1;
-                return Response.json({});
+        const outcome = await runReviewRequest(
+            {
+                input: REVIEW_INPUT,
+                apiKey: "test-api-key",
+                apiUrl,
+                fetch: async (url) => {
+                    fetchedUrls.push(url);
+                    return Response.json({});
+                },
             },
-        });
+            undefined,
+            undefined,
+            collectOutput().write,
+        );
 
         expect(outcome.status).toBe("ERROR");
         expect(outcome.exitCode).toBe(2);
@@ -343,26 +339,32 @@ test("unsafe API URLs fail before fetch and do not echo their raw value", async 
         }
     }
 
-    expect(fetchCalls).toBe(0);
+    expect(fetchedUrls).toEqual([]);
 });
 
 test("redirect failures use error mode and become redacted request errors", async () => {
     const apiKey = "redirect-secret-key";
-    let redirectMode: RequestInit["redirect"];
-    const outcome = await runReviewRequest({
-        input: REVIEW_INPUT,
-        apiKey,
-        fetch: async (_input, init) => {
-            redirectMode = init?.redirect;
-            if (init?.redirect === "error") {
-                throw new Error(`redirect rejected for ${apiKey}`);
-            }
+    const redirectModes: Array<RequestInit["redirect"]> = [];
+    const outcome = await runReviewRequest(
+        {
+            input: REVIEW_INPUT,
+            apiKey,
+            fetch: async (_input, init) => {
+                redirectModes.push(init?.redirect);
+                if (init?.redirect === "error") {
+                    throw new Error(`redirect rejected for ${apiKey}`);
+                }
 
-            return Response.redirect("https://redirect.example");
+                return Response.redirect("https://redirect.example");
+            },
         },
-    });
+        undefined,
+        undefined,
+        collectOutput().write,
+    );
 
-    expect(redirectMode).toBe("error");
+    expect(redirectModes.length).toBeGreaterThan(0);
+    expect(redirectModes.every((mode) => mode === "error")).toBe(true);
     expect(outcome.status).toBe("ERROR");
     expect(outcome.exitCode).toBe(2);
     expect(JSON.stringify(outcome)).not.toContain(apiKey);

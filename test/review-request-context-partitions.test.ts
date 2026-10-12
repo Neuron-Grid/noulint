@@ -1,5 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
-
+import { expect, test } from "bun:test";
 import { createMecePlan, type MeceCertificate } from "@/src/review/mece.ts";
 import { verifyPartitionCoverage } from "@/src/review/partition.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
@@ -12,6 +11,7 @@ import type { Fetch } from "@/src/type/review/request.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import { binding } from "@/test/mece-test-helpers.ts";
 import { multiFileProject } from "@/test/partition-test-helpers.ts";
+import { recordReport } from "@/test/review-test-helpers.ts";
 
 type RequestPayload = {
     model: string;
@@ -63,32 +63,25 @@ const run = async (
 ) => {
     const requests: RequestPayload[] = [];
     const published: Array<readonly MeceCertificate[]> = [];
-    const lines: string[] = [];
-    const spies = (["log", "warn", "error"] as const).map((channel) =>
-        spyOn(console, channel).mockImplementation((message) => {
-            lines.push(String(message));
-        }),
-    );
+    const recorded = recordReport();
     const fetch: Fetch = async (_url, init) => {
         const body: RequestPayload = JSON.parse(String(init?.body));
         requests.push(body);
         return respondTo(body, requests.length - 1);
     };
-    try {
-        const outcome = await runReviewRequest(
-            {
-                input,
-                apiKey: API_KEY,
-                apiUrl: "https://api.typesafe.ai",
-                fetch,
-                ...(details === undefined ? {} : { details }),
-            },
-            (bundle) => published.push(bundle),
-        );
-        return { outcome, requests, published, lines };
-    } finally {
-        for (const spy of spies) spy.mockRestore();
-    }
+    const outcome = await runReviewRequest(
+        {
+            input,
+            apiKey: API_KEY,
+            apiUrl: "https://api.typesafe.ai",
+            fetch,
+            ...(details === undefined ? {} : { details }),
+        },
+        (bundle) => published.push(bundle),
+        undefined,
+        recorded.output,
+    );
+    return { outcome, requests, published, lines: recorded.report.all };
 };
 
 test("an oversized project is evaluated partition by partition and certified once", async () => {

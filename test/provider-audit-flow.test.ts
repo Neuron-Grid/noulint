@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ReviewOptions } from "@/src/index.ts";
@@ -12,8 +12,8 @@ import type { RecordedRequest } from "@/test/provider-test-helpers.ts";
 import {
     ACCOUNT_ID,
     CLOUDFLARE_TOKEN,
-    captureConsoleMessages,
     captureHttp,
+    captureOutput,
     captureWarnings,
     expectCloudflareRequests,
     prepareReviewSource,
@@ -93,94 +93,87 @@ const runWithCapturedCertificates = async (
 ) => {
     const certificates: Array<readonly MeceCertificate[]> = [];
     const http = captureHttp(responseFor);
-    const output = captureConsoleMessages("log");
-    try {
-        const outcome = await runReviewRequest(
-            {
-                input,
-                provider: cloudflareProvider,
-                experimentalOptIn: true,
-            },
-            (bundle) => certificates.push(bundle),
-        );
-        return { outcome, certificates, requests: http.requests };
-    } finally {
-        output.restore();
-        http.restore();
-    }
+    const outcome = await runReviewRequest(
+        {
+            input,
+            provider: cloudflareProvider,
+            experimentalOptIn: true,
+            fetch: http.fetch,
+        },
+        (bundle) => certificates.push(bundle),
+        undefined,
+        captureOutput().output,
+    );
+    return { outcome, certificates, requests: http.requests };
 };
 
 test("an empty diff succeeds with Cloudflare selected and no credentials, warning, or HTTP", async () => {
     const http = captureHttp();
     const warnings = captureWarnings();
 
-    try {
-        const outcome = await withTemporaryRepository((cwd) =>
-            runReview({
-                cwd,
-                source: "diff",
-                provider: { name: "cloudflare" },
-            }),
-        );
+    const outcome = await withTemporaryRepository((cwd) =>
+        runReview({
+            cwd,
+            source: "diff",
+            provider: { name: "cloudflare" },
+            fetch: http.fetch,
+            output: warnings.output,
+        }),
+    );
 
-        expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-        expect(http.requests).toHaveLength(0);
-        expect(warnings.messages).toEqual([]);
-    } finally {
-        warnings.restore();
-        http.restore();
-    }
+    expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+    expect(http.requests).toHaveLength(0);
+    expect(warnings.messages).toEqual([]);
 });
 
 test("Cloudflare no-reviewable projects and ignored-only diffs pass without credentials, warnings, or HTTP", async () => {
     const http = captureHttp();
     const warnings = captureWarnings();
 
-    try {
-        const project = withTemporaryRepository((cwd) => {
-            runGit(cwd, ["rm", "tracked.ts"]);
-            writeFileSync(join(cwd, "credentials.json"), '{"fixture":true}\n');
-            const input = collectReviewInput(cwd, "project");
-            return {
-                changedPaths: input.changedPaths,
-                reviewablePaths: input.reviewablePaths,
-                outcome: runReview({
-                    cwd,
-                    source: "project",
-                    provider: { name: "cloudflare" },
-                }),
-            };
-        });
-        const ignoredDiff = withTemporaryRepository((cwd) => {
-            writeFileSync(join(cwd, ".gitignore"), "tracked.ts\n");
-            prepareReviewSource(cwd, "diff");
-            const input = collectReviewInput(cwd, "diff");
-            return {
-                changedPaths: input.changedPaths,
-                outcome: runReview({
-                    cwd,
-                    source: "diff",
-                    provider: { name: "cloudflare" },
-                }),
-            };
-        });
+    const project = withTemporaryRepository((cwd) => {
+        runGit(cwd, ["rm", "tracked.ts"]);
+        writeFileSync(join(cwd, "credentials.json"), '{"fixture":true}\n');
+        const input = collectReviewInput(cwd, "project");
+        return {
+            changedPaths: input.changedPaths,
+            reviewablePaths: input.reviewablePaths,
+            outcome: runReview({
+                cwd,
+                source: "project",
+                provider: { name: "cloudflare" },
+                fetch: http.fetch,
+                output: warnings.output,
+            }),
+        };
+    });
+    const ignoredDiff = withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, ".gitignore"), "tracked.ts\n");
+        prepareReviewSource(cwd, "diff");
+        const input = collectReviewInput(cwd, "diff");
+        return {
+            changedPaths: input.changedPaths,
+            outcome: runReview({
+                cwd,
+                source: "diff",
+                provider: { name: "cloudflare" },
+                fetch: http.fetch,
+                output: warnings.output,
+            }),
+        };
+    });
 
-        expect(project.changedPaths).toEqual(["credentials.json"]);
-        expect(project.reviewablePaths).toEqual([]);
-        expect(await project.outcome).toEqual({ status: "PASS", exitCode: 0 });
-        expect(ignoredDiff.changedPaths).toEqual([]);
-        expect(await ignoredDiff.outcome).toEqual({
-            status: "PASS",
-            exitCode: 0,
-        });
-        expect(http.requests).toHaveLength(0);
-        expect(warnings.messages).toEqual([
-            "SKIP source context for sensitive path: credentials.json",
-        ]);
-    } finally {
-        warnings.restore();
-        http.restore();
-    }
+    expect(project.changedPaths).toEqual(["credentials.json"]);
+    expect(project.reviewablePaths).toEqual([]);
+    expect(await project.outcome).toEqual({ status: "PASS", exitCode: 0 });
+    expect(ignoredDiff.changedPaths).toEqual([]);
+    expect(await ignoredDiff.outcome).toEqual({
+        status: "PASS",
+        exitCode: 0,
+    });
+    expect(http.requests).toHaveLength(0);
+    expect(warnings.messages).toEqual([
+        "SKIP source context for sensitive path: credentials.json",
+    ]);
 });
 
 test("runReview opts into Cloudflare explicitly and makes one canonical request", async () => {
@@ -191,20 +184,17 @@ test("runReview opts into Cloudflare explicitly and makes one canonical request"
         () => events.push("http"),
     );
 
-    try {
-        const outcome = await runReviewInTemporaryRepository("diff", {
-            provider: cloudflareProviderFor("clef"),
-            experimentalOptIn: true,
-        });
+    const outcome = await runReviewInTemporaryRepository("diff", {
+        provider: cloudflareProviderFor("clef"),
+        experimentalOptIn: true,
+        fetch: http.fetch,
+        output: warnings.output,
+    });
 
-        expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-        expect(warnings.messages).toEqual([]);
-        expect(events).toEqual(["http"]);
-        expectCloudflareRequests(http.requests, "clef", 1);
-    } finally {
-        warnings.restore();
-        http.restore();
-    }
+    expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+    expect(warnings.messages).toEqual([]);
+    expect(events).toEqual(["http"]);
+    expectCloudflareRequests(http.requests, "clef", 1);
 });
 
 for (const model of ["clef", "clef-flash"] as const) {
@@ -214,21 +204,18 @@ for (const model of ["clef", "clef-flash"] as const) {
         );
         const warnings = captureWarnings();
 
-        try {
-            const outcome = await runReviewInTemporaryRepository("diff", {
-                provider: cloudflareProviderFor(model),
-                experimentalOptIn: true,
-            });
+        const outcome = await runReviewInTemporaryRepository("diff", {
+            provider: cloudflareProviderFor(model),
+            experimentalOptIn: true,
+            fetch: http.fetch,
+            output: warnings.output,
+        });
 
-            expect(outcome.status).toBe("ERROR");
-            expect(outcome.exitCode).toBe(2);
-            expect(JSON.stringify(outcome)).not.toContain(CLOUDFLARE_TOKEN);
-            expectCloudflareRequests(http.requests, model, 1);
-            expect(warnings.messages).toEqual([]);
-        } finally {
-            warnings.restore();
-            http.restore();
-        }
+        expect(outcome.status).toBe("ERROR");
+        expect(outcome.exitCode).toBe(2);
+        expect(JSON.stringify(outcome)).not.toContain(CLOUDFLARE_TOKEN);
+        expectCloudflareRequests(http.requests, model, 1);
+        expect(warnings.messages).toEqual([]);
     });
 }
 
@@ -241,30 +228,154 @@ test("canonical Cloudflare certificate binds full context, hashes, usage, and re
     } as const;
     const http = captureHttp();
     const request = createReviewRequest({
+        fetch: http.fetch,
         provider: cloudflareProvider,
         experimentalOptIn: true,
     });
 
-    try {
-        const result = await request(
-            input,
-            { partitioned: false },
-            {
-                questionOverride: { [questionId]: question },
-                detailFocusPolicy: "Evaluate only the named detail candidate.",
-            },
-        );
-        const certificate = result.certificate;
-        const recordedRequest = http.requests[0];
-        if (certificate === undefined || recordedRequest === undefined) {
-            throw new Error(
-                "Expected a completed request and MECE certificate.",
-            );
-        }
+    const result = await request(
+        input,
+        { partitioned: false },
+        {
+            questionOverride: { [questionId]: question },
+            detailFocusPolicy: "Evaluate only the named detail candidate.",
+        },
+    );
+    const certificate = result.certificate;
+    const recordedRequest = http.requests[0];
+    if (certificate === undefined || recordedRequest === undefined) {
+        throw new Error("Expected a completed request and MECE certificate.");
+    }
 
-        expect(result.model).toBe("clef-flash");
-        expect(result).not.toHaveProperty("requestEvidence");
-        expectCloudflareRequests(http.requests, "clef-flash", 1);
+    expect(result.model).toBe("clef-flash");
+    expect(result).not.toHaveProperty("requestEvidence");
+    expectCloudflareRequests(http.requests, "clef-flash", 1);
+    expect(requestBody(recordedRequest).state).toMatchObject({
+        review_source: "project",
+        review_paths: [...PROJECT_FIXTURE_PATHS],
+        project_source: input.sourceContext.map(
+            ({ path, content, truncated }) => ({
+                path,
+                content,
+                truncated,
+            }),
+        ),
+    });
+    expect(requestBody(recordedRequest).questions).toEqual({
+        q0: question,
+    });
+    expect(
+        certificate.evaluations.map(
+            ({ questionId: evaluatedId }) => evaluatedId,
+        ),
+    ).toEqual([questionId]);
+    expect(certificate.requests).toHaveLength(1);
+    expect(certificate.integrity.status).toBe("verified");
+    expect(certificate.conformance).toEqual({
+        provider: { mode: "diagnostic-only", inputCoverage: "not-proven" },
+        localSourceByteCoverage: "complete",
+        localPartitionCoverage: "verified",
+        localRequestHashBinding: "verified",
+    });
+    expect(certificate.readiness).toMatchObject({
+        eligibility: "experimental-opt-in",
+        validation: "pending-evidence",
+        status: "experimental-opt-in",
+    });
+    expect(certificate.usage.attempts).toEqual([
+        {
+            phase: "evaluation",
+            attempt: 1,
+            retry: false,
+            outcome: "succeeded",
+            httpStatus: 200,
+            usage: { unit: "tokens", input: 7, output: 3 },
+        },
+    ]);
+    expect(certificate.usage.summary).toMatchObject({
+        evaluationAttempts: 1,
+        conformanceAttempts: 0,
+        retryAttempts: 0,
+        failedAttempts: 0,
+        totalsByUnit: { tokens: { input: 7, output: 3 } },
+        totalsByPhase: {
+            evaluation: { tokens: { input: 7, output: 3 } },
+            conformance: {},
+        },
+        retryUsageByUnit: {},
+        failedUsageByUnit: {},
+    });
+    expectCertificateRequestHashes(certificate);
+
+    await expect(request(input, { partitioned: true })).rejects.toThrow(
+        "Audit scope cannot be narrowed by implicit project partitioning.",
+    );
+    expect(http.requests).toHaveLength(1);
+});
+
+test("nonempty Cloudflare sources use one canonical request with and without details", async () => {
+    const http = captureHttp();
+    const warnings = captureWarnings();
+
+    for (const source of [
+        "diff",
+        "project",
+        "staged",
+        "working-tree",
+    ] as const) {
+        for (const details of [undefined, "all"] as const) {
+            const outcome = await runReviewInTemporaryRepository(
+                source,
+                {
+                    provider: cloudflareProvider,
+                    experimentalOptIn: true,
+                    fetch: http.fetch,
+                    output: warnings.output,
+                },
+                details,
+            );
+
+            expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+        }
+    }
+
+    expectCloudflareRequests(http.requests, "clef-flash", 8);
+    expect(warnings.messages).toEqual([]);
+}, 15_000);
+
+test("Cloudflare fails closed without explicit experimental opt-in and sends no request", async () => {
+    const http = captureHttp();
+
+    const outcome = await runReviewInTemporaryRepository("diff", {
+        provider: cloudflareProvider,
+        fetch: http.fetch,
+        output: captureOutput().output,
+    });
+
+    if (outcome.status !== "ERROR")
+        throw new Error("Expected Cloudflare opt-in to be required.");
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.message).toContain("Audit incomplete");
+    expect(http.requests).toHaveLength(0);
+});
+
+for (const model of ["clef", "clef-flash"] as const) {
+    test(`${model} fails closed on HTTP 413 without partitioning the whole project`, async () => {
+        const input = collectTemporaryReviewInput("project");
+        const http = captureHttp(() => cloudflareBodyLimitResponse());
+        const request = createReviewRequest({
+            fetch: http.fetch,
+            provider: cloudflareProviderFor(model),
+            experimentalOptIn: true,
+        });
+
+        await expect(request(input, { partitioned: false })).rejects.toThrow(
+            "Audit incomplete",
+        );
+        expectCloudflareRequests(http.requests, model, 1);
+        const recordedRequest = http.requests[0];
+        if (recordedRequest === undefined)
+            throw new Error("Expected the initial project request.");
         expect(requestBody(recordedRequest).state).toMatchObject({
             review_source: "project",
             review_paths: [...PROJECT_FIXTURE_PATHS],
@@ -276,140 +387,6 @@ test("canonical Cloudflare certificate binds full context, hashes, usage, and re
                 }),
             ),
         });
-        expect(requestBody(recordedRequest).questions).toEqual({
-            q0: question,
-        });
-        expect(
-            certificate.evaluations.map(
-                ({ questionId: evaluatedId }) => evaluatedId,
-            ),
-        ).toEqual([questionId]);
-        expect(certificate.requests).toHaveLength(1);
-        expect(certificate.integrity.status).toBe("verified");
-        expect(certificate.conformance).toEqual({
-            provider: { mode: "diagnostic-only", inputCoverage: "not-proven" },
-            localSourceByteCoverage: "complete",
-            localPartitionCoverage: "verified",
-            localRequestHashBinding: "verified",
-        });
-        expect(certificate.readiness).toMatchObject({
-            eligibility: "experimental-opt-in",
-            validation: "pending-evidence",
-            status: "experimental-opt-in",
-        });
-        expect(certificate.usage.attempts).toEqual([
-            {
-                phase: "evaluation",
-                attempt: 1,
-                retry: false,
-                outcome: "succeeded",
-                httpStatus: 200,
-                usage: { unit: "tokens", input: 7, output: 3 },
-            },
-        ]);
-        expect(certificate.usage.summary).toMatchObject({
-            evaluationAttempts: 1,
-            conformanceAttempts: 0,
-            retryAttempts: 0,
-            failedAttempts: 0,
-            totalsByUnit: { tokens: { input: 7, output: 3 } },
-            totalsByPhase: {
-                evaluation: { tokens: { input: 7, output: 3 } },
-                conformance: {},
-            },
-            retryUsageByUnit: {},
-            failedUsageByUnit: {},
-        });
-        expectCertificateRequestHashes(certificate);
-
-        await expect(request(input, { partitioned: true })).rejects.toThrow(
-            "Audit scope cannot be narrowed by implicit project partitioning.",
-        );
-        expect(http.requests).toHaveLength(1);
-    } finally {
-        http.restore();
-    }
-});
-
-test("nonempty Cloudflare sources use one canonical request with and without details", async () => {
-    const http = captureHttp();
-    const warnings = captureWarnings();
-
-    try {
-        for (const source of [
-            "diff",
-            "project",
-            "staged",
-            "working-tree",
-        ] as const) {
-            for (const details of [undefined, "all"] as const) {
-                const outcome = await runReviewInTemporaryRepository(
-                    source,
-                    { provider: cloudflareProvider, experimentalOptIn: true },
-                    details,
-                );
-
-                expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
-            }
-        }
-
-        expectCloudflareRequests(http.requests, "clef-flash", 8);
-        expect(warnings.messages).toEqual([]);
-    } finally {
-        warnings.restore();
-        http.restore();
-    }
-}, 15_000);
-
-test("Cloudflare fails closed without explicit experimental opt-in and sends no request", async () => {
-    const http = captureHttp();
-
-    try {
-        const outcome = await runReviewInTemporaryRepository("diff", {
-            provider: cloudflareProvider,
-        });
-
-        if (outcome.status !== "ERROR")
-            throw new Error("Expected Cloudflare opt-in to be required.");
-        expect(outcome.exitCode).toBe(2);
-        expect(outcome.message).toContain("Audit incomplete");
-        expect(http.requests).toHaveLength(0);
-    } finally {
-        http.restore();
-    }
-});
-
-for (const model of ["clef", "clef-flash"] as const) {
-    test(`${model} fails closed on HTTP 413 without partitioning the whole project`, async () => {
-        const input = collectTemporaryReviewInput("project");
-        const http = captureHttp(() => cloudflareBodyLimitResponse());
-        const request = createReviewRequest({
-            provider: cloudflareProviderFor(model),
-            experimentalOptIn: true,
-        });
-
-        try {
-            await expect(
-                request(input, { partitioned: false }),
-            ).rejects.toThrow("Audit incomplete");
-            expectCloudflareRequests(http.requests, model, 1);
-            const recordedRequest = http.requests[0];
-            if (recordedRequest === undefined)
-                throw new Error("Expected the initial project request.");
-            expect(requestBody(recordedRequest).state).toMatchObject({
-                review_source: "project",
-                review_paths: [...PROJECT_FIXTURE_PATHS],
-                project_source: input.sourceContext.map(
-                    ({ path, content, truncated }) => ({
-                        path,
-                        content,
-                        truncated,
-                    }),
-                ),
-            });
-        } finally {
-            http.restore();
-        }
     });
 }
 
@@ -432,60 +409,55 @@ test("65 question obligations are completely covered by the canonical 64-questio
     for (const model of ["clef", "clef-flash"] as const) {
         const http = captureHttp();
         const request = createReviewRequest({
+            fetch: http.fetch,
             provider: cloudflareProviderFor(model),
             experimentalOptIn: true,
         });
 
-        try {
-            const result = await request(
-                input,
-                { partitioned: false },
-                {
-                    questionOverride,
-                    detailFocusPolicy:
-                        "Evaluate only each selected detail candidate.",
-                },
-            );
-            const certificate = result.certificate;
-            if (certificate === undefined)
-                throw new Error("Expected the completed MECE certificate.");
+        const result = await request(
+            input,
+            { partitioned: false },
+            {
+                questionOverride,
+                detailFocusPolicy:
+                    "Evaluate only each selected detail candidate.",
+            },
+        );
+        const certificate = result.certificate;
+        if (certificate === undefined)
+            throw new Error("Expected the completed MECE certificate.");
 
-            expect(result.answers).toEqual(
-                Object.fromEntries(
-                    questionIds.map((id) => [id, { noul: 0.1 }]),
-                ),
-            );
-            expect(certificate.planned).toHaveLength(65);
-            expect(certificate.evaluated).toEqual([...certificate.planned]);
-            expect(certificate.aggregated).toEqual([...certificate.planned]);
-            expect(
-                certificate.requests
-                    .map(({ obligationIds }) => obligationIds.length)
-                    .toSorted(),
-            ).toEqual([1, 64]);
-            expect(
-                certificate.requests
-                    .flatMap(({ obligationIds }) => obligationIds)
-                    .toSorted(),
-            ).toEqual([...certificate.planned]);
-            expect(certificate.usage.summary).toMatchObject({
-                evaluationAttempts: 2,
-                conformanceAttempts: 0,
-                totalsByUnit: { tokens: { input: 14, output: 6 } },
-            });
-            expectCloudflareRequests(http.requests, model, 2);
-            expect(
-                http.requests
-                    .map(
-                        (request) =>
-                            Object.keys(requestBody(request).questions).length,
-                    )
-                    .toSorted(),
-            ).toEqual([1, 64]);
-            expectCertificateRequestHashes(certificate);
-        } finally {
-            http.restore();
-        }
+        expect(result.answers).toEqual(
+            Object.fromEntries(questionIds.map((id) => [id, { noul: 0.1 }])),
+        );
+        expect(certificate.planned).toHaveLength(65);
+        expect(certificate.evaluated).toEqual([...certificate.planned]);
+        expect(certificate.aggregated).toEqual([...certificate.planned]);
+        expect(
+            certificate.requests
+                .map(({ obligationIds }) => obligationIds.length)
+                .toSorted(),
+        ).toEqual([1, 64]);
+        expect(
+            certificate.requests
+                .flatMap(({ obligationIds }) => obligationIds)
+                .toSorted(),
+        ).toEqual([...certificate.planned]);
+        expect(certificate.usage.summary).toMatchObject({
+            evaluationAttempts: 2,
+            conformanceAttempts: 0,
+            totalsByUnit: { tokens: { input: 14, output: 6 } },
+        });
+        expectCloudflareRequests(http.requests, model, 2);
+        expect(
+            http.requests
+                .map(
+                    (request) =>
+                        Object.keys(requestBody(request).questions).length,
+                )
+                .toSorted(),
+        ).toEqual([1, 64]);
+        expectCertificateRequestHashes(certificate);
     }
 });
 
@@ -530,57 +502,52 @@ test("Cloudflare detail request preserves its canonical question ID and full obj
     } as const;
     const http = captureHttp();
     const request = createReviewRequest({
+        fetch: http.fetch,
         provider: cloudflareProvider,
         experimentalOptIn: true,
     });
 
-    try {
-        const result = await request(
-            input,
-            { partitioned: false },
-            {
-                questionOverride: { [questionId]: question },
-                detailFocusPolicy: "Evaluate only the named detail candidate.",
-            },
-        );
-        const certificate = result.certificate;
-        const recordedRequest = http.requests[0];
-        if (certificate === undefined || recordedRequest === undefined) {
-            throw new Error(
-                "Expected a completed detail request and certificate.",
-            );
-        }
-
-        expect(result.answers).toEqual({ [questionId]: { noul: 0.1 } });
-        expect(
-            certificate.evaluations.map(
-                ({ questionId: evaluatedId }) => evaluatedId,
-            ),
-        ).toEqual([questionId]);
-        expect(requestBody(recordedRequest).questions).toEqual({
-            q0: question,
-        });
-        expect(requestBody(recordedRequest).state).toMatchObject({
-            review_source: "project",
-            review_paths: [...PROJECT_FIXTURE_PATHS],
-            project_source: input.sourceContext.map(
-                ({ path, content, truncated }) => ({
-                    path,
-                    content,
-                    truncated,
-                }),
-            ),
-        });
-        expectCloudflareRequests(http.requests, "clef-flash", 1);
-        expectCertificateRequestHashes(certificate);
-
-        await expect(request(input, { partitioned: true })).rejects.toThrow(
-            "Audit scope cannot be narrowed by implicit project partitioning.",
-        );
-        expect(http.requests).toHaveLength(1);
-    } finally {
-        http.restore();
+    const result = await request(
+        input,
+        { partitioned: false },
+        {
+            questionOverride: { [questionId]: question },
+            detailFocusPolicy: "Evaluate only the named detail candidate.",
+        },
+    );
+    const certificate = result.certificate;
+    const recordedRequest = http.requests[0];
+    if (certificate === undefined || recordedRequest === undefined) {
+        throw new Error("Expected a completed detail request and certificate.");
     }
+
+    expect(result.answers).toEqual({ [questionId]: { noul: 0.1 } });
+    expect(
+        certificate.evaluations.map(
+            ({ questionId: evaluatedId }) => evaluatedId,
+        ),
+    ).toEqual([questionId]);
+    expect(requestBody(recordedRequest).questions).toEqual({
+        q0: question,
+    });
+    expect(requestBody(recordedRequest).state).toMatchObject({
+        review_source: "project",
+        review_paths: [...PROJECT_FIXTURE_PATHS],
+        project_source: input.sourceContext.map(
+            ({ path, content, truncated }) => ({
+                path,
+                content,
+                truncated,
+            }),
+        ),
+    });
+    expectCloudflareRequests(http.requests, "clef-flash", 1);
+    expectCertificateRequestHashes(certificate);
+
+    await expect(request(input, { partitioned: true })).rejects.toThrow(
+        "Audit scope cannot be narrowed by implicit project partitioning.",
+    );
+    expect(http.requests).toHaveLength(1);
 });
 
 test("TypeSafe input-limit failures do not publish a partial audit or partition the project", async () => {
@@ -592,30 +559,57 @@ test("TypeSafe input-limit failures do not publish a partial audit or partition 
     );
     const warnings = captureWarnings();
 
-    try {
-        const outcome = await runReviewInTemporaryRepository("project", {
-            provider: {
-                name: "typesafe",
-                apiKey: "partition-typesafe-fixture-key",
-            },
-        });
+    const outcome = await runReviewInTemporaryRepository("project", {
+        provider: {
+            name: "typesafe",
+            apiKey: "partition-typesafe-fixture-key",
+        },
+        fetch: http.fetch,
+        output: warnings.output,
+    });
 
-        if (outcome.status !== "ERROR")
-            throw new Error("Expected input-limit failure to be fail-closed.");
-        expect(outcome.exitCode).toBe(2);
-        expect(outcome.message).toContain("Audit incomplete");
-        expect(http.requests).toHaveLength(1);
-        const request = http.requests[0];
-        if (request === undefined)
-            throw new Error("Expected the whole-project TypeSafe request.");
-        expect(request.url).toBe("https://api.typesafe.ai/v1/systemone");
-        expect(requestBody(request).model).toBe("jev-1.13.0");
-        expect(requestBody(request).state.review_paths).toEqual([
-            ...PROJECT_FIXTURE_PATHS,
-        ]);
-        expect(warnings.messages).toEqual([]);
+    if (outcome.status !== "ERROR")
+        throw new Error("Expected input-limit failure to be fail-closed.");
+    expect(outcome.exitCode).toBe(2);
+    expect(outcome.message).toContain("Audit incomplete");
+    expect(http.requests).toHaveLength(1);
+    const request = http.requests[0];
+    if (request === undefined)
+        throw new Error("Expected the whole-project TypeSafe request.");
+    expect(request.url).toBe("https://api.typesafe.ai/v1/systemone");
+    expect(requestBody(request).model).toBe("jev-1.13.0");
+    expect(requestBody(request).state.review_paths).toEqual([
+        ...PROJECT_FIXTURE_PATHS,
+    ]);
+    expect(warnings.messages).toEqual([]);
+});
+
+test("a review with an injected transport never uses the ambient fetch", async () => {
+    const http = captureHttp();
+    const ambient = spyOn(globalThis, "fetch").mockImplementation(
+        Object.assign(
+            async () => {
+                throw new Error("The ambient transport must not be used.");
+            },
+            { preconnect: globalThis.fetch.preconnect },
+        ),
+    );
+    try {
+        const outcome = await runReviewInTemporaryRepository(
+            "project",
+            {
+                provider: cloudflareProvider,
+                experimentalOptIn: true,
+                fetch: http.fetch,
+                output: captureOutput().output,
+            },
+            "all",
+        );
+
+        expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+        expect(http.requests.length).toBeGreaterThan(0);
+        expect(ambient).not.toHaveBeenCalled();
     } finally {
-        warnings.restore();
-        http.restore();
+        ambient.mockRestore();
     }
 });

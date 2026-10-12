@@ -1,6 +1,6 @@
 import { classify } from "@/src/review/analysis.ts";
 import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
-import type { hashSystemOneRequest } from "@/src/review/providers/system-one/foundation.ts";
+import type { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import type { ReviewStatus } from "@/src/type/review/outcome.ts";
 import type {
     SystemOneResult,

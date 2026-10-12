@@ -1,8 +1,8 @@
 import { deepFreeze, hash, hashJson } from "@/src/review/audit.ts";
+import type { AuditDependencyRelation } from "@/src/review/audit-rules.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
-import { hashSystemOneRequest } from "@/src/review/providers/system-one/core.ts";
-import type { AuditDependencyRelation } from "@/src/review/rules.ts";
 import { buildReviewState } from "@/src/review/state.ts";
+import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import type {
     NoulQuestion,
     ReviewRequestScope,

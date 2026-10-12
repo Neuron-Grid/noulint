@@ -85,21 +85,21 @@ export const buildReviewReport = (result: ReviewResult) => {
 
 const formatDetailScope = (target: ReviewDetailTarget) => {
     const { index, input, partitioned } = target.scope;
-    const lines: ReviewReportLine[] = [
+    return [
         {
             channel: "log",
             message: `Scope: ${input.source}${partitioned ? ` (partition ${index})` : ""}`,
         },
-    ];
-
-    if (partitioned) {
-        lines.push({
-            channel: "warn",
-            message: "Warning: Relationships across partitions are omitted.",
-        });
-    }
-
-    return lines;
+        ...(partitioned
+            ? [
+                  {
+                      channel: "warn" as const,
+                      message:
+                          "Warning: Relationships across partitions are omitted.",
+                  },
+              ]
+            : []),
+    ] satisfies ReviewReportLine[];
 };
 
 const formatLocationBasis = (
@@ -141,58 +141,66 @@ const formatLocalResult = (
         },
     ] satisfies ReviewReportLine[];
 
+/** The location status line for a detail's outcome, if that outcome needs one. */
+const locationStatusLines = (
+    detail: ReviewDetailResult,
+    hasRelatedLocations: boolean,
+): ReviewReportLine[] => {
+    switch (detail.status) {
+        case "located":
+            return [];
+        case "unlocated":
+            return [
+                {
+                    channel: "warn",
+                    message:
+                        "Location status: no related location was identified.",
+                },
+            ];
+        case "unsupported":
+            if (!hasRelatedLocations)
+                return [
+                    {
+                        channel: "warn",
+                        message:
+                            "Location status: unsupported input; no related location was identified.",
+                    },
+                ];
+            return detail.unsupported
+                ? []
+                : [
+                      {
+                          channel: "warn",
+                          message:
+                              "Location status: some input does not support location reporting.",
+                      },
+                  ];
+        case "error":
+            return [
+                {
+                    channel: "error",
+                    message:
+                        "Local detail API failed; raw error details are omitted.",
+                },
+            ];
+    }
+};
+
 const formatDetailStatus = (
     detail: ReviewDetailResult,
     hasRelatedLocations: boolean,
-) => {
-    const lines: ReviewReportLine[] = [];
-
-    if (
-        detail.unsupported &&
-        (hasRelatedLocations || detail.status === "error")
-    ) {
-        lines.push({
-            channel: "warn",
-            message:
-                "Warning: Partial location coverage; some review input is unsupported.",
-        });
-    }
-
-    switch (detail.status) {
-        case "located":
-            break;
-        case "unlocated":
-            lines.push({
-                channel: "warn",
-                message: "Location status: no related location was identified.",
-            });
-            break;
-        case "unsupported":
-            if (!hasRelatedLocations) {
-                lines.push({
-                    channel: "warn",
-                    message:
-                        "Location status: unsupported input; no related location was identified.",
-                });
-            } else if (!detail.unsupported) {
-                lines.push({
-                    channel: "warn",
-                    message:
-                        "Location status: some input does not support location reporting.",
-                });
-            }
-            break;
-        case "error":
-            lines.push({
-                channel: "error",
-                message:
-                    "Local detail API failed; raw error details are omitted.",
-            });
-            break;
-    }
-
-    return lines;
-};
+): ReviewReportLine[] => [
+    ...(detail.unsupported && (hasRelatedLocations || detail.status === "error")
+        ? [
+              {
+                  channel: "warn" as const,
+                  message:
+                      "Warning: Partial location coverage; some review input is unsupported.",
+              },
+          ]
+        : []),
+    ...locationStatusLines(detail, hasRelatedLocations),
+];
 
 const formatDetail = (
     detail: ReviewDetailResult,
@@ -231,14 +239,13 @@ export const buildDetailReport = (
     selection: ReviewDetailSelection,
 ) => {
     const total = selection.targets.length;
-    const lines = results.flatMap((result, index) =>
-        formatDetail(result, index, total),
-    );
-
-    lines.push({
-        channel: "log",
-        message: `Details: ${selection.targets.length} selected / ${selection.eligible} eligible; ${selection.omitted} omitted by count.`,
-    });
-
-    return lines;
+    return [
+        ...results.flatMap((result, index) =>
+            formatDetail(result, index, total),
+        ),
+        {
+            channel: "log",
+            message: `Details: ${selection.targets.length} selected / ${selection.eligible} eligible; ${selection.omitted} omitted by count.`,
+        },
+    ] satisfies ReviewReportLine[];
 };

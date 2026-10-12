@@ -2,7 +2,6 @@ import type {
     ModelCapabilities,
     SystemOneAnswer,
     SystemOneEvaluationContext,
-    SystemOneJsonValue,
     SystemOneQuestion,
     SystemOneRequest,
 } from "@/src/type/review/system-one.ts";
@@ -32,68 +31,73 @@ const hasExpectedIds = (
         );
     });
 
-const validateQuestion = (question: unknown) => {
-    if (
-        !isRecord(question) ||
-        !nonEmptyString(question["type"]) ||
-        !isJsonValue(question["instructions"])
-    ) {
-        return false;
-    }
-    const type = question["type"];
-    if (
-        typeof question["instructions"] === "string" &&
-        !nonEmptyString(question["instructions"])
-    )
-        return false;
-    if (type === "noul") {
-        if (
-            !exactKeys(
-                question,
-                Object.hasOwn(question, "criteria")
-                    ? ["type", "instructions", "criteria"]
-                    : ["type", "instructions"],
-            )
-        )
-            return false;
-        const criteria = question["criteria"];
-        if (criteria === undefined) return true;
-        if (!exactKeys(criteria, ["true", "false"])) return false;
-        return (
+type QuestionOf<Type extends SystemOneQuestion["type"]> = Extract<
+    SystemOneQuestion,
+    { type: Type }
+>;
+
+const validNoulQuestion = (question: Record<string, unknown>) => {
+    const keys = Object.hasOwn(question, "criteria")
+        ? ["type", "instructions", "criteria"]
+        : ["type", "instructions"];
+    if (!exactKeys(question, keys)) return false;
+    const criteria = question["criteria"];
+    return (
+        criteria === undefined ||
+        (exactKeys(criteria, ["true", "false"]) &&
             nonEmptyString(criteria["true"]) &&
-            nonEmptyString(criteria["false"])
-        );
-    }
-    if (type === "choice") {
-        const criteria = question["criteria"];
-        return (
-            exactKeys(question, ["type", "instructions", "criteria"]) &&
-            isRecord(criteria) &&
-            Object.keys(criteria).length >= 2 &&
-            Object.keys(criteria).length <= 255 &&
-            Object.keys(criteria).every(nonEmptyString) &&
-            Object.values(criteria).every((criterion) => isJsonValue(criterion))
-        );
-    }
-    if (type === "score") {
-        const criteria = question["criteria"];
-        return (
-            exactKeys(question, ["type", "instructions", "criteria"]) &&
-            Array.isArray(criteria) &&
-            criteria.length >= 2 &&
-            criteria.length <= 10 &&
-            criteria.every((criterion) => isJsonValue(criterion))
-        );
-    }
-    return false;
+            nonEmptyString(criteria["false"]))
+    );
 };
 
-/** Validates canonical input before any provider request is sent. */
-export const validateSystemOneRequest = (
-    request: SystemOneRequest,
-    capabilities: ModelCapabilities,
-    context: SystemOneEvaluationContext,
-) => {
+const validChoiceQuestion = (question: Record<string, unknown>) => {
+    const criteria = question["criteria"];
+    return (
+        exactKeys(question, ["type", "instructions", "criteria"]) &&
+        isRecord(criteria) &&
+        Object.keys(criteria).length >= 2 &&
+        Object.keys(criteria).length <= 255 &&
+        Object.keys(criteria).every(nonEmptyString) &&
+        Object.values(criteria).every((criterion) => isJsonValue(criterion))
+    );
+};
+
+const validScoreQuestion = (question: Record<string, unknown>) => {
+    const criteria = question["criteria"];
+    return (
+        exactKeys(question, ["type", "instructions", "criteria"]) &&
+        Array.isArray(criteria) &&
+        criteria.length >= 2 &&
+        criteria.length <= 10 &&
+        criteria.every((criterion) => isJsonValue(criterion))
+    );
+};
+
+/** Shape rules for each canonical question type. */
+const QUESTION_SHAPES = {
+    noul: validNoulQuestion,
+    choice: validChoiceQuestion,
+    score: validScoreQuestion,
+} as const satisfies Record<
+    SystemOneQuestion["type"],
+    (question: Record<string, unknown>) => boolean
+>;
+
+const isQuestionType = (value: unknown): value is SystemOneQuestion["type"] =>
+    typeof value === "string" && Object.hasOwn(QUESTION_SHAPES, value);
+
+const validInstructions = (instructions: unknown) =>
+    isJsonValue(instructions) &&
+    (typeof instructions !== "string" || nonEmptyString(instructions));
+
+const validateQuestion = (question: unknown) =>
+    isRecord(question) &&
+    nonEmptyString(question["type"]) &&
+    validInstructions(question["instructions"]) &&
+    isQuestionType(question["type"]) &&
+    QUESTION_SHAPES[question["type"]](question);
+
+const assertRequestShape = (request: SystemOneRequest) => {
     if (!isRecord(request) || !exactKeys(request, ["state", "questions"])) {
         throw new Error("Invalid System One request shape.");
     }
@@ -110,6 +114,12 @@ export const validateSystemOneRequest = (
             "System One request requires JSON state and at least one question.",
         );
     }
+};
+
+const assertSupportedQuestions = (
+    request: SystemOneRequest,
+    capabilities: ModelCapabilities,
+) => {
     const entries = Object.entries(request.questions);
     if (
         capabilities.maxQuestions !== null &&
@@ -129,6 +139,38 @@ export const validateSystemOneRequest = (
             "System One request contains an invalid or unsupported question type.",
         );
     }
+};
+
+const AUDIT_IDENTITY_KEYS = [
+    "planId",
+    "snapshotHash",
+    "ruleManifestHash",
+    "scopeId",
+    "contextPlanIds",
+    "obligationIds",
+] as const;
+
+const uniqueNonEmptyIds = (value: unknown) =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((id) => nonEmptyString(id)) &&
+    new Set(value).size === value.length;
+
+const validAuditIdentity = (audit: unknown) =>
+    exactKeys(audit, AUDIT_IDENTITY_KEYS) &&
+    [
+        audit["planId"],
+        audit["snapshotHash"],
+        audit["ruleManifestHash"],
+        audit["scopeId"],
+    ].every((value) => nonEmptyString(value)) &&
+    uniqueNonEmptyIds(audit["contextPlanIds"]) &&
+    uniqueNonEmptyIds(audit["obligationIds"]);
+
+const assertEvaluationContext = (
+    context: SystemOneEvaluationContext,
+    capabilities: ModelCapabilities,
+) => {
     if (
         !nonEmptyString(context.evaluationId) ||
         context.modelId !== capabilities.modelId
@@ -137,145 +179,168 @@ export const validateSystemOneRequest = (
             "System One evaluation context does not match the selected model.",
         );
     }
-    if (context.audit !== undefined) {
-        const audit: unknown = context.audit;
-        if (
-            !exactKeys(audit, [
-                "planId",
-                "snapshotHash",
-                "ruleManifestHash",
-                "scopeId",
-                "contextPlanIds",
-                "obligationIds",
-            ])
-        ) {
-            throw new Error(
-                "System One audit context is incomplete or duplicated.",
-            );
-        }
-        const identityFields = [
-            audit["planId"],
-            audit["snapshotHash"],
-            audit["ruleManifestHash"],
-            audit["scopeId"],
-        ];
-        const contextPlanIds = audit["contextPlanIds"];
-        const obligationIds = audit["obligationIds"];
-        if (
-            identityFields.some((value) => !nonEmptyString(value)) ||
-            !Array.isArray(contextPlanIds) ||
-            contextPlanIds.length === 0 ||
-            contextPlanIds.some((id) => !nonEmptyString(id)) ||
-            new Set(contextPlanIds).size !== contextPlanIds.length ||
-            !Array.isArray(obligationIds) ||
-            obligationIds.length === 0 ||
-            obligationIds.some((id) => !nonEmptyString(id)) ||
-            new Set(obligationIds).size !== obligationIds.length
-        ) {
-            throw new Error(
-                "System One audit context is incomplete or duplicated.",
-            );
-        }
+    if (context.audit !== undefined && !validAuditIdentity(context.audit)) {
+        throw new Error(
+            "System One audit context is incomplete or duplicated.",
+        );
     }
+};
+
+/** Validates canonical input before any provider request is sent. */
+export const validateSystemOneRequest = (
+    request: SystemOneRequest,
+    capabilities: ModelCapabilities,
+    context: SystemOneEvaluationContext,
+) => {
+    assertRequestShape(request);
+    assertSupportedQuestions(request, capabilities);
+    assertEvaluationContext(context, capabilities);
     return request;
 };
 
+/** One provider answer checked against its question; a rejection names the failed rule. */
+type ParsedAnswer =
+    | { valid: true; answer: SystemOneAnswer }
+    | {
+          valid: false;
+          reason: "type" | "shape" | "probabilities" | "legend" | "score";
+      };
+
+const accepted = (answer: SystemOneAnswer): ParsedAnswer => ({
+    valid: true,
+    answer,
+});
+
+const rejected = (
+    reason: Extract<ParsedAnswer, { valid: false }>["reason"],
+): ParsedAnswer => ({ valid: false, reason });
+
 const probabilityMap = (value: unknown, expectedKeys: readonly string[]) => {
     if (!hasExpectedIds(value, expectedKeys)) return undefined;
-    const entries: Array<[string, number]> = [];
-    for (const key of expectedKeys) {
-        const probability = value[key];
-        if (!finiteProbability(probability)) return undefined;
-        entries.push([key, probability]);
-    }
-    const probabilities = Object.fromEntries(entries);
-    if (!probabilitySumIsOne(Object.values(probabilities))) return undefined;
-    return probabilities;
+    const probabilities = expectedKeys.map((key) => value[key]);
+    if (!probabilities.every((probability) => finiteProbability(probability)))
+        return undefined;
+    const map = Object.fromEntries(
+        expectedKeys.map((key, index) => [key, probabilities[index] ?? 0]),
+    );
+    return probabilitySumIsOne(Object.values(map)) ? map : undefined;
 };
 
-const validateAnswer = (
-    value: unknown,
-    question: SystemOneQuestion,
-): SystemOneAnswer | undefined => {
-    if (!isRecord(value) || value["type"] !== question.type) return undefined;
-    if (question.type === "noul") {
-        if (
-            !exactKeys(value, ["type", "noul"]) ||
-            !finiteProbability(value["noul"])
-        )
-            return undefined;
-        return { type: "noul", noul: value["noul"] };
-    }
-    if (question.type === "choice") {
-        if (
-            !exactKeys(value, ["type", "choice", "probabilities", "confidence"])
-        )
-            return undefined;
-        const choice = value["choice"];
-        const confidence = value["confidence"];
-        if (!nonEmptyString(choice) || !finiteProbability(confidence))
-            return undefined;
-        const keys = Object.keys(question.criteria);
-        const probabilities = probabilityMap(value["probabilities"], keys);
-        if (
-            probabilities === undefined ||
-            !Object.hasOwn(probabilities, choice)
-        )
-            return undefined;
-        const maximum = Math.max(...Object.values(probabilities));
-        if (probabilities[choice] !== maximum) return undefined;
-        return { type: "choice", choice, probabilities, confidence };
-    }
+const parseNoulAnswer = (value: Record<string, unknown>): ParsedAnswer =>
+    exactKeys(value, ["type", "noul"]) && finiteProbability(value["noul"])
+        ? accepted({ type: "noul", noul: value["noul"] })
+        : rejected("shape");
 
+const parseChoiceAnswer = (
+    value: Record<string, unknown>,
+    question: QuestionOf<"choice">,
+): ParsedAnswer => {
+    if (!exactKeys(value, ["type", "choice", "probabilities", "confidence"]))
+        return rejected("shape");
+    const choice = value["choice"];
+    const confidence = value["confidence"];
+    if (!nonEmptyString(choice) || !finiteProbability(confidence))
+        return rejected("shape");
+    const probabilities = probabilityMap(
+        value["probabilities"],
+        Object.keys(question.criteria),
+    );
     if (
-        !exactKeys(value, [
-            "type",
-            "score",
-            "legend",
-            "probabilities",
-            "confidence",
-        ])
+        probabilities === undefined ||
+        !Object.hasOwn(probabilities, choice) ||
+        probabilities[choice] !== Math.max(...Object.values(probabilities))
     )
-        return undefined;
+        return rejected("probabilities");
+    return accepted({ type: "choice", choice, probabilities, confidence });
+};
+
+const SCORE_ANSWER_KEYS = [
+    "type",
+    "score",
+    "legend",
+    "probabilities",
+    "confidence",
+] as const;
+
+const scoreInRange = (score: unknown, question: QuestionOf<"score">) =>
+    typeof score === "number" &&
+    Number.isFinite(score) &&
+    score >= 0 &&
+    score <= question.criteria.length - 1;
+
+const parseScoreAnswer = (
+    value: Record<string, unknown>,
+    question: QuestionOf<"score">,
+): ParsedAnswer => {
+    if (!exactKeys(value, SCORE_ANSWER_KEYS)) return rejected("shape");
     const keys = question.criteria.map((_criterion, index) => String(index));
     const probabilities = probabilityMap(value["probabilities"], keys);
     const score = value["score"];
     const confidence = value["confidence"];
-    const legendValue = value["legend"];
+    const legend = value["legend"];
     if (
         probabilities === undefined ||
-        !hasExpectedIds(legendValue, keys) ||
+        !hasExpectedIds(legend, keys) ||
+        !scoreInRange(score, question) ||
         typeof score !== "number" ||
-        !Number.isFinite(score) ||
-        score < 0 ||
-        score > question.criteria.length - 1 ||
         !finiteProbability(confidence)
     )
-        return undefined;
-    const legendEntries: Array<[string, SystemOneJsonValue]> = [];
-    let weightedScore = 0;
-    for (const key of keys) {
-        const entry = legendValue[key];
+        return rejected("shape");
+    const legendEntries = keys.flatMap((key) => {
+        const entry = legend[key];
         const criterion = question.criteria[Number(key)];
-        const probability = probabilities[key];
-        if (
-            !isJsonValue(entry) ||
-            criterion === undefined ||
-            !jsonValuesEqual(entry, criterion) ||
-            probability === undefined
-        )
-            return undefined;
-        legendEntries.push([key, entry]);
-        weightedScore += Number(key) * probability;
-    }
-    if (Math.abs(score - weightedScore) > 1e-6) return undefined;
-    return {
+        return isJsonValue(entry) &&
+            criterion !== undefined &&
+            jsonValuesEqual(entry, criterion) &&
+            probabilities[key] !== undefined
+            ? [[key, entry] as const]
+            : [];
+    });
+    if (legendEntries.length !== keys.length) return rejected("legend");
+    const weightedScore = keys.reduce(
+        (sum, key) => sum + Number(key) * (probabilities[key] ?? 0),
+        0,
+    );
+    if (Math.abs(score - weightedScore) > 1e-6) return rejected("score");
+    return accepted({
         type: "score",
         score,
         legend: Object.fromEntries(legendEntries),
         probabilities,
         confidence,
-    };
+    });
+};
+
+const parseAnswer = (
+    value: unknown,
+    question: SystemOneQuestion,
+): ParsedAnswer => {
+    if (!isRecord(value) || value["type"] !== question.type)
+        return rejected("type");
+    switch (question.type) {
+        case "noul":
+            return parseNoulAnswer(value);
+        case "choice":
+            return parseChoiceAnswer(value, question);
+        case "score":
+            return parseScoreAnswer(value, question);
+    }
+};
+
+const requireAnswer = (
+    value: unknown,
+    question: SystemOneQuestion | undefined,
+) => {
+    if (question === undefined)
+        throw new Error(
+            "System One request question disappeared during validation.",
+        );
+    const parsed = parseAnswer(value, question);
+    if (!parsed.valid)
+        throw new Error(
+            "System One response contains an invalid typed answer.",
+        );
+    return parsed.answer;
 };
 
 /** Reads a provider-reported token count before full response validation for failure accounting. */
@@ -307,24 +372,15 @@ export const normalizeSystemOneResponse = (
         );
     }
     const ids = Object.keys(request.questions);
-    if (!hasExpectedIds(value["answers"], ids))
+    const answers = value["answers"];
+    if (!hasExpectedIds(answers, ids))
         throw new Error(
             "System One response question IDs did not match the request.",
         );
-    const answerEntries: Array<[string, SystemOneAnswer]> = [];
-    for (const id of ids) {
-        const question = request.questions[id];
-        if (question === undefined)
-            throw new Error(
-                "System One request question disappeared during validation.",
-            );
-        const answer = validateAnswer(value["answers"][id], question);
-        if (answer === undefined)
-            throw new Error(
-                "System One response contains an invalid typed answer.",
-            );
-        answerEntries.push([id, answer]);
-    }
+    const answerEntries = ids.map(
+        (id) =>
+            [id, requireAnswer(answers[id], request.questions[id])] as const,
+    );
     const usage = reportedUsageFrom(value);
     if (usage === undefined)
         throw new Error("System One response has invalid token usage.");

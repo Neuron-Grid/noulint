@@ -1,3 +1,4 @@
+import type { ReviewOutput } from "@/src/type/review/report.ts";
 import type { ReviewResult } from "@/src/type/review/response.ts";
 
 // Synthetic fixture, not a recorded API response. Keep IDs independent of production questions.
@@ -33,3 +34,21 @@ export const completeReviewAnswers = (
             { type: "noul" as const, noul: overrides[id]?.noul ?? 0.1 },
         ]),
     );
+
+/** Report lines a run wrote, all together and by output channel. */
+export type RecordedReport = {
+    all: string[];
+    log: string[];
+    warn: string[];
+    error: string[];
+};
+
+/** Records every report line written through the returned output. */
+export const recordReport = () => {
+    const report: RecordedReport = { all: [], log: [], warn: [], error: [] };
+    const output: ReviewOutput = ({ channel, message }) => {
+        report[channel].push(message);
+        report.all.push(message);
+    };
+    return { report, output };
+};

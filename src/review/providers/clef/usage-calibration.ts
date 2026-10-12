@@ -72,98 +72,175 @@ const nextCalibrationPadding = (
     return { length: nextLength, state: calibrationPadding(nextLength) };
 };
 
+/** The previous observation that the next sample's growth is compared against. */
+type PreviousProbe = {
+    tokens: number;
+    paddingLength: number;
+    step: number;
+    growth: number;
+    probeTokens: number | undefined;
+};
+
+/** The state of a plateau search before its next padded request. */
+type PlateauSearch = {
+    paddingLength: number;
+    previous: PreviousProbe;
+    /** Once growth is clipped, padding grows in small steps to locate the boundary. */
+    refineBoundary: boolean;
+    plateauRun: number;
+    foundPlateau: boolean;
+    growthTokens: readonly number[];
+    usage: readonly UsageObservation[];
+};
+
+type SearchOutcome =
+    | { kind: "searching"; search: PlateauSearch }
+    | { kind: "calibrated"; run: CalibrationRun }
+    | { kind: "stopped"; foundPlateau: boolean };
+
+const initialPlateauSearch = (baselineTokens: number): PlateauSearch => ({
+    paddingLength: CALIBRATION_UNIT.length,
+    previous: {
+        tokens: baselineTokens,
+        paddingLength: 0,
+        step: 0,
+        growth: 0,
+        probeTokens: undefined,
+    },
+    refineBoundary: false,
+    plateauRun: 0,
+    foundPlateau: false,
+    growthTokens: [],
+    usage: [],
+});
+
+/** A clipped growth step is only a candidate plateau; it must be confirmed by distinct states. */
+const isClippedGrowth = (
+    previous: PreviousProbe,
+    step: number,
+    growth: number,
+) =>
+    growth === 0 ||
+    (previous.step > 0 &&
+        growth <
+            (previous.growth * step) / previous.step -
+                PROBE_INCREMENT_TOLERANCE);
+
+/**
+ * Advances the search by one observed sample: a confirmed plateau with two
+ * unsaturated growth steps is calibrated; otherwise the next padding is chosen.
+ */
+const advancePlateauSearch = (
+    search: PlateauSearch,
+    sample: UsageObservation,
+    baselineTokens: number,
+): SearchOutcome => {
+    const { previous, paddingLength } = search;
+    if (sample.inputTokens < previous.tokens) {
+        throw new Error(
+            "Cloudflare CLEF usage decreased as deterministic padding grew; the diagnostic is inconclusive.",
+        );
+    }
+    const step = paddingLength - previous.paddingLength;
+    const growth = sample.inputTokens - previous.tokens;
+    const refineBoundary =
+        search.refineBoundary || isClippedGrowth(previous, step, growth);
+    const growthTokens =
+        growth > 0
+            ? [...search.growthTokens, sample.inputTokens]
+            : search.growthTokens;
+    const plateauRun =
+        sample.inputTokens === previous.probeTokens ? search.plateauRun + 1 : 1;
+    const usage = [...search.usage, sample];
+    const plateauReached =
+        plateauRun >= PLATEAU_CONFIRMATIONS &&
+        sample.inputTokens > baselineTokens;
+    const unsaturatedGrowthSteps = growthTokens.filter(
+        (tokens) => tokens < sample.inputTokens,
+    ).length;
+    if (plateauReached && unsaturatedGrowthSteps >= 2) {
+        return {
+            kind: "calibrated",
+            run: {
+                calibration: {
+                    baselineTokens,
+                    observedInputTokenPlateau: sample.inputTokens,
+                    plateauPaddingLength: paddingLength,
+                },
+                usage,
+            },
+        };
+    }
+    const foundPlateau = search.foundPlateau || plateauReached;
+    const next = nextCalibrationPadding(
+        paddingLength,
+        refineBoundary
+            ? Math.min(paddingLength, PLATEAU_PADDING_STEP)
+            : paddingLength,
+    );
+    if (next === undefined) return { kind: "stopped", foundPlateau };
+    return {
+        kind: "searching",
+        search: {
+            paddingLength: next.length,
+            previous: {
+                tokens: sample.inputTokens,
+                paddingLength,
+                step,
+                growth,
+                probeTokens: sample.inputTokens,
+            },
+            refineBoundary,
+            plateauRun,
+            foundPlateau,
+            growthTokens,
+            usage,
+        },
+    };
+};
+
 const calibrateUsagePlateau = async (
     baselineTokens: number,
     send: (stage: string, state: string) => Promise<ReviewResult>,
-) => {
-    let paddingLength = CALIBRATION_UNIT.length;
-    let previousTokens = baselineTokens;
-    let previousPaddingLength = 0;
-    let previousStep = 0;
-    let previousGrowth = 0;
-    let refineBoundary = false;
-    let previousProbeTokens: number | undefined;
-    let plateauRun = 0;
-    let foundPlateau = false;
-    const growthValues: number[] = [];
-    const usage: UsageObservation[] = [];
-
-    for (let index = 0; index < MAX_CALIBRATION_STAGES; index += 1) {
+): Promise<CalibrationRun> => {
+    const runSearch = async (
+        index: number,
+        search: PlateauSearch,
+    ): Promise<Exclude<SearchOutcome, { kind: "searching" }>> => {
+        if (index >= MAX_CALIBRATION_STAGES)
+            return { kind: "stopped", foundPlateau: search.foundPlateau };
         const stage = `calibration-padding-${index + 1}`;
-        const response = await send(stage, calibrationPadding(paddingLength));
-        const sample = observe(stage, response);
-        usage.push(sample);
-        if (sample.inputTokens < previousTokens) {
-            throw new Error(
-                "Cloudflare CLEF usage decreased as deterministic padding grew; the diagnostic is inconclusive.",
-            );
-        }
-        const step = paddingLength - previousPaddingLength;
-        const growth = sample.inputTokens - previousTokens;
-        // A clipped growth step is only a candidate plateau; confirm it with three distinct states.
-        if (
-            growth === 0 ||
-            (previousStep > 0 &&
-                growth <
-                    (previousGrowth * step) / previousStep -
-                        PROBE_INCREMENT_TOLERANCE)
-        ) {
-            refineBoundary = true;
-        }
-        if (growth > 0) growthValues.push(sample.inputTokens);
-        if (sample.inputTokens === previousProbeTokens) plateauRun += 1;
-        else plateauRun = 1;
-        if (
-            plateauRun >= PLATEAU_CONFIRMATIONS &&
-            sample.inputTokens > baselineTokens
-        ) {
-            foundPlateau = true;
-            const unsaturatedGrowthSteps = growthValues.filter(
-                (tokens) => tokens < sample.inputTokens,
-            ).length;
-            if (unsaturatedGrowthSteps >= 2) {
-                return {
-                    calibration: {
-                        baselineTokens,
-                        observedInputTokenPlateau: sample.inputTokens,
-                        plateauPaddingLength: paddingLength,
-                    },
-                    usage,
-                } satisfies CalibrationRun;
-            }
-        }
-        previousTokens = sample.inputTokens;
-        previousProbeTokens = sample.inputTokens;
-        previousPaddingLength = paddingLength;
-        previousStep = step;
-        previousGrowth = growth;
-
-        const next = nextCalibrationPadding(
-            paddingLength,
-            refineBoundary
-                ? Math.min(paddingLength, PLATEAU_PADDING_STEP)
-                : paddingLength,
+        const sample = observe(
+            stage,
+            await send(stage, calibrationPadding(search.paddingLength)),
         );
-        if (next === undefined) break;
-        paddingLength = next.length;
-    }
-    if (foundPlateau) {
-        throw new Error(
-            "Cloudflare CLEF usage plateau had fewer than two distinct unsaturated growth steps; the diagnostic is inconclusive.",
-        );
-    }
+        const outcome = advancePlateauSearch(search, sample, baselineTokens);
+        return outcome.kind === "searching"
+            ? runSearch(index + 1, outcome.search)
+            : outcome;
+    };
+    const outcome = await runSearch(0, initialPlateauSearch(baselineTokens));
+    if (outcome.kind === "calibrated") return outcome.run;
     throw new Error(
-        "Cloudflare CLEF usage plateau was not observed within the diagnostic request and body limits.",
+        outcome.foundPlateau
+            ? "Cloudflare CLEF usage plateau had fewer than two distinct unsaturated growth steps; the diagnostic is inconclusive."
+            : "Cloudflare CLEF usage plateau was not observed within the diagnostic request and body limits.",
     );
 };
 
+const PLATEAU_RECHECKS = 2;
+
+/** Sends two slightly larger states; the cached plateau must report the same input tokens. */
 const recheckCachedPlateau = async (
     calibration: Calibration,
     send: (stage: string, state: string) => Promise<ReviewResult>,
-) => {
-    let paddingLength = calibration.plateauPaddingLength;
-    const usage: UsageObservation[] = [];
-    for (let index = 0; index < 2; index += 1) {
+): Promise<UsageObservation[]> => {
+    const recheck = async (
+        index: number,
+        paddingLength: number,
+        usage: UsageObservation[],
+    ): Promise<UsageObservation[]> => {
+        if (index >= PLATEAU_RECHECKS) return usage;
         const next = nextCalibrationPadding(
             paddingLength,
             Math.min(paddingLength, PLATEAU_PADDING_STEP),
@@ -174,17 +251,15 @@ const recheckCachedPlateau = async (
             );
         }
         const stage = `plateau-recheck-${index + 1}`;
-        const response = await send(stage, next.state);
-        const sample = observe(stage, response);
-        usage.push(sample);
+        const sample = observe(stage, await send(stage, next.state));
         if (sample.inputTokens !== calibration.observedInputTokenPlateau) {
             throw new Error(
                 "Cached Cloudflare CLEF usage plateau changed; the diagnostic is inconclusive.",
             );
         }
-        paddingLength = next.length;
-    }
-    return usage;
+        return recheck(index + 1, next.length, [...usage, sample]);
+    };
+    return recheck(0, calibration.plateauPaddingLength, []);
 };
 
 export type { Calibration, CalibrationRun, UsageObservation };

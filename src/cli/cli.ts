@@ -5,8 +5,10 @@ import { resolve } from "node:path";
 import packageMetadata from "@/package.json" with { type: "json" };
 import { HELP, parseCliOptions } from "@/src/cli/options.ts";
 import { resolveApiConfig } from "@/src/config/environment.ts";
+import { writeToConsole } from "@/src/review/result.ts";
 import { resolveGitRoot, runReview } from "@/src/review/review.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
+import type { ReviewOutput } from "@/src/type/review/report.ts";
 
 const VERSION = `noulint ${packageMetadata.version}`;
 
@@ -24,6 +26,7 @@ export const main = async (
     processCwd: string = process.cwd(),
     review: typeof runReview = runReview,
     environment: NodeJS.ProcessEnv = process.env,
+    output: ReviewOutput = writeToConsole,
 ): Promise<ReviewOutcome> => {
     const parsed = parseCliOptions(args, processCwd);
 
@@ -32,12 +35,12 @@ export const main = async (
     }
 
     if (parsed.options.action === "help") {
-        console.log(HELP);
+        output({ channel: "log", message: HELP });
         return { status: "PASS", exitCode: 0 };
     }
 
     if (parsed.options.action === "version") {
-        console.log(VERSION);
+        output({ channel: "log", message: VERSION });
         return { status: "PASS", exitCode: 0 };
     }
 
@@ -49,6 +52,7 @@ export const main = async (
         return await review({
             cwd: repositoryRoot,
             source: parsed.options.source,
+            output,
             ...connection,
             ...(parsed.options.details === undefined
                 ? {}
@@ -70,24 +74,30 @@ export const main = async (
     }
 };
 
-const reportOutcome = (outcome: ReviewOutcome): number => {
-    if (outcome.status === "ERROR") {
-        console.error(`noulint: ${outcome.message}`);
-        if (outcome.auditFailure !== undefined) {
-            console.error(
-                `Audit failure evidence: ${JSON.stringify(outcome.auditFailure)}`,
-            );
-        }
-        if (outcome.usageAttempts !== undefined) {
-            console.error(
-                `Provider usage attempts: ${JSON.stringify(outcome.usageAttempts)}`,
-            );
-        }
-    }
+/** The error lines for an ERROR outcome, including its audit and usage evidence. */
+const outcomeErrorLines = (outcome: ReviewOutcome) =>
+    outcome.status === "ERROR"
+        ? [
+              `noulint: ${outcome.message}`,
+              ...(outcome.auditFailure === undefined
+                  ? []
+                  : [
+                        `Audit failure evidence: ${JSON.stringify(outcome.auditFailure)}`,
+                    ]),
+              ...(outcome.usageAttempts === undefined
+                  ? []
+                  : [
+                        `Provider usage attempts: ${JSON.stringify(outcome.usageAttempts)}`,
+                    ]),
+          ]
+        : [];
 
+const reportOutcome = (outcome: ReviewOutcome, output: ReviewOutput) => {
+    for (const message of outcomeErrorLines(outcome))
+        output({ channel: "error", message });
     return outcome.exitCode;
 };
 
 if (import.meta.main) {
-    process.exitCode = reportOutcome(await main());
+    process.exitCode = reportOutcome(await main(), writeToConsole);
 }

@@ -154,6 +154,8 @@ process.exitCode = outcome.exitCode;
 
 The TypeSafe provider also accepts `apiUrl`. The Cloudflare shape is `{ name: "cloudflare", accountId, apiToken, model: "clef" }`, with the same fail-closed integrity checks and body-size cap as the CLI. `ReviewProvider` and `ClefModel` are named type exports. Legacy top-level `apiKey`, `apiUrl`, and `apiKeyEnvironmentVariable` remain TypeSafe options; combining any of them with `provider` is an error.
 
+Report lines go to the matching console method unless you pass `output`, which receives each `{ channel, message }` line. Provider HTTP requests use the global `fetch` unless you pass `fetch`. Neither option changes the audit, integrity, or certificate checks.
+
 ## Usage
 
 The following commands use the selected provider. TypeSafe is the default; select Cloudflare as described above.

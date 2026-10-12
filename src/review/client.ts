@@ -1,11 +1,13 @@
+import { settle } from "@/src/review/async.ts";
 import {
     type AuditEvaluation,
     createFailedMeceEvaluations,
     createMeceCertificate,
-    createMeceEvaluation,
     createMeceFailureReport,
     createMecePlan,
+    evaluateProviderResult,
     type MeceCertificate,
+    type MeceFailureCode,
     type MecePlan,
     type MecePlannedRequest,
     meceEvaluationContext,
@@ -96,7 +98,28 @@ type PlannedRequestOutcome =
           usage: readonly SystemOneUsageAttempt[];
           evaluations: readonly AuditEvaluation[];
       }
-    | { failed: true; usage: readonly SystemOneUsageAttempt[]; error: unknown };
+    | {
+          failed: true;
+          usage: readonly SystemOneUsageAttempt[];
+          error: unknown;
+          /** Set when the failure stage is known explicitly rather than inferred. */
+          code?: MeceFailureCode;
+      };
+
+/** What happened to one planned request, in plan order. */
+type PlannedRequestDisposition =
+    | { kind: "inadmissible"; planned: MecePlannedRequest }
+    | { kind: "not-sent"; planned: MecePlannedRequest }
+    | {
+          kind: "evaluated";
+          planned: MecePlannedRequest;
+          outcome: PlannedRequestOutcome;
+      };
+
+const usageOfFailure = (
+    error: unknown,
+    fallback: readonly SystemOneUsageAttempt[],
+) => (error instanceof SystemOneProviderError ? error.usage : fallback);
 
 /** Sends one admitted request; any provider or answer failure is returned with its usage. */
 const evaluatePlannedRequest = async (
@@ -104,81 +127,122 @@ const evaluatePlannedRequest = async (
     planned: MecePlannedRequest,
     provider: SystemOneProvider,
 ): Promise<PlannedRequestOutcome> => {
-    let usage: readonly SystemOneUsageAttempt[] = [];
-    try {
-        const result = await provider.evaluate(
+    const sent = await settle(() =>
+        provider.evaluate(
             structuredClone(planned.request),
             meceEvaluationContext(plan, planned),
-        );
-        usage = result.usage;
+        ),
+    );
+    if (!sent.ok)
         return {
-            failed: false,
-            usage,
-            evaluations: createMeceEvaluation(plan, planned, result),
+            failed: true,
+            usage: usageOfFailure(sent.error, []),
+            error: sent.error,
         };
+    try {
+        const evaluated = evaluateProviderResult(plan, planned, sent.value);
+        return evaluated.status === "answered"
+            ? {
+                  failed: false,
+                  usage: sent.value.usage,
+                  evaluations: evaluated.evaluations,
+              }
+            : {
+                  failed: true,
+                  usage: sent.value.usage,
+                  error: evaluated.issue,
+                  code: "answer-malformed",
+              };
     } catch (error) {
         return {
             failed: true,
-            usage:
-                error instanceof SystemOneProviderError ? error.usage : usage,
+            usage: usageOfFailure(error, sent.value.usage),
             error,
         };
     }
 };
 
 /**
- * Executes planned requests in order. An inadmissible request means no request is
- * sent; after the first failure, the remaining requests are recorded as not sent.
- * Every attempt is kept, including when evaluation records cannot be built.
+ * Sends admitted requests in plan order. An inadmissible request means no
+ * request is sent; after the first failure, the remaining requests are not sent.
+ */
+const sendPlannedRequests = (plan: MecePlan, provider: SystemOneProvider) => {
+    const blocked = plan.requests.some(({ admitted }) => !admitted);
+    const halted = (dispositions: readonly PlannedRequestDisposition[]) =>
+        blocked ||
+        dispositions.some(
+            (disposition) =>
+                disposition.kind === "evaluated" && disposition.outcome.failed,
+        );
+    return plan.requests.reduce<Promise<readonly PlannedRequestDisposition[]>>(
+        async (previous, planned) => {
+            const dispositions = await previous;
+            if (!planned.admitted)
+                return [...dispositions, { kind: "inadmissible", planned }];
+            if (halted(dispositions))
+                return [...dispositions, { kind: "not-sent", planned }];
+            const outcome = await evaluatePlannedRequest(
+                plan,
+                planned,
+                provider,
+            );
+            return [...dispositions, { kind: "evaluated", planned, outcome }];
+        },
+        Promise.resolve([]),
+    );
+};
+
+/** The evaluation records for one disposition; unsent and failed requests become ERROR records. */
+const evaluationsFor = (
+    plan: MecePlan,
+    disposition: PlannedRequestDisposition,
+): readonly AuditEvaluation[] => {
+    const { planned } = disposition;
+    switch (disposition.kind) {
+        case "inadmissible":
+            return createFailedMeceEvaluations(
+                plan,
+                planned,
+                planned.reasons.join(", "),
+            );
+        case "not-sent":
+            return createFailedMeceEvaluations(plan, planned, "not sent", [], {
+                code: "request-not-sent",
+            });
+        case "evaluated":
+            return disposition.outcome.failed
+                ? createFailedMeceEvaluations(
+                      plan,
+                      planned,
+                      disposition.outcome.error,
+                      disposition.outcome.usage,
+                      disposition.outcome.code === undefined
+                          ? {}
+                          : { code: disposition.outcome.code },
+                  )
+                : disposition.outcome.evaluations;
+    }
+};
+
+/**
+ * Executes the plan, then records every planned request's evaluations. Every
+ * attempt is kept, including when evaluation records cannot be built.
  */
 const executePlan = async (plan: MecePlan, provider: SystemOneProvider) => {
-    const evaluations: AuditEvaluation[] = [];
-    const attempts: SystemOneUsageAttempt[] = [];
-    let auditCannotComplete = plan.requests.some(({ admitted }) => !admitted);
+    const dispositions = await sendPlannedRequests(plan, provider);
+    const attempts = dispositions.flatMap((disposition) =>
+        disposition.kind === "evaluated" ? disposition.outcome.usage : [],
+    );
     try {
-        for (const planned of plan.requests) {
-            if (!planned.admitted) {
-                evaluations.push(
-                    ...createFailedMeceEvaluations(
-                        plan,
-                        planned,
-                        planned.reasons.join(", "),
-                    ),
-                );
-            } else if (auditCannotComplete) {
-                evaluations.push(
-                    ...createFailedMeceEvaluations(
-                        plan,
-                        planned,
-                        "not sent",
-                        [],
-                        { code: "request-not-sent" },
-                    ),
-                );
-            } else {
-                const outcome = await evaluatePlannedRequest(
-                    plan,
-                    planned,
-                    provider,
-                );
-                attempts.push(...outcome.usage);
-                evaluations.push(
-                    ...(outcome.failed
-                        ? createFailedMeceEvaluations(
-                              plan,
-                              planned,
-                              outcome.error,
-                              outcome.usage,
-                          )
-                        : outcome.evaluations),
-                );
-                auditCannotComplete ||= outcome.failed;
-            }
-        }
+        return {
+            evaluations: dispositions.flatMap((disposition) =>
+                evaluationsFor(plan, disposition),
+            ),
+            attempts,
+        };
     } catch {
         throw new MeceFinalizationError(attempts);
     }
-    return { evaluations, attempts };
 };
 
 /** Collapses aggregated obligation results to the review API's per-question answers. */

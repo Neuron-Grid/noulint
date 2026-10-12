@@ -222,11 +222,10 @@ const updateCertificate = (
     };
 };
 
-const withoutCertificate = (result: ReviewResult) => {
-    const copy = { ...result };
-    delete copy.certificate;
-    return copy;
-};
+const withoutCertificate = ({
+    certificate: _certificate,
+    ...result
+}: ReviewResult): ReviewResult => result;
 
 const evaluateWithCertificates = async (
     targets: Parameters<typeof evaluateReviewDetails>[0],

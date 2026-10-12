@@ -12,6 +12,7 @@ import {
     printReviewResult,
     type ReviewOutput,
     type ReviewResult,
+    writeToConsole,
 } from "@/src/review/result.ts";
 import {
     reviewUsageForObservations,
@@ -664,13 +665,17 @@ test("printReviewDetails writes through its output and returns void", () => {
     expect(writtenLines).toEqual(EXPECTED_UNLOCATED_LINES);
 });
 
-test("printReviewDetails routes output through console by default", () => {
+test("the console output routes each report channel to its console method", () => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     const error = spyOn(console, "error").mockImplementation(() => {});
 
     try {
-        printReviewDetails([UNLOCATED_DETAIL], UNLOCATED_SELECTION);
+        printReviewDetails(
+            [UNLOCATED_DETAIL],
+            UNLOCATED_SELECTION,
+            writeToConsole,
+        );
 
         expect(log.mock.calls).toEqual([
             ["DETAIL 1/1"],

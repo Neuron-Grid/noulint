@@ -6,78 +6,52 @@ import type {
 
 export type { SourcePaths } from "@/src/type/git.ts";
 
-const parseGitPaths = (output: Buffer): string[] =>
+const decodeGitOutput = (output: Buffer) =>
     new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
         .decode(output)
-        .split("\0")
-        .filter((path) => path.length > 0);
+        .split("\0");
 
-export const collectIgnoredPaths = (
+const parseGitPaths = (output: Buffer): string[] =>
+    decodeGitOutput(output).filter((path) => path.length > 0);
+
+const isNoMatchExit = (error: unknown) =>
+    error instanceof Error && "status" in error && error.status === 1;
+
+/** Runs `git check-ignore` over the paths on standard input. */
+const checkIgnore = (
     paths: readonly string[],
     cwd: string,
     runGit: GitRunner,
+    options: readonly string[],
 ) => {
-    if (paths.length === 0) {
-        return [];
-    }
-
     try {
-        return parseGitPaths(
-            runGit(
-                ["check-ignore", "--no-index", "-z", "--stdin"],
-                cwd,
-                Buffer.from(`${paths.join("\0")}\0`),
-            ),
-        );
-    } catch (error) {
-        // Gitのcheck-ignoreは、無視対象のパスがない場合に終了コード1を返します。
-        if (error instanceof Error && "status" in error && error.status === 1) {
-            return [];
-        }
-
-        throw error;
-    }
-};
-
-export const collectIgnoredPathPolicies = (
-    paths: readonly string[],
-    cwd: string,
-    runGit: GitRunner,
-) => {
-    if (paths.length === 0) {
-        return [];
-    }
-
-    let output: Buffer;
-    try {
-        output = runGit(
-            ["check-ignore", "--no-index", "--verbose", "-z", "--stdin"],
+        return runGit(
+            ["check-ignore", "--no-index", ...options, "-z", "--stdin"],
             cwd,
             Buffer.from(`${paths.join("\0")}\0`),
         );
     } catch (error) {
-        if (error instanceof Error && "status" in error && error.status === 1) {
-            return [];
-        }
+        // Gitのcheck-ignoreは、無視対象のパスがない場合に終了コード1を返します。
+        if (isNoMatchExit(error)) return Buffer.alloc(0);
         throw error;
     }
+};
 
-    const fields = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-        .decode(output)
-        .split("\0");
-    if (fields.at(-1) === "") {
-        fields.pop();
-    }
+const MALFORMED_POLICY = "Git returned malformed ignore policy metadata.";
+
+/** Parses verbose check-ignore records: source, line, pattern, and path per record. */
+const parseIgnorePolicies = (output: Buffer): GitIgnorePolicy[] => {
+    const decoded = decodeGitOutput(output);
+    const fields = decoded.at(-1) === "" ? decoded.slice(0, -1) : decoded;
     if (fields.length % 4 !== 0) {
-        throw new Error("Git returned malformed ignore policy metadata.");
+        throw new Error(MALFORMED_POLICY);
     }
-
-    const policies: GitIgnorePolicy[] = [];
-    for (let index = 0; index < fields.length; index += 4) {
-        const source = fields[index];
-        const line = Number(fields[index + 1]);
-        const pattern = fields[index + 2];
-        const path = fields[index + 3];
+    return Array.from({ length: fields.length / 4 }, (_, record) => {
+        const [source, lineField, pattern, path] = fields.slice(
+            record * 4,
+            record * 4 + 4,
+        );
+        const line = Number(lineField);
         if (
             source === undefined ||
             !Number.isSafeInteger(line) ||
@@ -85,12 +59,29 @@ export const collectIgnoredPathPolicies = (
             pattern === undefined ||
             path === undefined
         ) {
-            throw new Error("Git returned malformed ignore policy metadata.");
+            throw new Error(MALFORMED_POLICY);
         }
-        policies.push({ source, line, pattern, path });
-    }
-    return policies;
+        return { source, line, pattern, path };
+    });
 };
+
+export const collectIgnoredPaths = (
+    paths: readonly string[],
+    cwd: string,
+    runGit: GitRunner,
+) =>
+    paths.length === 0
+        ? []
+        : parseGitPaths(checkIgnore(paths, cwd, runGit, []));
+
+export const collectIgnoredPathPolicies = (
+    paths: readonly string[],
+    cwd: string,
+    runGit: GitRunner,
+) =>
+    paths.length === 0
+        ? []
+        : parseIgnorePolicies(checkIgnore(paths, cwd, runGit, ["--verbose"]));
 
 export const collectDiffPaths = (
     cwd: string,

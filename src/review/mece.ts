@@ -16,7 +16,9 @@ export {
 export {
     createFailedMeceEvaluations,
     createMeceEvaluation,
+    evaluateProviderResult,
     meceEvaluationContext,
+    type ProviderResultEvaluation,
 } from "@/src/review/mece/evaluation.ts";
 export type {
     AuditEvaluation,

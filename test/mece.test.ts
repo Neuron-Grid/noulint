@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 
 import { hash } from "@/src/review/audit.ts";
+import type { AuditRuleDefinition } from "@/src/review/audit-rules.ts";
+import {
+    DEFAULT_AUDIT_RULE_IDS,
+    DEFAULT_AUDIT_RULES,
+} from "@/src/review/audit-rules.ts";
 import {
     createFailedMeceEvaluations,
     createMeceCertificate,
@@ -8,12 +13,7 @@ import {
     createMecePlan,
     meceEvaluationContext,
 } from "@/src/review/mece.ts";
-import type { AuditRuleDefinition } from "@/src/review/rules.ts";
-import {
-    DEFAULT_AUDIT_RULE_IDS,
-    DEFAULT_AUDIT_RULES,
-    QUESTIONS,
-} from "@/src/review/rules.ts";
+import { QUESTIONS } from "@/src/review/rules.ts";
 import { createReviewSourceSnapshot } from "@/src/review/snapshot.ts";
 import {
     binding,

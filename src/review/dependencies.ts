@@ -36,40 +36,31 @@ type PathAlias = {
 const isModulePath = (path: string) =>
     MODULE_EXTENSIONS.some((extension) => path.endsWith(extension));
 
+/**
+ * JSONC tokens in scan order: a string (possibly unterminated), a line comment
+ * (replaced by its newline), or a block comment (possibly unterminated).
+ */
+const JSONC_TOKEN =
+    /"(?:[^"\\]|\\[\s\S]|\\$)*(?:"|$)|\/\/[^\n]*\n?|\/\*[\s\S]*?(?:\*\/|$)/gu;
+
 /** Removes JSONC comments and trailing commas while leaving string contents intact. */
-const withoutJsonComments = (text: string) => {
-    let output = "";
-    let inString = false;
-    for (let index = 0; index < text.length; index += 1) {
-        const character = text[index];
-        const next = text[index + 1];
-        if (inString) {
-            output += character;
-            if (character === "\\") {
-                output += next ?? "";
-                index += 1;
-            } else if (character === '"') {
-                inString = false;
-            }
-        } else if (character === '"') {
-            inString = true;
-            output += character;
-        } else if (character === "/" && next === "/") {
-            while (index < text.length && text[index] !== "\n") index += 1;
-            output += "\n";
-        } else if (character === "/" && next === "*") {
-            index += 2;
-            while (
-                index < text.length &&
-                !(text[index] === "*" && text[index + 1] === "/")
-            )
-                index += 1;
-            index += 1;
-        } else {
-            output += character;
-        }
+const withoutJsonComments = (text: string) =>
+    text
+        .replace(JSONC_TOKEN, (token) => {
+            if (token.startsWith('"')) return token;
+            return token.startsWith("//") ? "\n" : "";
+        })
+        .replace(/,(\s*[}\]])/gu, "$1");
+
+type JsonText = { ok: true; value: unknown } | { ok: false };
+
+/** Parses JSON text; text that is not JSON is reported rather than thrown. */
+const parseJsonText = (text: string): JsonText => {
+    try {
+        return { ok: true, value: JSON.parse(text) };
+    } catch {
+        return { ok: false };
     }
-    return output.replace(/,(\s*[}\]])/gu, "$1");
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -82,13 +73,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  */
 const pathAliases = (tsconfig: string | undefined): PathAlias[] => {
     if (tsconfig === undefined) return [];
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(withoutJsonComments(tsconfig));
-    } catch {
-        return [];
-    }
-    const { compilerOptions } = isRecord(parsed) ? parsed : {};
+    const parsed = parseJsonText(withoutJsonComments(tsconfig));
+    const { compilerOptions } =
+        parsed.ok && isRecord(parsed.value) ? parsed.value : {};
     if (!isRecord(compilerOptions)) return [];
     const { baseUrl, paths } = compilerOptions;
     if (!isRecord(paths)) return [];
@@ -156,6 +143,28 @@ const candidatesFor = (base: string) => {
     ];
 };
 
+/** Every module specifier a file names in an import, export, or require form. */
+const specifiersOf = (content: string) =>
+    SPECIFIER_PATTERNS.flatMap((pattern) =>
+        [...content.matchAll(pattern)].flatMap((match) =>
+            match[1] === undefined ? [] : [match[1]],
+        ),
+    );
+
+/** The snapshot file a specifier resolves to: relative to its importer, or through a path alias. */
+const resolveSpecifier = (
+    importer: string,
+    specifier: string,
+    aliases: readonly PathAlias[],
+    paths: ReadonlySet<string>,
+) =>
+    (specifier.startsWith(".")
+        ? [join(dirname(importer), specifier)]
+        : aliasBases(specifier, aliases)
+    )
+        .flatMap(candidatesFor)
+        .find((candidate) => paths.has(candidate));
+
 /**
  * Extracts static module dependencies between files of an immutable snapshot.
  * Relative specifiers and root `tsconfig.json` path aliases are resolved only to
@@ -170,28 +179,26 @@ export const extractSourceDependencies = (
     const aliases = pathAliases(
         files.find(({ path }) => path === "tsconfig.json")?.content,
     );
-    const edges = new Map<string, SourceDependency>();
-    for (const file of files) {
-        if (!isModulePath(file.path)) continue;
-        for (const pattern of SPECIFIER_PATTERNS) {
-            for (const match of file.content.matchAll(pattern)) {
-                const specifier = match[1];
-                if (specifier === undefined) continue;
-                const bases = specifier.startsWith(".")
-                    ? [join(dirname(file.path), specifier)]
-                    : aliasBases(specifier, aliases);
-                const target = bases
-                    .flatMap(candidatesFor)
-                    .find((candidate) => paths.has(candidate));
-                if (target === undefined || target === file.path) continue;
-                edges.set(`${file.path}\u0000${target}`, {
-                    from: file.path,
-                    to: target,
-                });
-            }
-        }
-    }
-    return [...edges.values()].toSorted(
+    const edges = files
+        .filter(({ path }) => isModulePath(path))
+        .flatMap((file) =>
+            specifiersOf(file.content).flatMap((specifier) => {
+                const target = resolveSpecifier(
+                    file.path,
+                    specifier,
+                    aliases,
+                    paths,
+                );
+                return target === undefined || target === file.path
+                    ? []
+                    : [{ from: file.path, to: target }];
+            }),
+        );
+    return [
+        ...new Map(
+            edges.map((edge) => [`${edge.from}\u0000${edge.to}`, edge]),
+        ).values(),
+    ].toSorted(
         (left, right) =>
             compareStrings(left.from, right.from) ||
             compareStrings(left.to, right.to),

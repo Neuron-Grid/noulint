@@ -2,10 +2,12 @@ import { expect, test } from "bun:test";
 
 import { resolveApiConfig } from "@/src/config/environment.ts";
 import type { ReviewOptions } from "@/src/index.ts";
+import { mapSequentially } from "@/src/review/async.ts";
 import {
     ACCOUNT_ID,
     CLOUDFLARE_TOKEN,
     captureHttp,
+    captureOutput,
     runReviewInTemporaryRepository,
     successfulResponse,
     TYPESAFE_KEY,
@@ -89,33 +91,30 @@ test("public TypeSafe and legacy options send complete reviews to their configur
         authorization: string;
     }>;
 
-    try {
-        const outcomes = [];
-        for (const { connectionOptions } of cases) {
-            outcomes.push(
-                await runReviewInTemporaryRepository("diff", connectionOptions),
-            );
-        }
+    const output = captureOutput();
+    const outcomes = await mapSequentially(cases, ({ connectionOptions }) =>
+        runReviewInTemporaryRepository("diff", {
+            ...connectionOptions,
+            fetch: http.fetch,
+            output: output.output,
+        }),
+    );
 
-        expect(outcomes).toEqual([
-            { status: "PASS", exitCode: 0 },
-            { status: "BLOCK", exitCode: 1 },
-        ]);
-        expect(http.requests).toHaveLength(2);
-        expect(
-            http.requests.map(({ url, authorization }) => ({
-                url,
-                authorization,
-            })),
-        ).toEqual(
-            cases.map(({ url, authorization }) => ({ url, authorization })),
-        );
-        expect(http.requests.map(({ body }) => JSON.parse(body).model)).toEqual(
-            ["jev-1.13.0", "jev-1.13.0"],
-        );
-    } finally {
-        http.restore();
-    }
+    expect(outcomes).toEqual([
+        { status: "PASS", exitCode: 0 },
+        { status: "BLOCK", exitCode: 1 },
+    ]);
+    expect(http.requests).toHaveLength(2);
+    expect(
+        http.requests.map(({ url, authorization }) => ({
+            url,
+            authorization,
+        })),
+    ).toEqual(cases.map(({ url, authorization }) => ({ url, authorization })));
+    expect(http.requests.map(({ body }) => JSON.parse(body).model)).toEqual([
+        "jev-1.13.0",
+        "jev-1.13.0",
+    ]);
 });
 
 test("public provider options reject each legacy connection field when combined", async () => {
@@ -134,27 +133,24 @@ test("public provider options reject each legacy connection field when combined"
         Pick<ReviewOptions, "apiKey" | "apiKeyEnvironmentVariable" | "apiUrl">
     >;
 
-    try {
-        for (const legacy of legacyOptions) {
-            const outcome = await runReviewInTemporaryRepository("diff", {
-                provider,
-                ...legacy,
-            });
+    for (const legacy of legacyOptions) {
+        const outcome = await runReviewInTemporaryRepository("diff", {
+            provider,
+            ...legacy,
+            fetch: http.fetch,
+        });
 
-            expect(outcome).toEqual({
-                status: "ERROR",
-                exitCode: 2,
-                message:
-                    "Do not combine provider options with legacy apiKey, apiUrl, or apiKeyEnvironmentVariable.",
-            });
-            expect(JSON.stringify(outcome)).not.toContain(nestedKey);
-            expect(JSON.stringify(outcome)).not.toContain(
-                "legacy-provider-conflict-key",
-            );
-        }
-
-        expect(http.requests).toHaveLength(0);
-    } finally {
-        http.restore();
+        expect(outcome).toEqual({
+            status: "ERROR",
+            exitCode: 2,
+            message:
+                "Do not combine provider options with legacy apiKey, apiUrl, or apiKeyEnvironmentVariable.",
+        });
+        expect(JSON.stringify(outcome)).not.toContain(nestedKey);
+        expect(JSON.stringify(outcome)).not.toContain(
+            "legacy-provider-conflict-key",
+        );
     }
+
+    expect(http.requests).toHaveLength(0);
 });

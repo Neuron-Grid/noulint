@@ -1,3 +1,4 @@
+import { settle } from "@/src/review/async.ts";
 import {
     InputLimitError,
     ProviderUsageError,
@@ -55,49 +56,51 @@ type ClefRequest = (
 
 type SendDiagnostic = (stage: string, state: string) => Promise<ReviewResult>;
 
+/** Usage samples a failed request reported, relabeled with the diagnostic stage. */
+const failureObservations = (stage: string, error: unknown) =>
+    error instanceof ProviderUsageError
+        ? error.usage.map((sample) => ({ ...sample, stage }))
+        : [];
+
+/** Only the actual-input request may establish an input or body limit; a synthetic probe fails generically. */
+const probeFailure = (stage: string, error: unknown) => {
+    if (stage === "actual-1") return error;
+    if (error instanceof InputLimitError)
+        return new Error(
+            "Cloudflare CLEF synthetic usage probe received HTTP 413; only an actual-input response can establish an input limit.",
+        );
+    if (error instanceof RequestBodyLimitError)
+        return new Error(
+            "Cloudflare CLEF synthetic usage probe exceeded the local request-body limit.",
+        );
+    return error;
+};
+
 /**
  * Creates one evaluation's sender. It enforces the per-evaluation request
  * budget and records every observed usage sample, including failed requests.
- * Only the actual-input request may establish an input or body limit.
  */
 const createDiagnosticSender = (
     prepared: ClefPreparedInput,
     request: ClefRequest,
 ) => {
-    let requestCount = 0;
     const observations: ReviewUsageObservation[] = [];
+    const sentStages: string[] = [];
     const send: SendDiagnostic = async (stage, state) => {
-        requestCount += 1;
-        if (requestCount > MAX_EVALUATION_REQUESTS) {
+        sentStages.push(stage);
+        if (sentStages.length > MAX_EVALUATION_REQUESTS) {
             throw new Error(
                 "Cloudflare CLEF usage diagnostic request budget was exhausted.",
             );
         }
-        try {
-            const response = await request(prepared, state);
-            observations.push(observe(stage, response));
-            return response;
-        } catch (error) {
-            if (error instanceof ProviderUsageError) {
-                observations.push(
-                    ...error.usage.map((sample) => ({ ...sample, stage })),
-                );
-            }
-            if (stage !== "actual-1" && error instanceof InputLimitError) {
-                throw new Error(
-                    "Cloudflare CLEF synthetic usage probe received HTTP 413; only an actual-input response can establish an input limit.",
-                );
-            }
-            if (
-                stage !== "actual-1" &&
-                error instanceof RequestBodyLimitError
-            ) {
-                throw new Error(
-                    "Cloudflare CLEF synthetic usage probe exceeded the local request-body limit.",
-                );
-            }
-            throw error;
-        }
+        const sent = await settle(() => request(prepared, state));
+        observations.push(
+            ...(sent.ok
+                ? [observe(stage, sent.value)]
+                : failureObservations(stage, sent.error)),
+        );
+        if (!sent.ok) throw probeFailure(stage, sent.error);
+        return sent.value;
     };
     return { send, observed: () => [...observations] };
 };

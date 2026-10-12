@@ -1,4 +1,4 @@
-import { validateDetailLimit } from "@/src/review/details.ts";
+import { isDetailLimit } from "@/src/review/details.ts";
 import type { CliParseResult } from "@/src/type/cli/options.ts";
 import type {
     ReviewDetailLimit,
@@ -80,25 +80,14 @@ const optionValue = (argument: string, option: string): string | undefined => {
         : undefined;
 };
 
-const parseDetailLimit = (value: string) => {
-    if (value === "all") {
-        return value;
-    }
+type DetailLimitParse = { ok: true; limit: ReviewDetailLimit } | { ok: false };
 
-    const digits = /^[0-9]+$/.exec(value);
-
-    if (digits?.[0] !== value) {
-        return undefined;
-    }
-
+const parseDetailLimit = (value: string): DetailLimitParse => {
+    if (value === "all") return { ok: true, limit: value };
     const limit = Number(value);
-
-    try {
-        validateDetailLimit(limit);
-        return limit;
-    } catch {
-        return undefined;
-    }
+    return /^[0-9]+$/.test(value) && isDetailLimit(limit)
+        ? { ok: true, limit }
+        : { ok: false };
 };
 
 const sourceForOption = (argument: string): ReviewSourceName | undefined =>
@@ -139,146 +128,186 @@ const completedOptions = (
     },
 });
 
-const parseRemaining = (
+/** One argument's effect: not this parser's, continue at `next`, or finish parsing. */
+type ArgumentStep =
+    | { kind: "unmatched" }
+    | { kind: "continue"; state: ParseState; next: number }
+    | { kind: "finish"; result: CliParseResult };
+
+type ArgumentContext = {
+    args: readonly string[];
+    index: number;
+    argument: string;
+    state: ParseState;
+    defaultCwd: string;
+};
+
+type ArgumentParser = (context: ArgumentContext) => ArgumentStep;
+
+type ResolvedStep = Exclude<ArgumentStep, { kind: "unmatched" }>;
+
+const UNMATCHED: ArgumentStep = { kind: "unmatched" };
+
+const failed = (message: string): ResolvedStep => ({
+    kind: "finish",
+    result: failure(message),
+});
+
+const continueAt = (state: ParseState, next: number): ResolvedStep => ({
+    kind: "continue",
+    state,
+    next,
+});
+
+const fromUpdate = (update: StateUpdate, next: number): ResolvedStep =>
+    update.ok ? continueAt(update.state, next) : failed(update.message);
+
+/** `--name value` or `--name=value`; a separate value is the next argument. */
+const valueOption = (
+    { args, index, argument }: ArgumentContext,
+    name: string,
+) => {
+    const inline = optionValue(argument, name);
+    if (argument !== name && inline === undefined)
+        return { matched: false as const };
+    const separate = argument === name;
+    return {
+        matched: true as const,
+        separate,
+        value: separate ? args[index + 1] : inline,
+        next: index + (separate ? 2 : 1),
+    };
+};
+
+const actionOption =
+    (action: "help" | "version", names: readonly string[]): ArgumentParser =>
+    ({ argument, state, defaultCwd }) =>
+        names.includes(argument)
+            ? {
+                  kind: "finish",
+                  result: {
+                      ok: true,
+                      options: {
+                          action,
+                          cwd: defaultCwd,
+                          source: state.source,
+                      },
+                  },
+              }
+            : UNMATCHED;
+
+const sourceOption: ArgumentParser = ({ argument, index, state }) => {
+    const source = sourceForOption(argument);
+    return source === undefined
+        ? UNMATCHED
+        : fromUpdate(selectSource(state, source), index + 1);
+};
+
+const experimentalOption: ArgumentParser = ({ argument, index, state }) => {
+    if (argument !== "--experimental-provider") return UNMATCHED;
+    return state.experimentalOptIn === undefined
+        ? continueAt({ ...state, experimentalOptIn: true }, index + 1)
+        : failed("Specify --experimental-provider only once.");
+};
+
+const certificateOption: ArgumentParser = (context) => {
+    const option = valueOption(context, "--certificate");
+    if (!option.matched) return UNMATCHED;
+    if (context.state.certificatePath !== undefined)
+        return failed("Specify --certificate only once.");
+    if (!option.value || (option.separate && option.value.startsWith("-")))
+        return failed("--certificate requires a path.");
+    return continueAt(
+        { ...context.state, certificatePath: option.value },
+        option.next,
+    );
+};
+
+const detailsOption: ArgumentParser = (context) => {
+    const option = valueOption(context, "--details");
+    if (!option.matched) return UNMATCHED;
+    if (context.state.details !== undefined)
+        return failed("Specify --details only once.");
+    if (
+        option.value === undefined ||
+        (option.separate && option.value.startsWith("-"))
+    )
+        return failed("--details requires a value.");
+    const details = parseDetailLimit(option.value);
+    return details.ok
+        ? continueAt({ ...context.state, details: details.limit }, option.next)
+        : failed("--details requires a non-negative safe integer or all.");
+};
+
+const separateCwdOption: ArgumentParser = ({
+    args,
+    index,
+    argument,
+    state,
+}) => {
+    if (argument !== "-C" && argument !== "--cwd") return UNMATCHED;
+    const cwd = args[index + 1];
+    if (!cwd || cwd.startsWith("-"))
+        return failed(`${argument} requires a path.`);
+    return fromUpdate(selectTarget(state, cwd), index + 2);
+};
+
+const inlineCwdOption: ArgumentParser = ({ argument, index, state }) => {
+    const cwd = optionValue(argument, "--cwd") ?? optionValue(argument, "-C");
+    if (cwd === undefined) return UNMATCHED;
+    if (cwd.length === 0) return failed("--cwd requires a path.");
+    return fromUpdate(selectTarget(state, cwd), index + 1);
+};
+
+const unknownOption: ArgumentParser = ({ argument }) =>
+    argument.startsWith("-")
+        ? failed(`Unknown option: ${argument}`)
+        : UNMATCHED;
+
+const positionalTarget = ({
+    argument,
+    index,
+    state,
+}: ArgumentContext): ResolvedStep =>
+    fromUpdate(selectTarget(state, argument), index + 1);
+
+/** Argument parsers in precedence order; an unmatched argument is the target path. */
+const ARGUMENT_PARSERS: readonly ArgumentParser[] = [
+    actionOption("help", ["-h", "--help"]),
+    actionOption("version", ["--version"]),
+    sourceOption,
+    experimentalOption,
+    certificateOption,
+    detailsOption,
+    separateCwdOption,
+    inlineCwdOption,
+    unknownOption,
+];
+
+const stepFor = (context: ArgumentContext): ResolvedStep => {
+    for (const parse of ARGUMENT_PARSERS) {
+        const step = parse(context);
+        if (step.kind !== "unmatched") return step;
+    }
+    return positionalTarget(context);
+};
+
+const parseFrom = (
     args: readonly string[],
     index: number,
     state: ParseState,
     defaultCwd: string,
 ): CliParseResult => {
     const argument = args[index];
-
-    if (argument === undefined) {
-        return completedOptions(state, defaultCwd);
-    }
-
-    if (argument === "-h" || argument === "--help") {
-        return {
-            ok: true,
-            options: { action: "help", cwd: defaultCwd, source: state.source },
-        };
-    }
-
-    if (argument === "--version") {
-        return {
-            ok: true,
-            options: {
-                action: "version",
-                cwd: defaultCwd,
-                source: state.source,
-            },
-        };
-    }
-
-    const source = sourceForOption(argument);
-
-    if (source !== undefined) {
-        const update = selectSource(state, source);
-        return update.ok
-            ? parseRemaining(args, index + 1, update.state, defaultCwd)
-            : update;
-    }
-
-    if (argument === "--experimental-provider") {
-        if (state.experimentalOptIn !== undefined)
-            return failure("Specify --experimental-provider only once.");
-        return parseRemaining(
-            args,
-            index + 1,
-            { ...state, experimentalOptIn: true },
-            defaultCwd,
-        );
-    }
-
-    const inlineCertificate = optionValue(argument, "--certificate");
-    if (argument === "--certificate" || inlineCertificate !== undefined) {
-        if (state.certificatePath !== undefined)
-            return failure("Specify --certificate only once.");
-        const separate = argument === "--certificate";
-        const path = separate ? args[index + 1] : inlineCertificate;
-        if (!path || (separate && path.startsWith("-")))
-            return failure("--certificate requires a path.");
-        return parseRemaining(
-            args,
-            index + (separate ? 2 : 1),
-            { ...state, certificatePath: path },
-            defaultCwd,
-        );
-    }
-
-    const inlineDetails = optionValue(argument, "--details");
-
-    if (argument === "--details" || inlineDetails !== undefined) {
-        if (state.details !== undefined) {
-            return failure("Specify --details only once.");
-        }
-
-        const separateValue = argument === "--details";
-        const value = separateValue ? args[index + 1] : inlineDetails;
-
-        if (value === undefined || (separateValue && value.startsWith("-"))) {
-            return failure("--details requires a value.");
-        }
-
-        const details = parseDetailLimit(value);
-
-        if (details === undefined) {
-            return failure(
-                "--details requires a non-negative safe integer or all.",
-            );
-        }
-
-        return parseRemaining(
-            args,
-            index + (separateValue ? 2 : 1),
-            { ...state, details },
-            defaultCwd,
-        );
-    }
-
-    if (argument === "-C" || argument === "--cwd") {
-        const cwd = args[index + 1];
-
-        if (!cwd || cwd.startsWith("-")) {
-            return failure(`${argument} requires a path.`);
-        }
-
-        const update = selectTarget(state, cwd);
-        return update.ok
-            ? parseRemaining(args, index + 2, update.state, defaultCwd)
-            : update;
-    }
-
-    const inlineCwd =
-        optionValue(argument, "--cwd") ?? optionValue(argument, "-C");
-
-    if (inlineCwd !== undefined) {
-        if (inlineCwd.length === 0) {
-            return failure("--cwd requires a path.");
-        }
-
-        const update = selectTarget(state, inlineCwd);
-        return update.ok
-            ? parseRemaining(args, index + 1, update.state, defaultCwd)
-            : update;
-    }
-
-    if (argument.startsWith("-")) {
-        return failure(`Unknown option: ${argument}`);
-    }
-
-    const update = selectTarget(state, argument);
-    return update.ok
-        ? parseRemaining(args, index + 1, update.state, defaultCwd)
-        : update;
+    if (argument === undefined) return completedOptions(state, defaultCwd);
+    const step = stepFor({ args, index, argument, state, defaultCwd });
+    return step.kind === "continue"
+        ? parseFrom(args, step.next, step.state, defaultCwd)
+        : step.result;
 };
 
 export const parseCliOptions = (
     args: readonly string[],
     defaultCwd: string,
 ): CliParseResult =>
-    parseRemaining(
-        args,
-        0,
-        { source: "diff", sourceSelected: false },
-        defaultCwd,
-    );
+    parseFrom(args, 0, { source: "diff", sourceSelected: false }, defaultCwd);

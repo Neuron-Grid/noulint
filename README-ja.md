@@ -200,6 +200,8 @@ TypeSafeの`provider`には`apiUrl`も指定できます。Cloudflareの形は`{
 
 既存のトップレベル`apiKey`・`apiUrl`・`apiKeyEnvironmentVariable`はTypeSafe用として維持します。いずれかを`provider`と併用するとエラーになります。
 
+報告行は、`output`を渡さなければ対応するconsoleのメソッドへ出力します。`output`は各行を`{ channel, message }`として受け取ります。providerへのHTTP requestは、`fetch`を渡さなければglobal `fetch`を使います。どちらのoptionも、監査・完全性・certificateの検証は変えません。
+
 ## 使い方
 
 以下のコマンドは選択したプロバイダーを使います。既定はTypeSafeです。Cloudflareを使う場合は、上記の環境変数を設定してください。

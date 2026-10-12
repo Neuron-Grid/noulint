@@ -14,7 +14,7 @@ import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
 const runCli = createCliRunner({
-    environment: process.env,
+    environment: { PATH: process.env["PATH"] ?? "" },
     executable: process.execPath,
     projectRoot: PROJECT_ROOT,
 });

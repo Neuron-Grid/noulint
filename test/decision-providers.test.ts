@@ -4,6 +4,11 @@ import { InputLimitError, ProviderUsageError } from "@/src/review/decision.ts";
 import { createTypeSafeEvaluator } from "@/src/review/providers/typesafe.ts";
 import type { DecisionInput } from "@/src/type/review/request.ts";
 import type { ReviewUsageObservation } from "@/src/type/review/response.ts";
+import {
+    failureOf,
+    scriptedTransport,
+    type TransportCall,
+} from "@/test/transport-test-helpers.ts";
 
 const input: DecisionInput = {
     state: "The sky is blue.",
@@ -38,17 +43,20 @@ const expectProviderUsageError = (
     ).toEqual(usage);
 };
 
+const temporaryUnavailable = () =>
+    Response.json(
+        { message: "temporary" },
+        { status: 503, headers: { "retry-after-ms": "0" } },
+    );
+
 for (const apiUrl of [undefined, "https://proxy.example/review/"]) {
     test(`TypeSafe validates and normalizes a complete HTTP response (${apiUrl ?? "default"})`, async () => {
-        const requests: Array<{ url: string; init: RequestInit | undefined }> =
-            [];
+        const transport = scriptedTransport(() => Response.json(payload));
+        const requests = transport.calls;
         const evaluate = createTypeSafeEvaluator({
             apiKey: "fixture-key",
             ...(apiUrl === undefined ? {} : { apiUrl }),
-            fetch: async (url, init) => {
-                requests.push({ url, init });
-                return Response.json(payload);
-            },
+            fetch: transport.fetch,
         });
 
         expect(await evaluate(input)).toEqual({
@@ -172,27 +180,19 @@ const invalidCases: Array<{ name: string; body: unknown; error: string }> = [
 
 for (const { name, body, error } of invalidCases) {
     test(`TypeSafe rejects ${name} without retrying or filling missing data`, async () => {
-        let requests = 0;
+        const transport = scriptedTransport(() => Response.json(body));
         const evaluate = createTypeSafeEvaluator({
             apiKey: "fixture-key",
-            fetch: async () => {
-                requests += 1;
-                return Response.json(body);
-            },
+            fetch: transport.fetch,
         });
-        let failure: unknown;
-        try {
-            await evaluate(input);
-        } catch (caught) {
-            failure = caught;
-        }
+        const failure = await failureOf(evaluate(input));
         expectProviderUsageError(failure, [
             { stage: "typesafe-attempt-1", kind: "integrity", status: 200 },
         ]);
         expect(failure instanceof Error ? failure.message : "").toContain(
             error,
         );
-        expect(requests).toBe(1);
+        expect(transport.calls).toHaveLength(1);
     });
 }
 
@@ -213,12 +213,7 @@ for (const [body, message] of malformedBodies) {
                     headers: { "content-type": "application/json" },
                 }),
         });
-        let failure: unknown;
-        try {
-            await evaluate(input);
-        } catch (caught) {
-            failure = caught;
-        }
+        const failure = await failureOf(evaluate(input));
         expectProviderUsageError(failure, [
             { stage: "typesafe-attempt-1", kind: "integrity", status: 200 },
         ]);
@@ -238,66 +233,51 @@ for (const scenario of [
     { status: 413, errorType: "max_tokens_exceeded", limit: false },
 ]) {
     test(`TypeSafe normalizes HTTP ${scenario.status} / ${scenario.errorType}`, async () => {
-        let requests = 0;
+        const transport = scriptedTransport(() =>
+            Response.json(
+                {
+                    detail: {
+                        error_type: scenario.errorType,
+                        message: "fixture-key PRIVATE_CODE",
+                    },
+                },
+                { status: scenario.status },
+            ),
+        );
         const evaluate = createTypeSafeEvaluator({
             apiKey: "fixture-key",
-            fetch: async () => {
-                requests += 1;
-                return Response.json(
-                    {
-                        detail: {
-                            error_type: scenario.errorType,
-                            message: "fixture-key PRIVATE_CODE",
-                        },
-                    },
-                    { status: scenario.status },
-                );
-            },
+            fetch: transport.fetch,
         });
-        try {
-            await evaluate(input);
-            throw new Error("Expected evaluation to fail");
-        } catch (error) {
-            expect(error instanceof InputLimitError).toBe(scenario.limit);
-            expect(error instanceof Error ? error.message : "").toBe(
-                scenario.limit
-                    ? "Review input exceeds the provider token limit."
-                    : `TypeSafe request failed (HTTP ${scenario.status}). Raw error details are omitted.`,
-            );
-            expectProviderUsageError(error, [
-                {
-                    stage: "typesafe-attempt-1",
-                    kind: "integrity",
-                    status: scenario.status,
-                },
-            ]);
-            expect(requests).toBe(1);
-        }
+        const error = await failureOf(evaluate(input));
+        expect(error instanceof InputLimitError).toBe(scenario.limit);
+        expect(error instanceof Error ? error.message : "").toBe(
+            scenario.limit
+                ? "Review input exceeds the provider token limit."
+                : `TypeSafe request failed (HTTP ${scenario.status}). Raw error details are omitted.`,
+        );
+        expectProviderUsageError(error, [
+            {
+                stage: "typesafe-attempt-1",
+                kind: "integrity",
+                status: scenario.status,
+            },
+        ]);
+        expect(transport.calls).toHaveLength(1);
     });
 }
 
 test("TypeSafe retains unknown usage from successful SDK retries", async () => {
-    let requests = 0;
+    const transport = scriptedTransport(({ index }) =>
+        index === 0 ? temporaryUnavailable() : Response.json(payload),
+    );
     const evaluate = createTypeSafeEvaluator({
         apiKey: "fixture-key",
-        fetch: async () => {
-            requests += 1;
-            if (requests === 1) {
-                return Response.json(
-                    { message: "temporary" },
-                    {
-                        status: 503,
-                        headers: { "retry-after-ms": "0" },
-                    },
-                );
-            }
-            return Response.json(payload);
-        },
+        fetch: transport.fetch,
     });
 
     const result = await evaluate(input);
 
-    expect(requests).toBe(2);
+    expect(transport.calls).toHaveLength(2);
     expect(result.usageBreakdown).toEqual({
         evaluation: { requests: 1, input_tokens: 12, output_tokens: 3 },
         integrity: {
@@ -310,38 +290,29 @@ test("TypeSafe retains unknown usage from successful SDK retries", async () => {
 });
 
 test("concurrent TypeSafe evaluations keep retry usage isolated", async () => {
-    const requestsByState = new Map<string, number>();
-    let firstWaveCount = 0;
-    let releaseFirstWave: () => void = () => {};
-    const bothFirstResponses = new Promise<void>((resolve) => {
-        releaseFirstWave = resolve;
+    const stateOf = (init: RequestInit | undefined): string =>
+        JSON.parse(String(init?.body)).state;
+    const callsFor = (calls: readonly TransportCall[], state: string) =>
+        calls.filter((call) => stateOf(call.init) === state);
+    // Both first attempts are held until each evaluation has sent one.
+    const firstWave = Promise.withResolvers<void>();
+    const transport = scriptedTransport(async ({ init }, calls) => {
+        const state = stateOf(init);
+        if (callsFor(calls, state).length > 1) return Response.json(payload);
+        const response =
+            state === "first"
+                ? temporaryUnavailable()
+                : Response.json({
+                      ...payload,
+                      usage: { input_tokens: 24, output_tokens: 5 },
+                  });
+        if (calls.length === 2) firstWave.resolve();
+        await firstWave.promise;
+        return response;
     });
     const evaluate = createTypeSafeEvaluator({
         apiKey: "fixture-key",
-        fetch: async (_url, init) => {
-            const request: { state: string } = JSON.parse(String(init?.body));
-            const attempt = requestsByState.get(request.state) ?? 0;
-            requestsByState.set(request.state, attempt + 1);
-            if (attempt > 0) return Response.json(payload);
-
-            const response =
-                request.state === "first"
-                    ? Response.json(
-                          { message: "temporary" },
-                          {
-                              status: 503,
-                              headers: { "retry-after-ms": "0" },
-                          },
-                      )
-                    : Response.json({
-                          ...payload,
-                          usage: { input_tokens: 24, output_tokens: 5 },
-                      });
-            firstWaveCount += 1;
-            if (firstWaveCount === 2) releaseFirstWave();
-            await bothFirstResponses;
-            return response;
-        },
+        fetch: transport.fetch,
     });
 
     const [first, second] = await Promise.all([
@@ -349,8 +320,8 @@ test("concurrent TypeSafe evaluations keep retry usage isolated", async () => {
         evaluate({ ...input, state: "second" }),
     ]);
 
-    expect(requestsByState.get("first")).toBe(2);
-    expect(requestsByState.get("second")).toBe(1);
+    expect(callsFor(transport.calls, "first")).toHaveLength(2);
+    expect(callsFor(transport.calls, "second")).toHaveLength(1);
     expect(first.usageBreakdown).toEqual({
         evaluation: { requests: 1, input_tokens: 12, output_tokens: 3 },
         integrity: {
@@ -364,68 +335,45 @@ test("concurrent TypeSafe evaluations keep retry usage isolated", async () => {
 });
 
 test("TypeSafe preserves earlier retry attempts on token-limit errors", async () => {
-    let requests = 0;
+    const transport = scriptedTransport(({ index }) =>
+        index === 0
+            ? temporaryUnavailable()
+            : Response.json(
+                  {
+                      detail: {
+                          error_type: "max_tokens_exceeded",
+                          message: "private",
+                      },
+                  },
+                  { status: 400 },
+              ),
+    );
     const evaluate = createTypeSafeEvaluator({
         apiKey: "fixture-key",
-        fetch: async () => {
-            requests += 1;
-            if (requests === 1) {
-                return Response.json(
-                    { message: "temporary" },
-                    {
-                        status: 503,
-                        headers: { "retry-after-ms": "0" },
-                    },
-                );
-            }
-            return Response.json(
-                {
-                    detail: {
-                        error_type: "max_tokens_exceeded",
-                        message: "private",
-                    },
-                },
-                { status: 400 },
-            );
-        },
+        fetch: transport.fetch,
     });
 
-    try {
-        await evaluate(input);
-        throw new Error("Expected evaluation to fail");
-    } catch (error) {
-        expect(error).toBeInstanceOf(InputLimitError);
-        expect(
-            error instanceof InputLimitError ? error.usage : undefined,
-        ).toEqual([
-            { stage: "typesafe-attempt-1", kind: "integrity", status: 503 },
-            { stage: "typesafe-attempt-2", kind: "integrity", status: 400 },
-        ]);
-    }
-    expect(requests).toBe(2);
+    const error = await failureOf(evaluate(input));
+    expect(error).toBeInstanceOf(InputLimitError);
+    expect(error instanceof InputLimitError ? error.usage : undefined).toEqual([
+        { stage: "typesafe-attempt-1", kind: "integrity", status: 503 },
+        { stage: "typesafe-attempt-2", kind: "integrity", status: 400 },
+    ]);
+    expect(transport.calls).toHaveLength(2);
 });
 
 test("TypeSafe retains usage from all exhausted SDK status retries", async () => {
-    let requests = 0;
+    const transport = scriptedTransport(() =>
+        Response.json(
+            { message: "fixture-key PRIVATE_CODE" },
+            { status: 503, headers: { "retry-after-ms": "0" } },
+        ),
+    );
     const evaluate = createTypeSafeEvaluator({
         apiKey: "fixture-key",
-        fetch: async () => {
-            requests += 1;
-            return Response.json(
-                { message: "fixture-key PRIVATE_CODE" },
-                {
-                    status: 503,
-                    headers: { "retry-after-ms": "0" },
-                },
-            );
-        },
+        fetch: transport.fetch,
     });
-    let failure: unknown;
-    try {
-        await evaluate(input);
-    } catch (caught) {
-        failure = caught;
-    }
+    const failure = await failureOf(evaluate(input));
 
     expectProviderUsageError(failure, [
         { stage: "typesafe-attempt-1", kind: "integrity", status: 503 },
@@ -438,24 +386,18 @@ test("TypeSafe retains usage from all exhausted SDK status retries", async () =>
     expect(failure instanceof Error ? failure.message : "").not.toContain(
         "fixture-key",
     );
-    expect(requests).toBe(3);
+    expect(transport.calls).toHaveLength(3);
 });
 
 test("TypeSafe retains usage from exhausted transport retries without exposing the error", async () => {
-    let requests = 0;
+    const transport = scriptedTransport(() => {
+        throw new Error("fixture-key transport detail");
+    });
     const evaluate = createTypeSafeEvaluator({
         apiKey: "fixture-key",
-        fetch: async () => {
-            requests += 1;
-            throw new Error("fixture-key transport detail");
-        },
+        fetch: transport.fetch,
     });
-    let failure: unknown;
-    try {
-        await evaluate(input);
-    } catch (caught) {
-        failure = caught;
-    }
+    const failure = await failureOf(evaluate(input));
 
     expectProviderUsageError(failure, [
         { stage: "typesafe-attempt-1", kind: "integrity", status: 0 },
@@ -471,7 +413,7 @@ test("TypeSafe retains usage from exhausted transport retries without exposing t
     expect(failure instanceof Error ? failure.message : "").not.toContain(
         "transport detail",
     );
-    expect(requests).toBe(3);
+    expect(transport.calls).toHaveLength(3);
 });
 
 test("zero and one probabilities and zero usage are valid and no confidence is invented", async () => {

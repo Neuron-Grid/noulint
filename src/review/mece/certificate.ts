@@ -134,49 +134,47 @@ const answeredOnly = (evaluations: readonly AuditEvaluation[]) =>
             evaluation.questionState === "answered",
     );
 
+/** One request's certificate record: its planned identity, answer hash, and usage. */
+const certificateRequestRecord = (
+    request: MecePlan["requests"][number],
+    evaluations: readonly AnsweredEvaluation[],
+): MeceCertificateRequest => {
+    const answered = evaluations.toSorted((left, right) =>
+        compareStrings(left.questionId, right.questionId),
+    );
+    const usage = answered[0]?.evidence.usage;
+    if (usage === undefined)
+        throw new Error(`MECE request ${request.id} has no usage evidence.`);
+    return {
+        id: request.id,
+        plannedRequestHash: request.plannedRequestHash,
+        requestHash: request.hashes.request,
+        stateHash: request.hashes.state,
+        questionSetHash: request.hashes.questions,
+        scopeId: request.scopeId,
+        partitionPlanId: request.partitionPlanId,
+        partitionId: request.partitionId,
+        obligationIds: request.obligationIds,
+        contextPlanIds: request.contextPlanIds,
+        responseHash: hashJson(
+            answered.map(({ questionId, probability }) => ({
+                questionId,
+                probability,
+            })),
+        ),
+        usage,
+    };
+};
+
 const requestEvidenceFor = (
     plan: MecePlan,
     evaluations: readonly AnsweredEvaluation[],
 ): MeceCertificateRequest[] => {
-    const byRequest = new Map<string, AnsweredEvaluation[]>();
-    for (const evaluation of evaluations) {
-        byRequest.set(evaluation.requestId, [
-            ...(byRequest.get(evaluation.requestId) ?? []),
-            evaluation,
-        ]);
-    }
+    const byRequest = Map.groupBy(evaluations, ({ requestId }) => requestId);
     return plan.requests
-        .map((request) => {
-            const requestEvaluations = (
-                byRequest.get(request.id) ?? []
-            ).toSorted((left, right) =>
-                compareStrings(left.questionId, right.questionId),
-            );
-            const usage = requestEvaluations[0]?.evidence.usage;
-            if (usage === undefined)
-                throw new Error(
-                    `MECE request ${request.id} has no usage evidence.`,
-                );
-            return {
-                id: request.id,
-                plannedRequestHash: request.plannedRequestHash,
-                requestHash: request.hashes.request,
-                stateHash: request.hashes.state,
-                questionSetHash: request.hashes.questions,
-                scopeId: request.scopeId,
-                partitionPlanId: request.partitionPlanId,
-                partitionId: request.partitionId,
-                obligationIds: request.obligationIds,
-                contextPlanIds: request.contextPlanIds,
-                responseHash: hashJson(
-                    requestEvaluations.map(({ questionId, probability }) => ({
-                        questionId,
-                        probability,
-                    })),
-                ),
-                usage,
-            };
-        })
+        .map((request) =>
+            certificateRequestRecord(request, byRequest.get(request.id) ?? []),
+        )
         .toSorted((left, right) => compareStrings(left.id, right.id));
 };
 

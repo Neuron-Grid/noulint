@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { MeceCertificate } from "@/src/review/mece.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
 import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
@@ -7,7 +7,10 @@ import type {
     ReviewInput,
     ReviewSourceName,
 } from "@/src/type/review/source.ts";
-import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
+import {
+    completeReviewAnswers,
+    recordReport,
+} from "@/test/review-test-helpers.ts";
 
 type RequestPayload = {
     model: string;
@@ -20,13 +23,6 @@ type RequestPayload = {
         review_scope?: string;
     };
     questions: Record<string, NoulQuestion>;
-};
-
-type CapturedOutput = {
-    all: string[];
-    log: string[];
-    warn: string[];
-    error: string[];
 };
 
 const API_KEY = "partition-test-api-key";
@@ -63,44 +59,19 @@ const createInput = (
     };
 };
 
-const captureOutput = () => {
-    const output: CapturedOutput = { all: [], log: [], warn: [], error: [] };
-    const capture = (channel: "log" | "warn" | "error") =>
-        spyOn(console, channel).mockImplementation((message) => {
-            const line = String(message);
-            output[channel].push(line);
-            output.all.push(line);
-        });
-    const spies = [capture("log"), capture("warn"), capture("error")];
-    return {
-        output,
-        restore: () =>
-            spies.forEach((spy) => {
-                spy.mockRestore();
-            }),
-    };
-};
-
 const runCaptured = async (
     input: ReviewInput,
     fetch: Fetch,
     onCertificate?: (certificates: readonly MeceCertificate[]) => void,
 ) => {
-    const captured = captureOutput();
-    try {
-        const outcome = await runReviewRequest(
-            {
-                input,
-                apiKey: API_KEY,
-                apiUrl: "https://api.typesafe.ai",
-                fetch,
-            },
-            onCertificate,
-        );
-        return { outcome, output: captured.output };
-    } finally {
-        captured.restore();
-    }
+    const recorded = recordReport();
+    const outcome = await runReviewRequest(
+        { input, apiKey: API_KEY, apiUrl: "https://api.typesafe.ai", fetch },
+        onCertificate,
+        undefined,
+        recorded.output,
+    );
+    return { outcome, output: recorded.report };
 };
 
 const successfulResponse = () =>

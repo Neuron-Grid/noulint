@@ -2,12 +2,16 @@ import {
     requireProviderCredentials,
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
+import { settle } from "@/src/review/async.ts";
 import {
     InputLimitError,
     ProviderUsageError,
     RequestBodyLimitError,
 } from "@/src/review/provider-errors.ts";
-import type { CloudflareCredentials } from "@/src/type/api/config.ts";
+import type {
+    ClefModel,
+    CloudflareCredentials,
+} from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 import type { ClefPreparedInput } from "../clef/input.ts";
 import { prepareClefInput } from "../clef/input.ts";
@@ -16,24 +20,30 @@ import { parseClefResponse, restoreClefAnswers } from "../clef/response.ts";
 import { MAX_CLEF_REQUEST_BODY_BYTES } from "../clef/usage-calibration.ts";
 import {
     fetchSystemOneResponse,
+    globalFetch,
     SystemOneHttpError,
 } from "../system-one/http.ts";
 
 // Hosted dense calibration took 49 seconds in 2026-10-09 measurements.
 // Keep a bounded deadline with headroom; no automatic POST retries.
-const REQUEST_TIMEOUT_MS = 120_000;
+export const CLEF_DIAGNOSTIC_DEADLINE_MS = 120_000;
 const MAX_PROBE_BODY_BYTES = 16 * 1024;
 
-type ClefClientOptions = CloudflareCredentials & { fetch?: Fetch };
+type ClefClientOptions = CloudflareCredentials & {
+    fetch?: Fetch;
+    /** Request deadline in milliseconds; defaults to `CLEF_DIAGNOSTIC_DEADLINE_MS`. */
+    deadlineMs?: number;
+};
 
-const httpError = (status: number, envelope: unknown) => {
+/** The numeric codes in a Cloudflare error envelope's `errors` array. */
+const cloudflareErrorCodes = (envelope: unknown) => {
     const errors =
         typeof envelope === "object" &&
         envelope !== null &&
         "errors" in envelope
             ? envelope.errors
             : undefined;
-    const codes = Array.isArray(errors)
+    return Array.isArray(errors)
         ? errors.flatMap((error: unknown) =>
               typeof error === "object" &&
               error !== null &&
@@ -43,16 +53,20 @@ const httpError = (status: number, envelope: unknown) => {
                   : [],
           )
         : [];
-    if (status === 413 && codes.includes(5021)) {
-        return new InputLimitError(
-            [],
-            "Cloudflare context estimate exceeded the model limit (HTTP 413, code 5021). No retry was made.",
-        );
-    }
+};
+
+/** A fixed-message failure for a non-OK response, classified by status and error codes. */
+const httpError = (status: number, envelope: unknown) => {
+    const codes = cloudflareErrorCodes(envelope);
     if (status === 413) {
-        return new RequestBodyLimitError(
-            "Cloudflare request body was rejected as too large (HTTP 413). Raw error details are omitted; no retry was made.",
-        );
+        return codes.includes(5021)
+            ? new InputLimitError(
+                  [],
+                  "Cloudflare context estimate exceeded the model limit (HTTP 413, code 5021). No retry was made.",
+              )
+            : new RequestBodyLimitError(
+                  "Cloudflare request body was rejected as too large (HTTP 413). Raw error details are omitted; no retry was made.",
+              );
     }
     if (status === 429 && (codes.includes(3036) || codes.includes(4006))) {
         return new Error(
@@ -79,37 +93,51 @@ const TRANSPORT_FAILURES = {
 } as const satisfies Record<SystemOneHttpError["kind"], string>;
 
 /** Posts one diagnostic body under the request deadline; failures carry only fixed messages. */
-const postDiagnostic = async (
-    fetch: Fetch,
-    url: string,
-    apiToken: string,
+const postDiagnostic = (
+    connection: ReturnType<typeof clefConnectionFor>,
     body: string,
-) => {
-    try {
-        return await fetchSystemOneResponse(
-            fetch,
-            url,
-            {
-                method: "POST",
-                headers: {
-                    Authorization: `Bearer ${apiToken}`,
-                    "Content-Type": "application/json",
-                    Accept: "application/json",
-                },
-                body,
+) =>
+    fetchSystemOneResponse(
+        connection.fetch,
+        connection.url,
+        {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${connection.apiToken}`,
+                "Content-Type": "application/json",
+                Accept: "application/json",
             },
-            // Diagnostics read the complete response, as they always have.
-            {
-                timeoutMs: REQUEST_TIMEOUT_MS,
-                maxResponseBytes: Number.POSITIVE_INFINITY,
-            },
-        );
-    } catch (error) {
+            body,
+        },
+        // Diagnostics read the complete response, as they always have.
+        {
+            timeoutMs: connection.deadlineMs,
+            maxResponseBytes: Number.POSITIVE_INFINITY,
+        },
+    ).catch((error: unknown) => {
         throw new Error(
             error instanceof SystemOneHttpError
                 ? TRANSPORT_FAILURES[error.kind]
                 : TRANSPORT_FAILURES.transport,
         );
+    });
+
+const decodeDiagnosticText = (bytes: Uint8Array) => {
+    try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+        throw new Error(
+            "Cloudflare response was not valid UTF-8. Raw response details are omitted; no retry was made.",
+        );
+    }
+};
+
+/** An error body's JSON envelope, or undefined when the body is not JSON. */
+const errorEnvelopeOf = (text: string): unknown => {
+    try {
+        return JSON.parse(text);
+    } catch {
+        return undefined;
     }
 };
 
@@ -119,22 +147,9 @@ const diagnosticResponseText = (response: {
     status: number;
     bytes: Uint8Array;
 }) => {
-    let text: string;
-    try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(response.bytes);
-    } catch {
-        throw new Error(
-            "Cloudflare response was not valid UTF-8. Raw response details are omitted; no retry was made.",
-        );
-    }
+    const text = decodeDiagnosticText(response.bytes);
     if (response.ok) return text;
-    let envelope: unknown;
-    try {
-        envelope = JSON.parse(text);
-    } catch {
-        throw httpError(response.status, undefined);
-    }
-    throw httpError(response.status, envelope);
+    throw httpError(response.status, errorEnvelopeOf(text));
 };
 
 /** Re-raises a request failure with its HTTP status, keeping limit failures distinguishable. */
@@ -152,10 +167,24 @@ const requestFailure = (error: unknown, status: number) => {
     );
 };
 
-const createClefRequest = (
-    options: ClefClientOptions,
-    bodyLimit: { bytes: number; message: string },
+const encodeDiagnosticBody = (
+    model: ClefModel,
+    state: string,
+    prepared: ClefPreparedInput,
 ) => {
+    try {
+        return JSON.stringify({
+            model,
+            state,
+            questions: prepared.wireQuestions,
+        });
+    } catch {
+        throw new Error("Invalid Clef input. No request was sent.");
+    }
+};
+
+/** Resolves credentials, the model's REST endpoint, and the transport for diagnostics. */
+const clefConnectionFor = (options: ClefClientOptions) => {
     const provider = requireProviderCredentials(
         resolveReviewProvider({
             provider: {
@@ -171,43 +200,46 @@ const createClefRequest = (
     if (provider.name !== "cloudflare") {
         throw new Error("Invalid Cloudflare configuration.");
     }
-    const url = `https://api.cloudflare.com/client/v4/accounts/${provider.accountId}/ai/run/@cf/cloudflare/${provider.model}`;
-    const requestFetch: Fetch =
-        options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    const deadlineMs = options.deadlineMs ?? CLEF_DIAGNOSTIC_DEADLINE_MS;
+    if (!Number.isSafeInteger(deadlineMs) || deadlineMs < 1) {
+        throw new Error("Invalid Clef diagnostic deadline.");
+    }
+    return {
+        model: provider.model,
+        apiToken: provider.apiToken,
+        url: `https://api.cloudflare.com/client/v4/accounts/${provider.accountId}/ai/run/@cf/cloudflare/${provider.model}`,
+        fetch: options.fetch ?? globalFetch,
+        deadlineMs,
+    };
+};
 
+/**
+ * Creates one diagnostic request function under a local body limit. A failure
+ * before a response has status 0; a response failure keeps its HTTP status.
+ */
+const createClefRequest = (
+    options: ClefClientOptions,
+    bodyLimit: { bytes: number; message: string },
+) => {
+    const connection = clefConnectionFor(options);
     const request = async (prepared: ClefPreparedInput, state: string) => {
-        let body: string;
-        try {
-            body = JSON.stringify({
-                model: provider.model,
-                state,
-                questions: prepared.wireQuestions,
-            });
-        } catch {
-            throw new Error("Invalid Clef input. No request was sent.");
-        }
+        const body = encodeDiagnosticBody(connection.model, state, prepared);
         if (new TextEncoder().encode(body).byteLength > bodyLimit.bytes) {
             throw new RequestBodyLimitError(bodyLimit.message);
         }
-        let responseStatus = 0;
-        try {
-            const response = await postDiagnostic(
-                requestFetch,
-                url,
-                provider.apiToken,
-                body,
-            );
-            responseStatus = response.status;
-            return parseClefResponse(
-                diagnosticResponseText(response),
-                provider.model,
+        const posted = await settle(() => postDiagnostic(connection, body));
+        if (!posted.ok) throw requestFailure(posted.error, 0);
+        const parsed = await settle(() =>
+            parseClefResponse(
+                diagnosticResponseText(posted.value),
+                connection.model,
                 prepared.ids.map(({ wire }) => wire),
-            );
-        } catch (error) {
-            throw requestFailure(error, responseStatus);
-        }
+            ),
+        );
+        if (!parsed.ok) throw requestFailure(parsed.error, posted.value.status);
+        return parsed.value;
     };
-    return { model: provider.model, request };
+    return { model: connection.model, request };
 };
 
 /**

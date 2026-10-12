@@ -2,7 +2,6 @@ import { auditSummaryLines } from "@/src/review/audit-summary.ts";
 import {
     createReviewRequest,
     MeceExecutionError,
-    MeceFinalizationError,
 } from "@/src/review/client.ts";
 import {
     evaluateReviewDetails,
@@ -10,19 +9,16 @@ import {
     validateDetailLimit,
 } from "@/src/review/details.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
-import { ProviderUsageError } from "@/src/review/provider-errors.ts";
 import {
-    printReviewDetails,
-    printReviewResult,
-    printReviewUsageSummary,
-    writeToConsole,
-} from "@/src/review/result.ts";
+    buildDetailReport,
+    buildReviewReport,
+    buildReviewUsageLines,
+} from "@/src/review/report.ts";
 import {
-    addReviewUsageBreakdowns,
-    emptyReviewUsageBreakdown,
-    reviewUsageForObservations,
-    reviewUsageForResult,
-} from "@/src/review/usage.ts";
+    createReviewRequestRecorder,
+    type ReviewRequestLedger,
+} from "@/src/review/request-ledger.ts";
+import { writeToConsole } from "@/src/review/result.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 import type {
     ReviewOutput,
@@ -30,7 +26,112 @@ import type {
 } from "@/src/type/review/report.ts";
 import type { ReviewRequestOptions } from "@/src/type/review/request.ts";
 import type { ReviewUsageBreakdown } from "@/src/type/review/response.ts";
-import type { SystemOneUsageAttempt } from "@/src/type/review/system-one.ts";
+import type {
+    ReviewDetailLimit,
+    ReviewInput,
+} from "@/src/type/review/source.ts";
+
+type ReviewRequest = ReturnType<typeof createReviewRequest>;
+type ReviewResult = Awaited<ReturnType<ReviewRequest>>;
+
+/** Selected detail lines; any error or unsupported detail fails the audit. */
+const detailReportLines = async (
+    request: ReviewRequest,
+    input: ReviewInput,
+    result: ReviewResult,
+    details: ReviewDetailLimit,
+) => {
+    const selection = selectDetailTargets(
+        [{ index: 1, input, result, partitioned: false }],
+        details,
+    );
+    const detailResults = await evaluateReviewDetails(
+        selection.targets,
+        request,
+        undefined,
+        true,
+    );
+    if (
+        detailResults.some(
+            (item) => item.status === "error" || item.status === "unsupported",
+        )
+    ) {
+        throw new Error(
+            "Detail audit is incomplete; no certificate or normal verdict was published.",
+        );
+    }
+    return buildDetailReport(detailResults, selection);
+};
+
+/** Runs the baseline audit and any selected details; returns the verdict and its report lines unwritten. */
+const runAudit = async (
+    request: ReviewRequest,
+    input: ReviewInput,
+    details: ReviewDetailLimit | undefined,
+) => {
+    const result = await request(input, { partitioned: false });
+    const report = buildReviewReport(result);
+    const detailLines =
+        details === undefined || details === 0
+            ? []
+            : await detailReportLines(request, input, result, details);
+    return {
+        outcome: report.outcome,
+        lines: [...report.lines, ...detailLines],
+    };
+};
+
+const requestCount = (usage: ReviewUsageBreakdown) =>
+    usage.evaluation.requests +
+    usage.integrity.requests +
+    (usage.evaluation.unknownUsageRequests ?? 0) +
+    (usage.integrity.unknownUsageRequests ?? 0);
+
+/** Audit summaries, then the verdict and detail lines, then multi-request usage totals. */
+const completedReportLines = (
+    ledger: ReviewRequestLedger,
+    auditLines: readonly ReviewReportLine[],
+): ReviewReportLine[] => [
+    ...ledger.certificates
+        .flatMap(auditSummaryLines)
+        .map((message) => ({ channel: "log" as const, message })),
+    ...auditLines,
+    ...(ledger.successfulRequests > 1 && ledger.totals.status === "valid"
+        ? buildReviewUsageLines(ledger.totals.usage, "overall")
+        : []),
+];
+
+/** Usage known at the time of a failure, or a notice that the totals are unrepresentable. */
+const failureReportLines = (
+    ledger: ReviewRequestLedger,
+): ReviewReportLine[] => {
+    if (ledger.totals.status === "invalid")
+        return [
+            {
+                channel: "error",
+                message:
+                    "Provider usage totals are invalid; only the attempt ledger is available.",
+            },
+        ];
+    return requestCount(ledger.totals.usage) > 0
+        ? buildReviewUsageLines(ledger.totals.usage, "overall")
+        : [];
+};
+
+const failedOutcome = (
+    error: unknown,
+    ledger: ReviewRequestLedger,
+): ReviewOutcome => ({
+    status: "ERROR",
+    exitCode: 2,
+    message: error instanceof Error ? error.message : "Audit failed.",
+    ...(error instanceof MeceExecutionError
+        ? { auditFailure: error.report }
+        : {}),
+    ...(ledger.attempts.length === 0
+        ? {}
+        : { usageAttempts: [...ledger.attempts] }),
+});
 
 /**
  * Runs the complete baseline and selected detail audit before publishing any
@@ -43,118 +144,23 @@ export const runReviewRequest = async (
     onCertificate?: (certificates: readonly MeceCertificate[]) => void,
     beforePublish?: () => void,
     output: ReviewOutput = writeToConsole,
-) => {
-    let usage: ReviewUsageBreakdown = emptyReviewUsageBreakdown();
-    let successfulRequests = 0;
-    const usageAttempts: SystemOneUsageAttempt[] = [];
-    let usageTotalsInvalid = false;
+): Promise<ReviewOutcome> => {
+    const recorder = createReviewRequestRecorder();
+    const write = (lines: readonly ReviewReportLine[]) => {
+        for (const line of lines) output(line);
+    };
     try {
         if (details !== undefined) validateDetailLimit(details);
-        const evaluate = createReviewRequest(clientOptions);
-        const certificates: MeceCertificate[] = [];
-        const request: typeof evaluate = async (...args) => {
-            try {
-                const result = await evaluate(...args);
-                usageAttempts.push(
-                    ...(result.certificate?.usage.attempts ?? []),
-                );
-                try {
-                    usage = addReviewUsageBreakdowns(
-                        usage,
-                        reviewUsageForResult(result),
-                    );
-                } catch (error) {
-                    usageTotalsInvalid = true;
-                    throw error;
-                }
-                successfulRequests += 1;
-                if (result.certificate === undefined)
-                    throw new Error(
-                        "Completed request has no MECE certificate.",
-                    );
-                certificates.push(result.certificate);
-                return result;
-            } catch (error) {
-                if (
-                    error instanceof MeceExecutionError ||
-                    error instanceof MeceFinalizationError
-                ) {
-                    usageAttempts.push(...error.attempts);
-                }
-                if (error instanceof ProviderUsageError) {
-                    try {
-                        usage = addReviewUsageBreakdowns(
-                            usage,
-                            reviewUsageForObservations(error.usage),
-                        );
-                    } catch {
-                        // Keep the original audit failure and exact attempts, not a partial total.
-                        usageTotalsInvalid = true;
-                    }
-                }
-                throw error;
-            }
-        };
-        const buffered: ReviewReportLine[] = [];
-        const write = (line: ReviewReportLine) => {
-            buffered.push(line);
-        };
-        const result = await request(input, { partitioned: false });
-        const outcome = printReviewResult(result, write);
-        if (details !== undefined && details !== 0) {
-            const selection = selectDetailTargets(
-                [{ index: 1, input, result, partitioned: false }],
-                details,
-            );
-            const detailResults = await evaluateReviewDetails(
-                selection.targets,
-                request,
-                undefined,
-                true,
-            );
-            if (
-                detailResults.some(
-                    (item) =>
-                        item.status === "error" ||
-                        item.status === "unsupported",
-                )
-            ) {
-                throw new Error(
-                    "Detail audit is incomplete; no certificate or normal verdict was published.",
-                );
-            }
-            printReviewDetails(detailResults, selection, write);
-        }
+        const request = recorder.record(createReviewRequest(clientOptions));
+        const audit = await runAudit(request, input, details);
+        const ledger = recorder.ledger();
         beforePublish?.();
-        onCertificate?.(certificates);
-        for (const message of certificates.flatMap(auditSummaryLines))
-            output({ channel: "log", message });
-        for (const line of buffered) output(line);
-        if (successfulRequests > 1) printReviewUsageSummary(usage, output);
-        return outcome;
+        onCertificate?.(ledger.certificates);
+        write(completedReportLines(ledger, audit.lines));
+        return audit.outcome;
     } catch (error) {
-        const totalRequests =
-            usage.evaluation.requests +
-            usage.integrity.requests +
-            (usage.evaluation.unknownUsageRequests ?? 0) +
-            (usage.integrity.unknownUsageRequests ?? 0);
-        if (usageTotalsInvalid) {
-            output({
-                channel: "error",
-                message:
-                    "Provider usage totals are invalid; only the attempt ledger is available.",
-            });
-        } else if (totalRequests > 0) {
-            printReviewUsageSummary(usage, output);
-        }
-        return {
-            status: "ERROR",
-            exitCode: 2,
-            message: error instanceof Error ? error.message : "Audit failed.",
-            ...(error instanceof MeceExecutionError
-                ? { auditFailure: error.report }
-                : {}),
-            ...(usageAttempts.length === 0 ? {} : { usageAttempts }),
-        } satisfies ReviewOutcome;
+        const ledger = recorder.ledger();
+        write(failureReportLines(ledger));
+        return failedOutcome(error, ledger);
     }
 };

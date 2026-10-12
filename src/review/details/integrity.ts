@@ -204,15 +204,13 @@ const manifestRecordsInput = (
     );
 };
 
-/** Every context plan must require and include each input source as one whole, hashed chunk. */
-const contextPlansCoverInput = (
-    certificate: MeceCertificate,
-    input: DetailInput,
-) => {
-    const sourceById = new Map<
-        string,
-        { path: string | null; content: string }
-    >([
+type InputSource = { path: string | null; content: string };
+type CertificateContextPlan = MeceCertificate["contextPlans"][number];
+type IncludedChunk = CertificateContextPlan["includedChunks"][number];
+
+/** The input's sources by ID: the diff for change reviews, then each context file. */
+const inputSourcesById = (input: DetailInput) =>
+    new Map<string, InputSource>([
         ...(input.source === "project"
             ? []
             : [["diff", { path: null, content: input.diff }] as const]),
@@ -224,51 +222,67 @@ const contextPlansCoverInput = (
                 ] as const,
         ),
     ]);
+
+const isWholeSourceChunk = (chunk: IncludedChunk, source: InputSource) => {
+    const byteLength = byteLengthOf(source.content);
+    return (
+        chunk.path === source.path &&
+        chunk.startByte === 0 &&
+        chunk.endByte === byteLength &&
+        chunk.byteLength === byteLength &&
+        chunk.contentHash === hash(source.content)
+    );
+};
+
+/** One plan includes every input source as a whole chunk and records complete byte coverage. */
+const planCoversSources = (
+    plan: CertificateContextPlan,
+    sourceById: ReadonlyMap<string, InputSource>,
+    expectedRequiredSources: readonly string[],
+) => {
     const expectedSourceIds = [...sourceById.keys()];
+    const wholeChunks = plan.includedChunks.every((chunk) => {
+        const source = sourceById.get(chunk.sourceId);
+        return source !== undefined && isWholeSourceChunk(chunk, source);
+    });
+    if (!wholeChunks) return false;
+    const coveredBytes = plan.includedChunks.reduce(
+        (total, chunk) => total + chunk.byteLength,
+        0,
+    );
+    return (
+        plan.missingSources.length === 0 &&
+        plan.byteCoverage.complete &&
+        hasExactUniqueStrings(plan.requiredSources, expectedRequiredSources) &&
+        hasExactUniqueStrings(plan.sourceIds, expectedSourceIds) &&
+        hasExactUniqueStrings(
+            plan.includedChunks.map(({ sourceId }) => sourceId),
+            expectedSourceIds,
+        ) &&
+        plan.byteCoverage.coveredBytes === coveredBytes &&
+        plan.byteCoverage.totalBytes === coveredBytes
+    );
+};
+
+/** Every context plan must require and include each input source as one whole, hashed chunk. */
+const contextPlansCoverInput = (
+    certificate: MeceCertificate,
+    input: DetailInput,
+) => {
+    const sourceById = inputSourcesById(input);
     const expectedRequiredSources = [
         ...input.sourceContext.map(({ path }) => path),
         ...(input.source === "project" ? [] : ["@diff"]),
     ];
     const plans = certificate.contextPlans;
-    const coversSources = (plan: (typeof plans)[number]) => {
-        const chunkBytes = plan.includedChunks.map((chunk) => {
-            const source = sourceById.get(chunk.sourceId);
-            if (source === undefined) return null;
-            const byteLength = byteLengthOf(source.content);
-            return chunk.path === source.path &&
-                chunk.startByte === 0 &&
-                chunk.endByte === byteLength &&
-                chunk.byteLength === byteLength &&
-                chunk.contentHash === hash(source.content)
-                ? byteLength
-                : null;
-        });
-        if (chunkBytes.some((bytes) => bytes === null)) return false;
-        const coveredBytes = chunkBytes.reduce<number>(
-            (total, bytes) => total + (bytes ?? 0),
-            0,
-        );
-        return (
-            plan.missingSources.length === 0 &&
-            plan.byteCoverage.complete &&
-            hasExactUniqueStrings(
-                plan.requiredSources,
-                expectedRequiredSources,
-            ) &&
-            hasExactUniqueStrings(plan.sourceIds, expectedSourceIds) &&
-            hasExactUniqueStrings(
-                plan.includedChunks.map(({ sourceId }) => sourceId),
-                expectedSourceIds,
-            ) &&
-            plan.byteCoverage.coveredBytes === coveredBytes &&
-            plan.byteCoverage.totalBytes === coveredBytes
-        );
-    };
     return (
         hasExactUniqueStrings(
             plans.map(({ questionId }) => questionId),
             certificate.questionDefinitions.map(({ id }) => id),
-        ) && plans.every(coversSources)
+        ) &&
+        plans.every((plan) =>
+            planCoversSources(plan, sourceById, expectedRequiredSources),
+        )
     );
 };
 

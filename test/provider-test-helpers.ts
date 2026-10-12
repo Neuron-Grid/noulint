@@ -1,8 +1,13 @@
-import { expect, spyOn } from "bun:test";
+import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { type ReviewOptions, runReview } from "@/src/index.ts";
+import type {
+    ReviewOutput,
+    ReviewReportLine,
+} from "@/src/type/review/report.ts";
+import type { Fetch } from "@/src/type/review/request.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 export const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
@@ -41,6 +46,10 @@ export const successfulResponse = (
         : Response.json(result);
 };
 
+/**
+ * A recording provider transport. Tests pass `fetch` explicitly; every request
+ * is captured and answered by `responseFor`.
+ */
 export const captureHttp = (
     responseFor: (
         index: number,
@@ -50,45 +59,46 @@ export const captureHttp = (
     onRequest?: () => void,
 ) => {
     const requests: RecordedRequest[] = [];
-    const fetch = spyOn(globalThis, "fetch").mockImplementation(
-        Object.assign(
-            async (
-                input: Parameters<typeof globalThis.fetch>[0],
-                init?: RequestInit,
-            ) => {
-                const request = {
-                    url: String(input),
-                    authorization: new Headers(init?.headers).get(
-                        "authorization",
-                    ),
-                    body: String(init?.body),
-                };
-                requests.push(request);
-                onRequest?.();
-                return responseFor(requests.length - 1, request);
-            },
-            { preconnect: globalThis.fetch.preconnect },
-        ),
-    );
-
-    return { requests, restore: () => fetch.mockRestore() };
+    const fetch: Fetch = async (input, init) => {
+        const request = {
+            url: String(input),
+            authorization: new Headers(init?.headers).get("authorization"),
+            body: String(init?.body),
+        };
+        requests.push(request);
+        onRequest?.();
+        return responseFor(requests.length - 1, request);
+    };
+    return { requests, fetch };
 };
 
-export const captureConsoleMessages = (
-    channel: "log" | "warn" | "error",
-    events?: string[],
-) => {
-    const messages: string[] = [];
-    const output = spyOn(console, channel).mockImplementation((message) => {
-        messages.push(String(message));
-        events?.push(channel === "warn" ? "warning" : channel);
-    });
-
-    return { messages, restore: () => output.mockRestore() };
+/**
+ * Records every report line a run writes through the injected output.
+ * `events` receives "warning" for each warning, in order with other events.
+ */
+export const captureOutput = (events?: string[]) => {
+    const lines: ReviewReportLine[] = [];
+    const output: ReviewOutput = (line) => {
+        lines.push(line);
+        if (line.channel === "warn") events?.push("warning");
+    };
+    const messagesOn = (channel: ReviewReportLine["channel"]) =>
+        lines
+            .filter((line) => line.channel === channel)
+            .map(({ message }) => message);
+    return { output, messagesOn };
 };
 
-export const captureWarnings = (events?: string[]) =>
-    captureConsoleMessages("warn", events);
+/** Records warnings; other report lines are captured but not exposed. */
+export const captureWarnings = (events?: string[]) => {
+    const captured = captureOutput(events);
+    return {
+        output: captured.output,
+        get messages() {
+            return captured.messagesOn("warn");
+        },
+    };
+};
 
 export const expectCloudflareRequests = (
     requests: readonly RecordedRequest[],
@@ -150,6 +160,8 @@ export const runReviewInTemporaryRepository = (
         | "apiUrl"
         | "provider"
         | "experimentalOptIn"
+        | "fetch"
+        | "output"
     > = {},
     details?: ReviewOptions["details"],
 ) =>

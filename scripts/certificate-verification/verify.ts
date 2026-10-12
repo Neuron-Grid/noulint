@@ -140,33 +140,34 @@ const chunkIssues = (
 ) => {
     if (!plan.coverage.some(({ sourceId }) => sourceId === chunk.sourceId))
         return [`${label} has an unknown chunk ${chunk.id}`];
-    const issues: string[] = [];
-    if (
+    const rangeIssues =
         chunk.byteLength !== chunk.endByte - chunk.startByte ||
         chunk.id !== `${chunk.sourceId}:${chunk.startByte}-${chunk.endByte}`
-    )
-        issues.push(`${label} chunk ${chunk.id} has an invalid range`);
+            ? [`${label} chunk ${chunk.id} has an invalid range`]
+            : [];
     const bytes = bytesById.get(chunk.sourceId);
-    if (bytes !== undefined) {
-        const slice = bytes.subarray(chunk.startByte, chunk.endByte);
-        if (
-            slice.byteLength !== chunk.byteLength ||
-            sha256(slice) !== chunk.contentHash
-        )
-            issues.push(`${label} chunk ${chunk.id} hash differs`);
-        if (
-            chunk.byteLength > 0 &&
-            lineOf(bytes, chunk.startByte) !== chunk.startLine
-        )
-            issues.push(`${label} chunk ${chunk.id} line differs`);
-    } else if (
-        chunk.sourceId === "diff" &&
-        (chunk.contentHash !== certificate.snapshotManifest.diff?.contentHash ||
-            chunk.startByte !== 0)
-    ) {
-        issues.push(`${label} diff chunk is not the whole diff`);
+    if (bytes === undefined) {
+        const wholeDiff =
+            chunk.sourceId !== "diff" ||
+            (chunk.contentHash ===
+                certificate.snapshotManifest.diff?.contentHash &&
+                chunk.startByte === 0);
+        return wholeDiff
+            ? rangeIssues
+            : [...rangeIssues, `${label} diff chunk is not the whole diff`];
     }
-    return issues;
+    const slice = bytes.subarray(chunk.startByte, chunk.endByte);
+    return [
+        ...rangeIssues,
+        ...(slice.byteLength !== chunk.byteLength ||
+        sha256(slice) !== chunk.contentHash
+            ? [`${label} chunk ${chunk.id} hash differs`]
+            : []),
+        ...(chunk.byteLength > 0 &&
+        lineOf(bytes, chunk.startByte) !== chunk.startLine
+            ? [`${label} chunk ${chunk.id} line differs`]
+            : []),
+    ];
 };
 
 /** A pinned source must be whole in every partition; a partitioned one covered without gaps or overlaps. */
@@ -193,22 +194,26 @@ const coverageIssues = (
         .filter(({ sourceId }) => sourceId === covered.sourceId)
         .map(({ startByte, endByte }) => [startByte, endByte] as const)
         .toSorted((left, right) => left[0] - right[0]);
-    const issues: string[] = [];
-    let cursor = 0;
-    for (const [start, end] of ordered) {
-        if (start !== cursor)
-            issues.push(
-                `${label} ${start > cursor ? "gap" : "overlap"} in ${covered.sourceId} at byte ${cursor}`,
-            );
-        cursor = Math.max(cursor, end);
-    }
-    if (
-        cursor !== covered.byteLength ||
-        ordered.length === 0 ||
-        (covered.byteLength === 0 && ordered.length !== 1)
-    )
-        issues.push(`${label} does not cover ${covered.sourceId}`);
-    return issues;
+    const scan = ordered.reduce<{ cursor: number; issues: readonly string[] }>(
+        ({ cursor, issues }, [start, end]) => ({
+            cursor: Math.max(cursor, end),
+            issues:
+                start === cursor
+                    ? issues
+                    : [
+                          ...issues,
+                          `${label} ${start > cursor ? "gap" : "overlap"} in ${covered.sourceId} at byte ${cursor}`,
+                      ],
+        }),
+        { cursor: 0, issues: [] },
+    );
+    const coversSource =
+        scan.cursor === covered.byteLength &&
+        ordered.length > 0 &&
+        (covered.byteLength !== 0 || ordered.length === 1);
+    return coversSource
+        ? scan.issues
+        : [...scan.issues, `${label} does not cover ${covered.sourceId}`];
 };
 
 /** Each recorded dependency's co-location, and the split count, must match the partitions. */
@@ -374,28 +379,28 @@ const aggregationResultIssues = (
     if (plan === undefined)
         return [`aggregation ${result.obligationId} has no plan`];
     const assigned = assignedTo(plan, result.obligationId);
-    const perPartition = plan.partitions
-        .filter(({ id }) => assigned.includes(id))
-        .map((partition) => {
-            const evaluation = certificate.evaluations.find(
-                (item) =>
-                    item.obligationId === result.obligationId &&
-                    item.partitionId === partition.id,
-            );
-            return evaluation?.questionState === "answered"
-                ? {
+    const assignedPartitions = plan.partitions.filter(({ id }) =>
+        assigned.includes(id),
+    );
+    const answered = assignedPartitions.flatMap((partition) => {
+        const evaluation = certificate.evaluations.find(
+            (item) =>
+                item.obligationId === result.obligationId &&
+                item.partitionId === partition.id,
+        );
+        return evaluation?.questionState === "answered"
+            ? [
+                  {
                       partitionId: partition.id,
                       requestId: evaluation.requestId,
                       probability: evaluation.probability,
                       status: evaluation.status,
-                  }
-                : undefined;
-        });
-    const answered = perPartition.flatMap((item) =>
-        item === undefined ? [] : [item],
-    );
+                  },
+              ]
+            : [];
+    });
     const maximum = Math.max(...answered.map((item) => item.probability));
-    return answered.length !== perPartition.length ||
+    return answered.length !== assignedPartitions.length ||
         answered.length === 0 ||
         result.probability !== maximum ||
         result.status !== classify(maximum) ||

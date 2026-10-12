@@ -1,9 +1,10 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createReviewRequest } from "@/src/review/client.ts";
 import { ProviderUsageError } from "@/src/review/decision.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
 import { PROJECT_QUESTIONS, QUESTIONS } from "@/src/review/rules.ts";
 import type { ReviewInput } from "@/src/review/source.ts";
+import type { ReviewOutput } from "@/src/type/review/report.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
@@ -172,7 +173,7 @@ const sharedPolicy = [
 
 test("baseline payloads stay unchanged and detail overrides retain full source context", async () => {
     const requests: RequestPayload[] = [];
-    const log = spyOn(console, "log").mockImplementation(() => {});
+    const quiet: ReviewOutput = () => {};
     const fetch = async (
         _input: string,
         init?: RequestInit,
@@ -217,127 +218,120 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
         skippedUnsupported: [],
     };
 
-    try {
-        expect(
-            await runReviewRequest({
-                input: diffInput,
-                apiKey: "test-api-key",
-                fetch,
-            }),
-        ).toEqual({ status: "PASS", exitCode: 0 });
-        expect(
-            await runReviewRequest({
-                input: projectInput,
-                apiKey: "test-api-key",
-                fetch,
-            }),
-        ).toEqual({ status: "PASS", exitCode: 0 });
+    expect(
+        await runReviewRequest(
+            { input: diffInput, apiKey: "test-api-key", fetch },
+            undefined,
+            undefined,
+            quiet,
+        ),
+    ).toEqual({ status: "PASS", exitCode: 0 });
+    expect(
+        await runReviewRequest(
+            { input: projectInput, apiKey: "test-api-key", fetch },
+            undefined,
+            undefined,
+            quiet,
+        ),
+    ).toEqual({ status: "PASS", exitCode: 0 });
 
-        const detailQuestion = {
-            DETAIL_OVERRIDE: {
-                type: "noul",
-                instructions: "Inspect only the supplied candidate.",
-            } satisfies NoulQuestion,
-        };
-        const focusPolicy = "Detail focus: inspect only the named candidate.";
-        const request = createReviewRequest({
-            apiKey: "test-api-key",
-            fetch,
-        });
-        const detailResult = await request(
-            projectInput,
-            { partitioned: false },
-            {
-                questionOverride: detailQuestion,
-                detailFocusPolicy: focusPolicy,
-            },
-        );
+    const detailQuestion = {
+        DETAIL_OVERRIDE: {
+            type: "noul",
+            instructions: "Inspect only the supplied candidate.",
+        } satisfies NoulQuestion,
+    };
+    const focusPolicy = "Detail focus: inspect only the named candidate.";
+    const request = createReviewRequest({
+        apiKey: "test-api-key",
+        fetch,
+    });
+    const detailResult = await request(
+        projectInput,
+        { partitioned: false },
+        {
+            questionOverride: detailQuestion,
+            detailFocusPolicy: focusPolicy,
+        },
+    );
 
-        expect(detailResult).toMatchObject({
-            answers: { DETAIL_OVERRIDE: { noul: 0.2 } },
-            model: "jev-1.13.0",
-            usage: { input_tokens: 1, output_tokens: 1 },
-            usageBreakdown: {
-                evaluation: { requests: 1, input_tokens: 1, output_tokens: 1 },
-                integrity: { requests: 0, input_tokens: 0, output_tokens: 0 },
-            },
-        });
-        expect(detailResult.certificate?.integrity.status).toBe("verified");
+    expect(detailResult).toMatchObject({
+        answers: { DETAIL_OVERRIDE: { noul: 0.2 } },
+        model: "jev-1.13.0",
+        usage: { input_tokens: 1, output_tokens: 1 },
+        usageBreakdown: {
+            evaluation: { requests: 1, input_tokens: 1, output_tokens: 1 },
+            integrity: { requests: 0, input_tokens: 0, output_tokens: 0 },
+        },
+    });
+    expect(detailResult.certificate?.integrity.status).toBe("verified");
 
-        const diffRequest = requests[0];
-        const projectRequest = requests[1];
-        const detailRequest = requests[2];
-        expect(diffRequest).toBeDefined();
-        expect(projectRequest).toBeDefined();
-        expect(detailRequest).toBeDefined();
-        if (!diffRequest || !projectRequest || !detailRequest) {
-            throw new Error(
-                "Expected all three review requests to be captured.",
-            );
-        }
-
-        expect(diffRequest.model).toBe("jev-1.13.0");
-        expect(diffRequest.state).toEqual({
-            task: "Review only the supplied git diff code change against the supplied Functional and SOLID design questions.",
-            evaluation_policy: [
-                "Evaluate the supplied CHANGE, not the repository in general.",
-                "A YES answer means the supplied change introduces or materially worsens the exact violation in that question.",
-                "Do not report a violation solely because of pre-existing untouched code.",
-                "Use unchanged surrounding source only as context for evaluating the supplied change.",
-                ...sharedPolicy,
-            ],
-            review_source: "diff",
-            review_paths: ["file.ts"],
-            git_diff: diff,
-            source_context: diffInput.sourceContext,
-        });
-        expect(diffRequest.questions).toEqual(QUESTIONS);
-        expect(
-            diffRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions,
-        ).toBe(
-            "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
-        );
-        expect(diffRequest.state).not.toHaveProperty("review_scope");
-        expect(diffRequest.state).not.toHaveProperty("project_source");
-
-        expect(projectRequest.model).toBe("jev-1.13.0");
-        expect(projectRequest.state).toEqual({
-            task: "Review the supplied project source against the supplied Functional and SOLID design questions.",
-            evaluation_policy: [
-                "Evaluate the supplied PROJECT SOURCE as a whole.",
-                "A YES answer means the supplied project source exhibits the exact violation in that question.",
-                "For type, module, and function responsibility rules, evaluate each declared type, source module, and function individually; a multi-file project containing different cohesive modules is proper separation, not one module with multiple responsibilities.",
-                "Base the review only on the supplied files; do not invent omitted code or architecture.",
-                ...sharedPolicy,
-            ],
-            review_source: "project",
-            review_paths: ["file.ts", "other.ts"],
-            project_source: projectInput.sourceContext,
-        });
-        expect(projectRequest.questions).toEqual(PROJECT_QUESTIONS);
-        expect(
-            projectRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions,
-        ).toBe(
-            "Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
-        );
-        expect(projectRequest.state).not.toHaveProperty("git_diff");
-        expect(projectRequest.state).not.toHaveProperty("source_context");
-
-        expect(detailRequest.questions).toEqual(detailQuestion);
-        expect(detailRequest.state.review_source).toBe("project");
-        expect(detailRequest.state.review_paths).toEqual([
-            "file.ts",
-            "other.ts",
-        ]);
-        expect(detailRequest.state.project_source).toEqual(
-            projectInput.sourceContext,
-        );
-        expect(detailRequest.state.evaluation_policy).toContain(focusPolicy);
-        expect(detailRequest.state.evaluation_policy).toContain(
-            "Evaluate only the location candidate named in each detail question; use the supplied project source as full context, not as additional candidate locations.",
-        );
-        expect(JSON.stringify(requests)).not.toContain("the staged change");
-    } finally {
-        log.mockRestore();
+    const diffRequest = requests[0];
+    const projectRequest = requests[1];
+    const detailRequest = requests[2];
+    expect(diffRequest).toBeDefined();
+    expect(projectRequest).toBeDefined();
+    expect(detailRequest).toBeDefined();
+    if (!diffRequest || !projectRequest || !detailRequest) {
+        throw new Error("Expected all three review requests to be captured.");
     }
+
+    expect(diffRequest.model).toBe("jev-1.13.0");
+    expect(diffRequest.state).toEqual({
+        task: "Review only the supplied git diff code change against the supplied Functional and SOLID design questions.",
+        evaluation_policy: [
+            "Evaluate the supplied CHANGE, not the repository in general.",
+            "A YES answer means the supplied change introduces or materially worsens the exact violation in that question.",
+            "Do not report a violation solely because of pre-existing untouched code.",
+            "Use unchanged surrounding source only as context for evaluating the supplied change.",
+            ...sharedPolicy,
+        ],
+        review_source: "diff",
+        review_paths: ["file.ts"],
+        git_diff: diff,
+        source_context: diffInput.sourceContext,
+    });
+    expect(diffRequest.questions).toEqual(QUESTIONS);
+    expect(
+        diffRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions,
+    ).toBe(
+        "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
+    );
+    expect(diffRequest.state).not.toHaveProperty("review_scope");
+    expect(diffRequest.state).not.toHaveProperty("project_source");
+
+    expect(projectRequest.model).toBe("jev-1.13.0");
+    expect(projectRequest.state).toEqual({
+        task: "Review the supplied project source against the supplied Functional and SOLID design questions.",
+        evaluation_policy: [
+            "Evaluate the supplied PROJECT SOURCE as a whole.",
+            "A YES answer means the supplied project source exhibits the exact violation in that question.",
+            "For type, module, and function responsibility rules, evaluate each declared type, source module, and function individually; a multi-file project containing different cohesive modules is proper separation, not one module with multiple responsibilities.",
+            "Base the review only on the supplied files; do not invent omitted code or architecture.",
+            ...sharedPolicy,
+        ],
+        review_source: "project",
+        review_paths: ["file.ts", "other.ts"],
+        project_source: projectInput.sourceContext,
+    });
+    expect(projectRequest.questions).toEqual(PROJECT_QUESTIONS);
+    expect(
+        projectRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions,
+    ).toBe(
+        "Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
+    );
+    expect(projectRequest.state).not.toHaveProperty("git_diff");
+    expect(projectRequest.state).not.toHaveProperty("source_context");
+
+    expect(detailRequest.questions).toEqual(detailQuestion);
+    expect(detailRequest.state.review_source).toBe("project");
+    expect(detailRequest.state.review_paths).toEqual(["file.ts", "other.ts"]);
+    expect(detailRequest.state.project_source).toEqual(
+        projectInput.sourceContext,
+    );
+    expect(detailRequest.state.evaluation_policy).toContain(focusPolicy);
+    expect(detailRequest.state.evaluation_policy).toContain(
+        "Evaluate only the location candidate named in each detail question; use the supplied project source as full context, not as additional candidate locations.",
+    );
+    expect(JSON.stringify(requests)).not.toContain("the staged change");
 });

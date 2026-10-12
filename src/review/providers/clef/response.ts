@@ -5,6 +5,22 @@ import { parseStrictJson } from "../strict-json.ts";
 import type { ClefPreparedInput } from "./input.ts";
 import { hasExactKeys, isRecord } from "./input.ts";
 
+const parseEnvelope = (text: string) => {
+    const parsed = (() => {
+        try {
+            return parseStrictJson(text);
+        } catch {
+            return { ok: false, reason: "invalid-json" } as const;
+        }
+    })();
+    if (parsed.ok) return parsed.value;
+    throw new Error(
+        parsed.reason === "duplicate-key"
+            ? "Cloudflare returned duplicate JSON object keys. Raw response details are omitted."
+            : "Cloudflare returned invalid JSON. Raw response details are omitted.",
+    );
+};
+
 /**
  * Parses and validates an untrusted CLEF success response against the requested wire contract.
  * @param text Raw HTTP response body.
@@ -16,22 +32,7 @@ export const parseClefResponse = (
     model: ClefModel,
     expectedIds: readonly string[],
 ) => {
-    let envelope: unknown;
-    try {
-        envelope = parseStrictJson(text);
-    } catch (error) {
-        if (
-            error instanceof Error &&
-            error.message === "Duplicate JSON object key."
-        ) {
-            throw new Error(
-                "Cloudflare returned duplicate JSON object keys. Raw response details are omitted.",
-            );
-        }
-        throw new Error(
-            "Cloudflare returned invalid JSON. Raw response details are omitted.",
-        );
-    }
+    const envelope = parseEnvelope(text);
     if (
         !hasExactKeys(envelope, ["success", "errors", "messages", "result"]) ||
         envelope["success"] !== true ||

@@ -53,16 +53,24 @@ type IndexedSource = {
 const isBlank = (line: string) => line.trim().length === 0;
 const startsTopLevel = (line: string) => /^\S/u.test(line);
 
+/** Running totals of `sizes`, starting at 0: the offset of each line start and of the end. */
+const offsetsOf = (sizes: readonly number[]): readonly number[] => {
+    let total = 0;
+    return [
+        0,
+        ...sizes.map((size) => {
+            total += size;
+            return total;
+        }),
+    ];
+};
+
 const indexSource = (source: PartitionSource): IndexedSource => {
     const lines = physicalLines(source.content);
-    const charOffsets = [0];
-    const byteOffsets = [0];
-    for (const line of lines) {
-        charOffsets.push((charOffsets.at(-1) ?? 0) + line.length);
-        byteOffsets.push(
-            (byteOffsets.at(-1) ?? 0) + Buffer.byteLength(line, "utf8"),
-        );
-    }
+    const charOffsets = offsetsOf(lines.map((line) => line.length));
+    const byteOffsets = offsetsOf(
+        lines.map((line) => Buffer.byteLength(line, "utf8")),
+    );
     // A top-level block starts at an unindented line after a blank line, such
     // as a declaration, its leading documentation comment, or a Markdown section.
     const blockStarts = lines.flatMap((line, index) =>
@@ -129,10 +137,15 @@ const slicesFor = (indexed: readonly IndexedSource[], unit: Unit) =>
         return sliceFor(source, range.startLine, range.endLine);
     });
 
-const refineRange = (
-    indexed: IndexedSource,
-    unit: RangeUnit,
-): RangeUnit[] | null => {
+/** A unit split into smaller units, or a single line that cannot be split further. */
+type Refinement =
+    | { kind: "split"; units: readonly Unit[] }
+    | { kind: "indivisible" };
+
+const INDIVISIBLE: Refinement = { kind: "indivisible" };
+
+/** A source splits into its top-level blocks when it has several, else into lines; a block splits into lines. */
+const refineRange = (indexed: IndexedSource, unit: RangeUnit): Refinement => {
     const lines = Array.from(
         { length: unit.endLine - unit.startLine },
         (_, offset) => ({
@@ -147,50 +160,45 @@ const refineRange = (
             (line) => line >= unit.startLine && line < unit.endLine,
         );
         if (starts.length > 1) {
-            return starts.map((startLine, index) => ({
-                sourceIndex: unit.sourceIndex,
-                startLine,
-                endLine: starts[index + 1] ?? unit.endLine,
-                level: "block" as const,
-            }));
+            return {
+                kind: "split",
+                units: starts.map((startLine, index) => ({
+                    sourceIndex: unit.sourceIndex,
+                    startLine,
+                    endLine: starts[index + 1] ?? unit.endLine,
+                    level: "block" as const,
+                })),
+            };
         }
     }
-    return unit.level !== "line" && lines.length > 1 ? lines : null;
+    return unit.level !== "line" && lines.length > 1
+        ? { kind: "split", units: lines }
+        : INDIVISIBLE;
 };
 
-const refine = (
-    indexed: readonly IndexedSource[],
-    unit: Unit,
-): Unit[] | null => {
+/** A group splits into its whole sources; a range unit refines by `refineRange`. */
+const refine = (indexed: readonly IndexedSource[], unit: Unit): Refinement => {
     if (unit.level === "group")
-        return unit.sourceIndexes.map((index) => wholeUnit(indexed, index));
+        return {
+            kind: "split",
+            units: unit.sourceIndexes.map((index) => wholeUnit(indexed, index)),
+        };
     const source = indexed[unit.sourceIndex];
     if (source === undefined)
         throw new Error("Partition unit references an unknown source.");
     return refineRange(source, unit);
 };
 
-/**
- * Greedily merges related sources into groups that still fit one partition.
- * Pairs are visited by connection count, then combined size, then identifier,
- * so grouping is deterministic. A source that cannot fit a partition alone stays
- * ungrouped.
- */
-const groupRelatedSources = (
+/** Distinct related pairs of different sources that each fit a partition alone, as ordered indexes. */
+const relatedPairs = (
     indexed: readonly IndexedSource[],
     affinity: readonly (readonly [string, string])[],
-    fits: (slices: readonly SourceSlice[]) => boolean,
+    fitsAlone: readonly boolean[],
 ) => {
     const indexById = new Map(
         indexed.map((source, index) => [source.source.id, index]),
     );
-    const wholeSlices = (indexes: readonly number[]) =>
-        slicesFor(indexed, { level: "group", sourceIndexes: indexes });
-    const fitsAlone = indexed.map((_, index) => fits(wholeSlices([index])));
-    const bytes = (index: number) =>
-        indexed[index]?.byteOffsets.at(-1) ?? Number.MAX_SAFE_INTEGER;
-    const degree = new Map<number, number>();
-    const pairs = [
+    return [
         ...new Map(
             affinity.flatMap(([left, right]) => {
                 const a = indexById.get(left);
@@ -208,15 +216,23 @@ const groupRelatedSources = (
             }),
         ).values(),
     ];
-    for (const [a, b] of pairs) {
-        degree.set(a, (degree.get(a) ?? 0) + 1);
-        degree.set(b, (degree.get(b) ?? 0) + 1);
-    }
-    // Rare relations first: a hub imported everywhere cannot join every
-    // importer, so pairs of sparsely connected sources are kept together first.
-    const weight = ([a, b]: readonly [number, number]) =>
-        (degree.get(a) ?? 0) + (degree.get(b) ?? 0);
-    const ordered = pairs.toSorted(
+};
+
+type SourcePair = ReturnType<typeof relatedPairs>[number];
+
+/**
+ * Orders pairs for merging. Rare relations first: a hub imported everywhere
+ * cannot join every importer, so pairs of sparsely connected sources are kept
+ * together first; ties go to the smaller combined size, then to source order.
+ */
+const mergeOrder = (
+    pairs: readonly SourcePair[],
+    bytes: (index: number) => number,
+) => {
+    const degree = Map.groupBy(pairs.flat(), (index) => index);
+    const weight = ([a, b]: SourcePair) =>
+        (degree.get(a)?.length ?? 0) + (degree.get(b)?.length ?? 0);
+    return pairs.toSorted(
         (left, right) =>
             weight(left) - weight(right) ||
             bytes(left[0]) +
@@ -225,25 +241,66 @@ const groupRelatedSources = (
             left[0] - right[0] ||
             left[1] - right[1],
     );
-    // Local union-find state; each group lists its members in source order.
-    const groupOf = indexed.map((_, index) => index);
-    const members = new Map(indexed.map((_, index) => [index, [index]]));
-    for (const [a, b] of ordered) {
-        const left = groupOf[a];
-        const right = groupOf[b];
-        if (left === undefined || right === undefined || left === right)
-            continue;
-        const merged = [
-            ...(members.get(left) ?? []),
-            ...(members.get(right) ?? []),
-        ].toSorted((x, y) => x - y);
-        if (!fits(wholeSlices(merged))) continue;
-        const root = Math.min(left, right);
-        members.set(root, merged);
-        members.delete(Math.max(left, right));
-        for (const index of merged) groupOf[index] = root;
-    }
-    return [...members.values()].toSorted(
+};
+
+/** Union-find over source indexes; each group lists its members in source order. */
+type Grouping = {
+    groupOf: readonly number[];
+    members: ReadonlyMap<number, readonly number[]>;
+};
+
+/** Merges the groups of one pair when the combined group still fits one partition. */
+const mergePair = (
+    grouping: Grouping,
+    [a, b]: SourcePair,
+    fitsGroup: (indexes: readonly number[]) => boolean,
+): Grouping => {
+    const left = grouping.groupOf[a];
+    const right = grouping.groupOf[b];
+    if (left === undefined || right === undefined || left === right)
+        return grouping;
+    const merged = [
+        ...(grouping.members.get(left) ?? []),
+        ...(grouping.members.get(right) ?? []),
+    ].toSorted((x, y) => x - y);
+    if (!fitsGroup(merged)) return grouping;
+    const root = Math.min(left, right);
+    const members = new Map(grouping.members);
+    members.set(root, merged);
+    members.delete(Math.max(left, right));
+    return {
+        groupOf: grouping.groupOf.map((group, index) =>
+            merged.includes(index) ? root : group,
+        ),
+        members,
+    };
+};
+
+/**
+ * Greedily merges related sources into groups that still fit one partition.
+ * Pairs are visited by connection count, then combined size, then identifier,
+ * so grouping is deterministic. A source that cannot fit a partition alone stays
+ * ungrouped.
+ */
+const groupRelatedSources = (
+    indexed: readonly IndexedSource[],
+    affinity: readonly (readonly [string, string])[],
+    fits: (slices: readonly SourceSlice[]) => boolean,
+) => {
+    const fitsGroup = (indexes: readonly number[]) =>
+        fits(slicesFor(indexed, { level: "group", sourceIndexes: indexes }));
+    const fitsAlone = indexed.map((_, index) => fitsGroup([index]));
+    const bytes = (index: number) =>
+        indexed[index]?.byteOffsets.at(-1) ?? Number.MAX_SAFE_INTEGER;
+    const initial: Grouping = {
+        groupOf: indexed.map((_, index) => index),
+        members: new Map(indexed.map((_, index) => [index, [index]])),
+    };
+    const grouping = mergeOrder(
+        relatedPairs(indexed, affinity, fitsAlone),
+        bytes,
+    ).reduce((current, pair) => mergePair(current, pair, fitsGroup), initial);
+    return [...grouping.members.values()].toSorted(
         (left, right) => (left[0] ?? 0) - (right[0] ?? 0),
     );
 };
@@ -271,6 +328,61 @@ const appendSlice = (
     ];
 };
 
+/** Packing progress: the units still to place, the open partition, and the closed ones. */
+type PackingState =
+    | {
+          kind: "packing";
+          queue: readonly Unit[];
+          current: readonly SourceSlice[];
+          partitions: readonly (readonly SourceSlice[])[];
+      }
+    | { kind: "done"; packing: PartitionPacking };
+
+/**
+ * Places the next unit: append it if the open partition still fits; otherwise
+ * close the partition if the unit fits a fresh one; otherwise split the unit.
+ */
+const packStep = (
+    indexed: readonly IndexedSource[],
+    fits: (slices: readonly SourceSlice[]) => boolean,
+    state: Extract<PackingState, { kind: "packing" }>,
+): PackingState => {
+    const [unit, ...rest] = state.queue;
+    if (unit === undefined)
+        return {
+            kind: "done",
+            packing: {
+                status: "packed",
+                partitions:
+                    state.current.length > 0
+                        ? [...state.partitions, state.current]
+                        : state.partitions,
+            },
+        };
+    const slices = slicesFor(indexed, unit);
+    const candidate = slices.reduce(appendSlice, state.current);
+    if (fits(candidate)) return { ...state, queue: rest, current: candidate };
+    // Keep a unit intact when it fits a fresh partition; split it only when
+    // no partition could hold it, filling the current partition first.
+    if (state.current.length > 0 && fits(slices))
+        return {
+            ...state,
+            current: [],
+            partitions: [...state.partitions, state.current],
+        };
+    const refinement = refine(indexed, unit);
+    if (refinement.kind === "split")
+        return { ...state, queue: [...refinement.units, ...rest] };
+    const [slice] = slices;
+    if (slice === undefined)
+        throw new Error("Partition unit has no source slice.");
+    const { content: _content, ...location } = slice;
+    return {
+        kind: "done",
+        packing: { status: "unit-exceeds-budget", unit: location },
+    };
+};
+
 /**
  * Deterministically packs sources into partitions accepted by `fits`.
  * Related sources (`affinity`) are first grouped while the group still fits one
@@ -294,49 +406,28 @@ export const packSourcePartitions = (
     if (new Set(ordered.map(({ id }) => id)).size !== ordered.length)
         throw new Error("Partition sources must have unique identifiers.");
     const indexed = ordered.map(indexSource);
-    const queue: Unit[] = groupRelatedSources(indexed, affinity, fits).map(
+    const queue = groupRelatedSources(indexed, affinity, fits).map(
         (group): Unit =>
             group.length === 1
                 ? wholeUnit(indexed, group[0] ?? 0)
                 : { level: "group", sourceIndexes: group },
     );
-    const partitions: (readonly SourceSlice[])[] = [];
-    let current: readonly SourceSlice[] = [];
-    while (queue.length > 0) {
-        const unit = queue[0];
-        if (unit === undefined)
-            throw new Error("Partition unit queue is inconsistent.");
-        const slices = slicesFor(indexed, unit);
-        const candidate = slices.reduce(appendSlice, current);
-        if (fits(candidate)) {
-            current = candidate;
-            queue.shift();
-            continue;
-        }
-        // Keep a unit intact when it fits a fresh partition; split it only when
-        // no partition could hold it, filling the current partition first.
-        if (current.length > 0 && fits(slices)) {
-            partitions.push(current);
-            current = [];
-            continue;
-        }
-        const smaller = refine(indexed, unit);
-        if (smaller === null) {
-            const [slice] = slices;
-            if (slice === undefined)
-                throw new Error("Partition unit has no source slice.");
-            const { content: _content, ...location } = slice;
-            return { status: "unit-exceeds-budget", unit: location };
-        }
-        queue.splice(0, 1, ...smaller);
-    }
-    if (current.length > 0) partitions.push(current);
-    return { status: "packed", partitions };
+    // Each step is a pure transition; iterating instead of recursing keeps the
+    // stack flat when a large source is refined into thousands of line units.
+    let state: PackingState = {
+        kind: "packing",
+        queue,
+        current: [],
+        partitions: [],
+    };
+    while (state.kind === "packing") state = packStep(indexed, fits, state);
+    return state.packing;
 };
 
 export {
     type CoverageChunk,
     type CoverageSource,
+    checkPartitionCoverage,
     chunkIdFor,
     sliceSourceBytes,
     verifyPartitionCoverage,

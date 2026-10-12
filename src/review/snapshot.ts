@@ -16,13 +16,6 @@ import type {
     ReviewSourceSnapshot,
 } from "@/src/type/review/source.ts";
 
-export {
-    captureAbsoluteFileVersion,
-    capturePathIdentity,
-    captureRootDirectoryIdentity,
-    readWorkingTreeSnapshotFile,
-} from "@/src/review/snapshot/filesystem.ts";
-
 export const hashSnapshotValue = (value: string | Uint8Array) =>
     createHash("sha256").update(value).digest("hex");
 
@@ -76,15 +69,14 @@ export const createReviewSourceSnapshot = (
             compareStrings(left.path, right.path) ||
             compareStrings(left.reason, right.reason),
     );
-    const classifications = new Map<string, number>();
-    for (const item of [...files, ...exclusions]) {
-        classifications.set(
-            item.path,
-            (classifications.get(item.path) ?? 0) + 1,
-        );
-    }
+    const classifications = Map.groupBy(
+        [...files, ...exclusions],
+        (item) => item.path,
+    );
     if (
-        expectedSources.some((path) => classifications.get(path) !== 1) ||
+        expectedSources.some(
+            (path) => classifications.get(path)?.length !== 1,
+        ) ||
         [...classifications.keys()].some(
             (path) => !expectedSources.includes(path),
         )

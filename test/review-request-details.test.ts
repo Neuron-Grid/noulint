@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { runReviewRequest } from "@/src/review/request.ts";
 import {
     createReviewSourceSnapshot,
@@ -14,7 +14,10 @@ import type {
     ReviewFileContext,
     ReviewInput,
 } from "@/src/type/review/source.ts";
-import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
+import {
+    completeReviewAnswers,
+    recordReport,
+} from "@/test/review-test-helpers.ts";
 
 type RequestState = {
     task: string;
@@ -35,13 +38,6 @@ type RequestHandler = (
     request: RequestPayload,
     requestIndex: number,
 ) => Response | Promise<Response>;
-
-type ConsoleOutput = {
-    all: string[];
-    log: string[];
-    warn: string[];
-    error: string[];
-};
 
 const API_KEY = "review-details-test-api-key";
 const API_URL = "https://api.typesafe.ai";
@@ -152,31 +148,14 @@ const runWithCapturedConsole = async (
     details: ReviewDetailLimit,
     fetch: Fetch,
 ) => {
-    const output: ConsoleOutput = { all: [], log: [], warn: [], error: [] };
-    const capture = (channel: keyof Omit<ConsoleOutput, "all">) =>
-        spyOn(console, channel).mockImplementation((message) => {
-            const line = String(message);
-            output[channel].push(line);
-            output.all.push(line);
-        });
-    const log = capture("log");
-    const warn = capture("warn");
-    const error = capture("error");
-
-    try {
-        const outcome = await runReviewRequest({
-            input,
-            details,
-            apiKey: API_KEY,
-            apiUrl: API_URL,
-            fetch,
-        });
-        return { outcome, output };
-    } finally {
-        log.mockRestore();
-        warn.mockRestore();
-        error.mockRestore();
-    }
+    const recorded = recordReport();
+    const outcome = await runReviewRequest(
+        { input, details, apiKey: API_KEY, apiUrl: API_URL, fetch },
+        undefined,
+        undefined,
+        recorded.output,
+    );
+    return { outcome, output: recorded.report };
 };
 
 test("selects highest-probability detail targets while retaining complete project context", async () => {

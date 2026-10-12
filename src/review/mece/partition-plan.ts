@@ -1,5 +1,9 @@
 import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
-import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
+import {
+    type AuditContextPolicy,
+    type AuditRuleDefinition,
+    contextPolicyFor,
+} from "@/src/review/audit-rules.ts";
 import type { ContextPlan } from "@/src/review/context-plan.ts";
 import {
     extractSourceDependencies,
@@ -12,19 +16,13 @@ import {
     type SourceSlice,
     verifyPartitionCoverage,
 } from "@/src/review/partition.ts";
-import {
-    type AuditContextAnchor,
-    type AuditContextPolicy,
-    type AuditRuleDefinition,
-    contextPolicyFor,
-} from "@/src/review/rules.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
     SystemOneProviderModelBinding,
-    SystemOneQuestion,
     SystemOneRequest,
 } from "@/src/type/review/system-one.ts";
 import { sortedUnique } from "./identifiers.ts";
+import { assignmentsFor } from "./partition-assignments.ts";
 import {
     buildPartitionState,
     chunkFromSlice,
@@ -41,14 +39,20 @@ import {
     dependenciesWithin,
     dependencyCoverageFor,
 } from "./partition-dependencies.ts";
+import {
+    fitsWith,
+    isPartitionable,
+    type QuestionEntry,
+    questionEntry,
+    sizingQuestions,
+} from "./partition-sizing.ts";
 import type { SourceManifest } from "./source-manifest.ts";
 
-/** Budget reasons that a smaller line-aligned context can resolve; other admission failures cannot. */
-export const PARTITIONABLE_BUDGET_REASONS: readonly string[] = [
-    "body-limit",
-    "input-byte-budget",
-    "state-plus-longest-question-budget",
-];
+export {
+    assignedPartitionIds,
+    assignmentsFor,
+} from "./partition-assignments.ts";
+export { PARTITIONABLE_BUDGET_REASONS } from "./partition-sizing.ts";
 
 /** Explicit fail-closed reasons when partitioning cannot produce an admissible plan. */
 export const PARTITION_FAILURE_REASONS = {
@@ -125,8 +129,6 @@ export type PlannedContextPartitions = {
     states: readonly SystemOneRequest["state"][];
 };
 
-type QuestionEntry = readonly [string, SystemOneQuestion];
-
 /** Expected source identities come from the snapshot manifest, not from the packer. */
 export const coverageSourcesFor = (
     sourceManifest: SourceManifest,
@@ -151,132 +153,6 @@ export const coverageSourcesFor = (
             mode: pinnedSourceIds.includes(sourceId) ? "pinned" : "partitioned",
         };
     });
-
-/**
- * Assigns each anchored obligation to the partitions whose chunks contain an
- * anchored line. If no partition holds an anchor (for example, a deleted file
- * visible only in a pinned diff), the obligation is asked in every partition.
- */
-export const assignmentsFor = (
-    contexts: readonly Pick<ContextPlan, "obligationId" | "ruleId">[],
-    partitions: readonly Pick<ContextPartition, "id" | "chunks">[],
-    ruleFor: (ruleId: string) => RuleContext,
-): ContextPartitionAssignment[] =>
-    contexts
-        .flatMap(({ obligationId, ruleId }) => {
-            const anchors: readonly AuditContextAnchor[] =
-                ruleFor(ruleId).contextAnchors ?? [];
-            if (anchors.length === 0) return [];
-            const holding = partitions
-                .filter(({ chunks }) =>
-                    anchors.some((anchor) =>
-                        chunks.some(
-                            (chunk) =>
-                                chunk.path === anchor.path &&
-                                chunk.byteLength > 0 &&
-                                chunk.startLine <= anchor.endLine &&
-                                anchor.startLine <= chunk.endLine,
-                        ),
-                    ),
-                )
-                .map(({ id }) => id);
-            return [
-                {
-                    obligationId,
-                    partitionIds:
-                        holding.length > 0
-                            ? holding
-                            : partitions.map(({ id }) => id),
-                },
-            ];
-        })
-        .toSorted((left, right) =>
-            compareStrings(left.obligationId, right.obligationId),
-        );
-
-/** The partitions in which one obligation is asked. */
-export const assignedPartitionIds = (
-    partitionPlan: Pick<ContextPartitionPlan, "assignments" | "partitions">,
-    obligationId: string,
-) =>
-    partitionPlan.assignments.find(
-        (assignment) => assignment.obligationId === obligationId,
-    )?.partitionIds ?? partitionPlan.partitions.map(({ id }) => id);
-
-const questionEntry = (contextPlan: ContextPlan): QuestionEntry => {
-    const question = contextPlan.request.questions[contextPlan.questionId];
-    if (question === undefined)
-        throw new Error(`MECE question ${contextPlan.questionId} is missing.`);
-    return [contextPlan.questionId, question];
-};
-
-const fitsWith = (
-    state: SystemOneRequest["state"],
-    questions: readonly QuestionEntry[],
-    binding: SystemOneProviderModelBinding,
-) =>
-    questions.every(
-        ([id, question]) =>
-            assessSystemOneRequestBudget(
-                { state, questions: { [id]: question } },
-                binding,
-            ).admitted,
-    );
-
-/**
- * Selects the questions with the largest per-question budget contribution.
- * Each budget metric is state size plus a question-only term, so these questions
- * bound every other single-question request against the same partition state.
- */
-const sizingQuestions = (
-    contexts: readonly ContextPlan[],
-    baseState: SystemOneRequest["state"],
-    binding: SystemOneProviderModelBinding,
-) => {
-    const assessed = contexts.map((contextPlan) => {
-        const entry = questionEntry(contextPlan);
-        const budget = assessSystemOneRequestBudget(
-            { state: baseState, questions: { [entry[0]]: entry[1] } },
-            binding,
-        );
-        return { entry, budget };
-    });
-    const largest = (
-        metric: (budget: (typeof assessed)[number]["budget"]) => number,
-    ) =>
-        assessed.reduce((best, item) =>
-            metric(item.budget) > metric(best.budget) ||
-            (metric(item.budget) === metric(best.budget) &&
-                compareStrings(item.entry[0], best.entry[0]) < 0)
-                ? item
-                : best,
-        ).entry;
-    const selected = [
-        largest(({ inputBytes }) => inputBytes),
-        largest(({ requestBytes }) => requestBytes),
-        largest(
-            ({ statePlusLongestQuestionBytes }) =>
-                statePlusLongestQuestionBytes,
-        ),
-    ];
-    return [
-        ...new Map(selected.map((entry) => [entry[0], entry])).values(),
-    ].toSorted(([left], [right]) => compareStrings(left, right));
-};
-
-const isPartitionable = (
-    contextPlan: ContextPlan,
-    policy: AuditContextPolicy,
-) =>
-    policy === "source-partitions" &&
-    !contextPlan.capability.admitted &&
-    contextPlan.missingSources.length === 0 &&
-    contextPlan.dependencyRelations.length === 0 &&
-    contextPlan.byteCoverage.complete &&
-    contextPlan.capability.reasons.length > 0 &&
-    contextPlan.capability.reasons.every((reason) =>
-        PARTITIONABLE_BUDGET_REASONS.includes(reason),
-    );
 
 export const partitionIdFor = (
     obligationIds: readonly string[],
@@ -539,6 +415,19 @@ const packedGroupPlan = (
           );
 };
 
+/** The file sources a partitioned group splits; a pinned diff is never partitioned. */
+const partitionedSourcesFor = (
+    contextPlan: ContextPlan,
+    planning: PartitionPlanning,
+): PartitionSource[] =>
+    contextPlan.sourceIds
+        .filter((sourceId) => sourceId !== "diff")
+        .map((sourceId) => ({
+            id: sourceId,
+            path: pathOf(sourceId),
+            content: contentOf(planning.contents, sourceId),
+        }));
+
 /**
  * Plans one delivery group. A group that is not partitionable stays whole.
  * Otherwise contexts whose question cannot fit even an empty partition stay
@@ -555,13 +444,7 @@ const planDeliveryGroup = (
             wholeGroupPlan(group, planning, policy, groupReasons(group, [])),
         ];
     }
-    const partitionedSources: PartitionSource[] = first.sourceIds
-        .filter((sourceId) => sourceId !== "diff")
-        .map((sourceId) => ({
-            id: sourceId,
-            path: pathOf(sourceId),
-            content: contentOf(planning.contents, sourceId),
-        }));
+    const partitionedSources = partitionedSourcesFor(first, planning);
     const baseState = buildPartitionState(
         planning.input,
         [],

@@ -43,53 +43,60 @@ const usageFromResponseBody = (
     }
 };
 
-/**
- * Wraps fetch so each request logs only whitelisted counters and adds its usage
- * to this meter's totals. Never prints URL, headers or body.
- */
-const createUsageMeter = (model: ClefModel) => {
-    const totals = {
-        requests: 0,
-        knownUsageRequests: 0,
-        inputTokens: 0,
-        outputTokens: 0,
+type Emit = (line: string) => void;
+
+type MeteredRequest = { request: number; usage: HostedUsage | undefined };
+
+/** Totals over the metered requests; a request without parsed usage is counted as unknown. */
+const meterSummary = (requests: readonly MeteredRequest[]) => {
+    const known = requests.flatMap(({ usage }) =>
+        usage === undefined ? [] : [usage],
+    );
+    return {
+        requests: requests.length,
+        knownUsageRequests: known.length,
+        unknownUsageRequests: requests.length - known.length,
+        inputTokens: known.reduce((sum, usage) => sum + usage.input_tokens, 0),
+        outputTokens: known.reduce(
+            (sum, usage) => sum + usage.output_tokens,
+            0,
+        ),
     };
+};
+
+/**
+ * Wraps the transport so each request emits only whitelisted counters and is
+ * recorded for the meter's totals. Never emits URL, headers or body.
+ */
+const createUsageMeter = (
+    model: ClefModel,
+    transport: Fetch,
+    now: () => number,
+    emit: Emit,
+) => {
+    const metered: MeteredRequest[] = [];
     const fetchWithMeter: Fetch = async (url, init) => {
-        totals.requests += 1;
-        const request = totals.requests;
-        const start = performance.now();
-        const response = await fetch(url, init);
+        const request = metered.length + 1;
+        const start = now();
+        const response = await transport(url, init);
         const usage = usageFromResponseBody(
             response.ok,
             await response.clone().text(),
             model,
         );
-        if (usage !== undefined) {
-            totals.knownUsageRequests += 1;
-            totals.inputTokens += usage.input_tokens;
-            totals.outputTokens += usage.output_tokens;
-        }
-        console.log(
+        metered.push({ request, usage });
+        emit(
             JSON.stringify({
                 request,
                 model,
                 status: response.status,
                 usage,
-                elapsedMs: Math.round(performance.now() - start),
+                elapsedMs: Math.round(now() - start),
             }),
         );
         return response;
     };
-    return {
-        fetch: fetchWithMeter,
-        summary: () => ({
-            requests: totals.requests,
-            knownUsageRequests: totals.knownUsageRequests,
-            unknownUsageRequests: totals.requests - totals.knownUsageRequests,
-            inputTokens: totals.inputTokens,
-            outputTokens: totals.outputTokens,
-        }),
-    };
+    return { fetch: fetchWithMeter, summary: () => meterSummary(metered) };
 };
 
 const QUESTIONS = {
@@ -101,95 +108,127 @@ const QUESTIONS = {
 };
 const SOURCE = "export const add = (a: number, b: number) => a + b;\n";
 
-const printDiagnostic = (
+const diagnosticReport = (
     model: ClefModel,
     caseName: string,
     diagnostic: Awaited<ReturnType<DiagnosticEvaluator>>,
-) => {
-    console.log(
-        JSON.stringify({
-            model,
-            case: caseName,
-            outcome: "not-proven-diagnostic",
-            kind: diagnostic.kind,
-            completeness: diagnostic.completeness,
-            hashes: diagnostic.telemetry.hashes,
-            observedCounterPlateau: diagnostic.telemetry.observedCounterPlateau,
-            usage: diagnostic.telemetry.usage,
-        }),
-    );
-};
+) =>
+    JSON.stringify({
+        model,
+        case: caseName,
+        outcome: "not-proven-diagnostic",
+        kind: diagnostic.kind,
+        completeness: diagnostic.completeness,
+        hashes: diagnostic.telemetry.hashes,
+        observedCounterPlateau: diagnostic.telemetry.observedCounterPlateau,
+        usage: diagnostic.telemetry.usage,
+    });
 
 /** Only checks whether this exact actual-input request receives HTTP 413. */
 const runOverflowCase = async (
     evaluate: DiagnosticEvaluator,
     model: ClefModel,
 ) => {
-    try {
-        await evaluate({ state: "0 ".repeat(262144), questions: QUESTIONS });
-    } catch (error) {
-        if (!(error instanceof InputLimitError)) throw error;
-        console.log(
-            JSON.stringify({
-                model,
-                case: "large-actual-input",
-                outcome: "http-413-observed",
-            }),
-        );
-        return;
-    }
-    throw new Error(
-        "The large diagnostic input did not receive HTTP 413; no context limit was established.",
+    const outcome = await evaluate({
+        state: "0 ".repeat(262144),
+        questions: QUESTIONS,
+    }).then(
+        () => ({ rejected: false as const }),
+        (error: unknown) => ({ rejected: true as const, error }),
     );
+    if (!outcome.rejected)
+        throw new Error(
+            "The large diagnostic input did not receive HTTP 413; no context limit was established.",
+        );
+    if (!(outcome.error instanceof InputLimitError)) throw outcome.error;
+    return JSON.stringify({
+        model,
+        case: "large-actual-input",
+        outcome: "http-413-observed",
+    });
 };
 
 const runDiagnostics = async (
     evaluate: DiagnosticEvaluator,
     model: ClefModel,
     extra: HostedCase | undefined,
+    emit: Emit,
 ) => {
-    printDiagnostic(
-        model,
-        "normal",
-        await evaluate({ state: SOURCE, questions: QUESTIONS }),
+    emit(
+        diagnosticReport(
+            model,
+            "normal",
+            await evaluate({ state: SOURCE, questions: QUESTIONS }),
+        ),
     );
     if (extra === "--cache") {
-        printDiagnostic(
-            model,
-            "cached-medium",
-            await evaluate({ state: SOURCE.repeat(80), questions: QUESTIONS }),
+        emit(
+            diagnosticReport(
+                model,
+                "cached-medium",
+                await evaluate({
+                    state: SOURCE.repeat(80),
+                    questions: QUESTIONS,
+                }),
+            ),
         );
     }
-    if (extra === "--overflow") await runOverflowCase(evaluate, model);
+    if (extra === "--overflow") emit(await runOverflowCase(evaluate, model));
 };
 
-const { model, extra } = parseArguments(process.argv.slice(2));
-const accountId = process.env["CLOUDFLARE_ACCOUNT_ID"];
-const apiToken = process.env["CLOUDFLARE_API_TOKEN"];
-if (!accountId || !apiToken)
-    throw new Error("Cloudflare credentials are required.");
+/**
+ * Entrypoint: reads arguments, credentials, transport, clock, and output only
+ * from its parameters, and returns the process exit code.
+ */
+const main = async (
+    args: readonly string[],
+    environment: NodeJS.ProcessEnv,
+    transport: Fetch,
+    now: () => number,
+    output: { log: Emit; error: Emit },
+) => {
+    const { model, extra } = parseArguments(args);
+    const accountId = environment["CLOUDFLARE_ACCOUNT_ID"];
+    const apiToken = environment["CLOUDFLARE_API_TOKEN"];
+    if (!accountId || !apiToken)
+        throw new Error("Cloudflare credentials are required.");
+    const meter = createUsageMeter(model, transport, now, output.log);
+    const evaluate = createClefUsageDiagnostics({
+        accountId,
+        apiToken,
+        model,
+        fetch: meter.fetch,
+    });
+    try {
+        await runDiagnostics(evaluate, model, extra, output.log);
+        return 0;
+    } catch (error) {
+        output.error(
+            JSON.stringify({
+                model,
+                outcome: "not-proven-diagnostic-failed",
+                failure:
+                    error instanceof InputLimitError
+                        ? "actual-http-413"
+                        : "diagnostic-failure",
+            }),
+        );
+        return 2;
+    } finally {
+        output.log(JSON.stringify({ model, ...meter.summary() }));
+    }
+};
 
-const meter = createUsageMeter(model);
-const evaluate = createClefUsageDiagnostics({
-    accountId,
-    apiToken,
-    model,
-    fetch: meter.fetch,
-});
-try {
-    await runDiagnostics(evaluate, model, extra);
-} catch (error) {
-    console.error(
-        JSON.stringify({
-            model,
-            outcome: "not-proven-diagnostic-failed",
-            failure:
-                error instanceof InputLimitError
-                    ? "actual-http-413"
-                    : "diagnostic-failure",
-        }),
+if (import.meta.main) {
+    const exitCode = await main(
+        process.argv.slice(2),
+        process.env,
+        (url, init) => fetch(url, init),
+        () => performance.now(),
+        {
+            log: (line) => console.log(line),
+            error: (line) => console.error(line),
+        },
     );
-    process.exitCode = 2;
-} finally {
-    console.log(JSON.stringify({ model, ...meter.summary() }));
+    if (exitCode !== 0) process.exitCode = exitCode;
 }

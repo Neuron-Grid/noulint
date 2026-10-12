@@ -19,6 +19,7 @@ import {
     type SourceStrategy,
     withoutIgnored,
 } from "@/src/review/source/collection-pass.ts";
+import { snapshotExclusions } from "@/src/review/source/exclusions.ts";
 import {
     captureGitIndex,
     collectUnanchoredDiffPaths,
@@ -27,9 +28,8 @@ import {
 import {
     directoriesFor,
     identityCaptureFor,
-    snapshotExclusions,
-    sourceStrategies,
-} from "@/src/review/source/inventory.ts";
+} from "@/src/review/source/path-states.ts";
+import { sourceStrategies } from "@/src/review/source/strategies.ts";
 import type { SourcePaths } from "@/src/type/git.ts";
 import type {
     ReviewInput,

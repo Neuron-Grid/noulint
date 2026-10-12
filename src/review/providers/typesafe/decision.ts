@@ -1,5 +1,6 @@
 import { APIError, APITimeoutError, TypeSafeClient } from "@typesafe-ai/sdk";
 import { resolveApiUrl } from "@/src/config/api-config.ts";
+import { settle } from "@/src/review/async.ts";
 import { validateDecisionResponse } from "@/src/review/decision.ts";
 import {
     InputLimitError,
@@ -12,10 +13,98 @@ import type {
     TypeSafeClientOptions,
 } from "@/src/type/review/request.ts";
 import type { ReviewUsageObservation } from "@/src/type/review/response.ts";
+import { globalFetch } from "../system-one/http.ts";
 import { isTokenLimitPayload } from "./input-limit.ts";
 
 const isTokenLimitError = (error: unknown) =>
     error instanceof APIError && isTokenLimitPayload(error.status, error.body);
+
+/** An attempt's start, or the HTTP status that completed it. */
+type AttemptEvent =
+    | { kind: "started"; stage: string }
+    | { kind: "completed"; stage: string; status: number };
+
+/**
+ * A transport for the SDK that logs every attempt's start before it is sent
+ * and its status when a response arrives.
+ */
+const recordingFetch =
+    (requestFetch: Fetch, events: AttemptEvent[]): Fetch =>
+    async (request, init) => {
+        const stage = `typesafe-attempt-${
+            events.filter(({ kind }) => kind === "started").length + 1
+        }`;
+        events.push({ kind: "started", stage });
+        const result = await requestFetch(request, {
+            ...init,
+            redirect: "error",
+        });
+        events.push({ kind: "completed", stage, status: result.status });
+        return result;
+    };
+
+const completedStatus = (events: readonly AttemptEvent[], stage: string) =>
+    events.flatMap((event) =>
+        event.kind === "completed" && event.stage === stage
+            ? [event.status]
+            : [],
+    )[0] ?? 0;
+
+/** One observation per started attempt; an attempt that never completed has status 0. */
+const attemptsFrom = (
+    events: readonly AttemptEvent[],
+): ReviewUsageObservation[] =>
+    events.flatMap((event) =>
+        event.kind === "started"
+            ? [
+                  {
+                      stage: event.stage,
+                      kind: "integrity" as const,
+                      status: completedStatus(events, event.stage),
+                  },
+              ]
+            : [],
+    );
+
+/** The sanitized failure for an SDK error, carrying every recorded attempt. */
+const sdkFailure = (
+    error: unknown,
+    usage: readonly ReviewUsageObservation[],
+) => {
+    if (isTokenLimitError(error)) return new InputLimitError(usage);
+    if (error instanceof APITimeoutError)
+        return new ProviderUsageError(
+            "TypeSafe request timed out. Raw error details are omitted.",
+            usage,
+        );
+    if (error instanceof APIError)
+        return new ProviderUsageError(
+            `TypeSafe request failed (HTTP ${error.status}). Raw error details are omitted.`,
+            usage,
+        );
+    return new ProviderUsageError(
+        "TypeSafe request failed. Raw error details are omitted.",
+        usage,
+    );
+};
+
+/** Validates the SDK response; a validation failure keeps its message and the attempts. */
+const validatedResponse = (
+    response: unknown,
+    expectedIds: readonly string[],
+    attempts: readonly ReviewUsageObservation[],
+) => {
+    try {
+        return validateDecisionResponse(response, expectedIds);
+    } catch (error) {
+        throw new ProviderUsageError(
+            error instanceof Error
+                ? error.message
+                : "TypeSafe response validation failed. Raw provider response details are omitted.",
+            [...attempts],
+        );
+    }
+};
 
 /**
  * Creates the TypeSafe evaluator with SDK retry/timeout defaults and no SDK logging.
@@ -29,77 +118,31 @@ export const createTypeSafeEvaluator = ({
     fetch,
 }: TypeSafeClientOptions) => {
     const baseURL = resolveApiUrl(apiUrl);
-    const requestFetch: Fetch =
-        fetch ?? ((input, init) => globalThis.fetch(input, init));
+    const requestFetch: Fetch = fetch ?? globalFetch;
 
     const evaluate: EvaluateDecision = async (input) => {
-        const expectedIds = Object.keys(input.questions);
-        const attempts: ReviewUsageObservation[] = [];
-        let response: unknown;
-        try {
-            const client = new TypeSafeClient({
+        const events: AttemptEvent[] = [];
+        const sent = await settle(() =>
+            new TypeSafeClient({
                 apiKey,
                 baseURL,
                 defaultModel: "jev-latest",
-                fetch: async (request, init) => {
-                    const stage = `typesafe-attempt-${attempts.length + 1}`;
-                    const attemptIndex = attempts.length;
-                    attempts.push({ stage, kind: "integrity", status: 0 });
-                    const result = await requestFetch(request, {
-                        ...init,
-                        redirect: "error",
-                    });
-                    attempts[attemptIndex] = {
-                        stage,
-                        kind: "integrity",
-                        status: result.status,
-                    };
-                    return result;
-                },
+                fetch: recordingFetch(requestFetch, events),
                 logLevel: "off",
-            });
-            response = await client.systemOne({
-                state: input.state,
-                questions: input.questions,
-            });
-        } catch (error) {
-            const usage = [...attempts];
-            if (isTokenLimitError(error)) {
-                throw new InputLimitError(usage);
-            }
-            if (error instanceof APITimeoutError) {
-                throw new ProviderUsageError(
-                    "TypeSafe request timed out. Raw error details are omitted.",
-                    usage,
-                );
-            }
-            if (error instanceof APIError) {
-                throw new ProviderUsageError(
-                    `TypeSafe request failed (HTTP ${error.status}). Raw error details are omitted.`,
-                    usage,
-                );
-            }
-            throw new ProviderUsageError(
-                "TypeSafe request failed. Raw error details are omitted.",
-                usage,
-            );
-        }
-
+            }).systemOne({ state: input.state, questions: input.questions }),
+        );
+        const attempts = attemptsFrom(events);
+        if (!sent.ok) throw sdkFailure(sent.error, attempts);
         if (attempts.length === 0) {
             throw new ProviderUsageError(
                 "TypeSafe response completed without an observed HTTP request.",
             );
         }
-        let result: ReturnType<typeof validateDecisionResponse>;
-        try {
-            result = validateDecisionResponse(response, expectedIds);
-        } catch (error) {
-            const message =
-                error instanceof Error
-                    ? error.message
-                    : "TypeSafe response validation failed. Raw provider response details are omitted.";
-            throw new ProviderUsageError(message, [...attempts]);
-        }
+        const result = validatedResponse(
+            sent.value,
+            Object.keys(input.questions),
+            attempts,
+        );
         return {
             ...result,
             usageBreakdown: reviewUsageForObservations([
