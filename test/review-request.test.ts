@@ -112,7 +112,7 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
         "https://api.typesafe.ai/v1/systemone",
         "https://api.typesafe.ai/v1/systemone",
     ]);
-    expect(requestModels).toEqual(["jev-1.13.0", "jev-1.13.0"]);
+    expect(requestModels).toEqual(["jev-latest", "jev-latest"]);
     expect(JSON.stringify(failed)).not.toContain(apiKey);
     expect(output.join("\n")).not.toContain(apiKey);
 });
@@ -291,7 +291,7 @@ test("custom HTTPS endpoint uses its key and preserves the SDK path and model", 
 
     expect(requestUrls).toEqual(["https://127.0.0.1:8443/proxy/v1/systemone"]);
     expect(authorizationHeaders).toEqual([`Bearer ${apiKey}`]);
-    expect(requestModels).toEqual(["jev-1.13.0"]);
+    expect(requestModels).toEqual(["jev-latest"]);
     expect(redirects).toEqual(["error"]);
     expect(JSON.stringify(failed)).not.toContain(apiKey);
     expect(output.join("\n")).not.toContain(apiKey);

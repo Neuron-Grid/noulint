@@ -16,6 +16,8 @@ type ProviderCase = {
     providerId: "typesafe" | "cloudflare";
     modelId: SystemOneModelId;
     requestedModel: string;
+    /** The model name a live response reports; a moving alias resolves to a concrete version. */
+    reportedModel: string;
     createProvider: (fetch: Fetch) => SystemOneProvider;
     createBoundProvider: (
         binding: SystemOneProviderModelBinding,
@@ -28,7 +30,8 @@ export const providerCases: readonly ProviderCase[] = [
         name: "Jev",
         providerId: "typesafe",
         modelId: "jev",
-        requestedModel: "jev-1.13.0",
+        requestedModel: "jev-latest",
+        reportedModel: "jev-1.13.0",
         createProvider: (fetch) =>
             createSystemOneProvider({
                 provider: { name: "typesafe", apiKey: "typesafe-test-key" },
@@ -46,6 +49,7 @@ export const providerCases: readonly ProviderCase[] = [
         providerId: "cloudflare",
         modelId: "clef",
         requestedModel: "clef",
+        reportedModel: "clef",
         createProvider: (fetch) =>
             createSystemOneProvider({
                 provider: {
@@ -70,6 +74,7 @@ export const providerCases: readonly ProviderCase[] = [
         providerId: "cloudflare",
         modelId: "clef-flash",
         requestedModel: "clef-flash",
+        reportedModel: "clef-flash",
         createProvider: (fetch) =>
             createSystemOneProvider({
                 provider: {
@@ -162,7 +167,7 @@ export const answersForWire = (providerCase: ProviderCase) => {
 export const makeRawResult = (
     providerCase: ProviderCase,
     rawAnswers = JSON.stringify(answersForWire(providerCase)),
-    model = providerCase.requestedModel,
+    model = providerCase.reportedModel,
 ) =>
     `{"model":${JSON.stringify(model)},"answers":${rawAnswers},"usage":{"input_tokens":17,"output_tokens":5}}`;
 

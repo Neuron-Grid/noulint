@@ -25,6 +25,7 @@ export type {
     AuditEvaluationEvidence,
     MeceFailureCode,
 } from "@/src/review/mece/evaluation-evidence.ts";
+export { reportedModelOf } from "@/src/review/mece/evaluation-evidence.ts";
 export { createMeceFailureReport } from "@/src/review/mece/failure-report.ts";
 export type {
     ContextPartition,

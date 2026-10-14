@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import { nodeCertificateFilesystem } from "@/src/review/certificate/node-filesystem.ts";
 import {
     type CertificateFilesystem,
@@ -18,6 +17,7 @@ import {
 import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/providers/system-one/catalog.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type { SystemOneResult } from "@/src/type/review/system-one.ts";
+import { reportedModelFor } from "./system-one-model-helpers.ts";
 
 const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
 
@@ -46,7 +46,7 @@ const createCertificate = () => {
             providerId: plan.binding.providerId,
             modelId: plan.binding.modelId,
             requestedModel: plan.binding.requestModel,
-            reportedModel: plan.binding.responseModel,
+            reportedModel: reportedModelFor(plan.binding.responseModel),
             capabilityVersion: plan.binding.capabilities.capabilityVersion,
             questionIds: Object.keys(request.request.questions),
             answers: Object.fromEntries(

@@ -1,6 +1,7 @@
 import { classify } from "@/src/review/analysis.ts";
 import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
 import { deepFreeze } from "@/src/review/immutable.ts";
+import { acceptsReportedModel } from "@/src/review/system-one-response-model.ts";
 import { summarizeSystemOneUsage } from "@/src/review/system-one-usage.ts";
 import {
     type AuditEvaluation,
@@ -106,7 +107,10 @@ const answeredLifecycleIsValid = (
         evaluation.probability >= 0 &&
         evaluation.probability <= 1 &&
         evaluation.status === classify(evaluation.probability) &&
-        evaluation.evidence.reportedModel === plan.binding.responseModel &&
+        acceptsReportedModel(
+            plan.binding.responseModel,
+            evaluation.evidence.reportedModel,
+        ) &&
         usage.length > 0 &&
         usage.some(({ outcome }) => outcome === "succeeded")
     );

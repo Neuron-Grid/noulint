@@ -12,7 +12,7 @@
 4. README.mdとREADME-ja.md: CLI、送信内容、provider readiness
 
 現在のprovider model:
-- TypeSafe / Jev `1.13.0`が既定bindingです。eligibilityは`baseline`、2026-10-11のfull-repository self-auditに基づき、利用者の判断でvalidationを`self-audited`（certificate readinessは`ready`）へ昇格しました。これはbindingのreadinessであり、Noulint coreの本番承認ではありません。
+- TypeSafe / Jev `jev-latest`が既定bindingです。eligibilityは`baseline`、2026-10-11の`jev-1.13.0`に対するfull-repository self-auditに基づき、利用者の判断でvalidationを`self-audited`（certificate readinessは`ready`）へ昇格しました。`jev-latest`は現在別のバージョンを指している可能性があります。これはbindingのreadinessであり、Noulint coreの本番承認ではありません。
 - Cloudflare / ClefとClef-flashは`experimental-opt-in`です。CLIでは`--experimental-provider`を指定します。Hosted input coverageは証明されていません。
 - provider、model、provider/model bindingを別identityとして扱います。新providerを追加する場合はcanonical `SystemOneProvider` adapterとcapability dataの内側に置きます。
 - 通常のprovider registry経路は追加calibration probeを送りません。`createClefUsageDiagnostics`と`createClefUsageDiagnosticsEvaluator`は`{ kind: "usage-diagnostic", completeness: "not-proven", observedResult, telemetry }`を返し、normal `ReviewResult`やverified evidenceではありません。`scripts/verify-clef-hosted.ts`は`not-proven-diagnostic`を出力します。日付付きHosted測定は履歴として区別します。

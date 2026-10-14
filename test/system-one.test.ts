@@ -166,7 +166,7 @@ for (const providerCase of providerCases) {
         expect(result.providerId).toBe(providerCase.providerId);
         expect(result.modelId).toBe(providerCase.modelId);
         expect(result.requestedModel).toBe(providerCase.requestedModel);
-        expect(result.reportedModel).toBe(providerCase.requestedModel);
+        expect(result.reportedModel).toBe(providerCase.reportedModel);
         expect(result.capabilityVersion).toBe("system-one-capabilities-v1");
         expect(result.answers).toEqual(answers);
         expect(result.context.audit?.contextPlanIds).toEqual([

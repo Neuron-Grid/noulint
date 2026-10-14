@@ -10,6 +10,7 @@ import type {
     ReviewInput,
 } from "@/src/type/review/source.ts";
 import type { SystemOneResult } from "@/src/type/review/system-one.ts";
+import { reportedModelFor } from "./system-one-model-helpers.ts";
 
 export const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
 
@@ -83,7 +84,7 @@ export const createResult = (
     providerId: plan.binding.providerId,
     modelId: plan.binding.modelId,
     requestedModel: plan.binding.requestModel,
-    reportedModel: plan.binding.responseModel,
+    reportedModel: reportedModelFor(plan.binding.responseModel),
     capabilityVersion: plan.binding.capabilities.capabilityVersion,
     questionIds: Object.keys(plannedRequest.request.questions),
     answers: Object.fromEntries(

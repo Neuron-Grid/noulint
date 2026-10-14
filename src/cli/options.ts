@@ -29,7 +29,7 @@ Options:
   -h, --help        Show this help
   --version         Show the Noulint version
 
-By default, use TYPESAFE_API_KEY with https://api.typesafe.ai (pinned jev-1.13.0).
+By default, use TYPESAFE_API_KEY with https://api.typesafe.ai (jev-latest).
 To change the endpoint, set NOULINT_API_URL (HTTPS base URL) and NOULINT_API_KEY.
 Custom endpoints must support the TypeSafe API; redirects are not followed.
 NOULINT_PROVIDER selects typesafe (default) or cloudflare; credentials never select it.

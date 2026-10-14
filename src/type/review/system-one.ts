@@ -164,11 +164,17 @@ export type ModelCapabilities = {
     };
 };
 
+/** Which provider-reported model names a binding accepts for its requests. */
+export type SystemOneResponseModelRule =
+    | { match: "exact"; model: string }
+    /** Accepts any nonempty name after the prefix, e.g. versions behind a moving alias. */
+    | { match: "prefix"; prefix: string };
+
 export type SystemOneProviderModelBinding = {
     providerId: SystemOneProviderId;
     modelId: SystemOneModelId;
     requestModel: string;
-    responseModel: string;
+    responseModel: SystemOneResponseModelRule;
     catalogModel?: string;
     questionIdStrategy: "preserve" | "sequential";
     capabilities: ModelCapabilities;

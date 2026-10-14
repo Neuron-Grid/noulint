@@ -2,6 +2,7 @@ import { classify } from "@/src/review/analysis.ts";
 import { hashJson } from "@/src/review/audit/value.ts";
 import { deepFreeze } from "@/src/review/immutable.ts";
 import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
+import { acceptsReportedModel } from "@/src/review/system-one-response-model.ts";
 import type {
     SystemOneAnswer,
     SystemOneEvaluationContext,
@@ -189,7 +190,7 @@ const resultIdentityMatches = (
     result.providerId === plan.binding.providerId &&
     result.modelId === plan.binding.modelId &&
     result.requestedModel === plan.binding.requestModel &&
-    result.reportedModel === plan.binding.responseModel &&
+    acceptsReportedModel(plan.binding.responseModel, result.reportedModel) &&
     result.capabilityVersion === plan.binding.capabilities.capabilityVersion &&
     result.context.evaluationId === plannedRequest.id &&
     result.context.modelId === plan.binding.modelId &&

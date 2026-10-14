@@ -107,7 +107,7 @@ for (const apiUrl of [undefined, "https://proxy.example/review/"]) {
             "Bearer fixture-key",
         );
         expect(JSON.parse(String(init?.body))).toEqual({
-            model: "jev-1.13.0",
+            model: "jev-latest",
             state: "The sky is blue.",
             questions: {
                 "rule:c1": { type: "noul", instructions: "Is the sky green?" },

@@ -6,7 +6,7 @@
 
 | Provider / model | 選択 | Readiness |
 | --- | --- | --- |
-| TypeSafe / Jev `1.13.0` | 既定 | `baseline`。2026-10-11のfull-repository self-auditにより`self-audited`、certificate readinessは`ready`。これはbindingのreadinessで、Noulint coreの本番承認とは別。 |
+| TypeSafe / Jev `jev-latest` | 既定 | `baseline`。2026-10-11の`jev-1.13.0`に対するfull-repository self-auditにより`self-audited`、certificate readinessは`ready`。`jev-latest`は現在別のバージョンを指している可能性がある。これはbindingのreadinessで、Noulint coreの本番承認とは別。 |
 | Cloudflare / Clef | `NOULINT_PROVIDER=cloudflare` | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
 | Cloudflare / Clef-flash | Cloudflare model binding | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
 
@@ -37,7 +37,7 @@ filesystem
 
 正規interfaceは`SystemOneProvider`です。評価入力にはJSON stateと型付きquestionを使い、結果にはprovider、model、capability、回答ID、usage attempt、request hashを保持します。外部応答はuntrusted inputとして厳密に検証します。欠落、重複、未知ID、型不一致、範囲外の数値、壊れたJSON、部分失敗を成功扱いしません。
 
-通常経路と旧SDK evaluatorは、同じ登録bindingのJev `1.13.0`を固定して送信します。旧SDK evaluatorも移動する`jev-latest` aliasを使いません。旧SDK evaluatorのretryとtimeoutは引き続きSDK既定値です。Cloudflare adapterはカタログ上のモデルbindingを選びます。自動provider fallbackはありません。CLIの認証情報もproviderを自動選択しません。
+通常経路と旧SDK evaluatorは、同じ登録bindingの`jev-latest` aliasを送信します。通常経路は応答の`model`が`jev-`で始まることを検証し、1回の監査で異なるモデル名が混在すればERRORにします。旧SDK evaluatorは空でない`model`だけを検証します。旧SDK evaluatorのretryとtimeoutは引き続きSDK既定値です。Cloudflare adapterはカタログ上のモデルbindingを選びます。自動provider fallbackはありません。CLIの認証情報もproviderを自動選択しません。
 
 ## Provider/model追加手順
 
@@ -151,7 +151,7 @@ contextの構築は`context-plan.ts`、選択bindingへの送信可否の判定�
 
 | Binding | 登録context window | input byte上限 | state + 最長question上限 | body上限 | question数上限 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| TypeSafe / Jev `1.13.0` | 64,000 tokens、16,000 margin | 48,000 bytes | 24,000 bytes | 1 MiB | なし |
+| TypeSafe / Jev `jev-latest` | 64,000 tokens、16,000 margin | 48,000 bytes | 24,000 bytes | 1 MiB | なし |
 | Cloudflare / Clef | 65,536 tokens、16,384 margin | 49,152 bytes | 追加制約なし | 13 MiB | 64 |
 | Cloudflare / Clef-flash | 24,576 tokens、6,144 margin | 18,432 bytes | 追加制約なし | 13 MiB | 64 |
 

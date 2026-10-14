@@ -11,6 +11,7 @@ import {
     type MecePlan,
     type MecePlannedRequest,
     meceEvaluationContext,
+    reportedModelOf,
 } from "@/src/review/mece.ts";
 import { ProviderUsageError } from "@/src/review/provider-errors.ts";
 import { resolveSystemOneSelection } from "@/src/review/provider-registry.ts";
@@ -31,7 +32,6 @@ import type {
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
     SystemOneProvider,
-    SystemOneProviderModelBinding,
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
 
@@ -279,7 +279,6 @@ const answersFor = (plan: MecePlan, certificate: MeceCertificate) => {
 /** Certifies a fully answered execution; any ERROR evaluation fails the audit instead. */
 const certifiedResult = (
     plan: MecePlan,
-    binding: SystemOneProviderModelBinding,
     { evaluations, attempts }: Awaited<ReturnType<typeof executePlan>>,
 ): ReviewResult => {
     if (evaluations.some((evaluation) => evaluation.status === "ERROR")) {
@@ -295,7 +294,7 @@ const certifiedResult = (
     const usageBreakdown = reviewUsageForObservations(reportUsage(attempts));
     return {
         answers: answersFor(plan, certificate),
-        model: binding.responseModel,
+        model: reportedModelOf(certificate.evaluations),
         usage: {
             input_tokens: usageBreakdown.evaluation.input_tokens,
             output_tokens: usageBreakdown.evaluation.output_tokens,
@@ -348,7 +347,7 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
         );
         const execution = await executePlan(plan, selection.provider);
         try {
-            return certifiedResult(plan, selection.binding, execution);
+            return certifiedResult(plan, execution);
         } catch (error) {
             if (error instanceof MeceExecutionError) throw error;
             throw new MeceFinalizationError(execution.attempts);

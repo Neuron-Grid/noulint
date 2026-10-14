@@ -12,6 +12,7 @@ import type {
     SystemOneResult,
 } from "@/src/type/review/system-one.ts";
 import { binding as jevBinding } from "@/test/mece-test-helpers.ts";
+import { reportedModelFor } from "./system-one-model-helpers.ts";
 
 type Plan = ReturnType<typeof createMecePlan>;
 type PlannedRequest = Plan["requests"][number];
@@ -94,7 +95,7 @@ export const resultFor = (
     providerId: plan.binding.providerId,
     modelId: plan.binding.modelId,
     requestedModel: plan.binding.requestModel,
-    reportedModel: plan.binding.responseModel,
+    reportedModel: reportedModelFor(plan.binding.responseModel),
     capabilityVersion: plan.binding.capabilities.capabilityVersion,
     questionIds: Object.keys(request.request.questions),
     answers: Object.fromEntries(

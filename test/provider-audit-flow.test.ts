@@ -603,7 +603,7 @@ test("TypeSafe input-limit failures do not publish a partial audit or partition 
     if (request === undefined)
         throw new Error("Expected the whole-project TypeSafe request.");
     expect(request.url).toBe("https://api.typesafe.ai/v1/systemone");
-    expect(requestBody(request).model).toBe("jev-1.13.0");
+    expect(requestBody(request).model).toBe("jev-latest");
     expect(requestBody(request).state.review_paths).toEqual([
         ...PROJECT_FIXTURE_PATHS,
     ]);

@@ -81,9 +81,9 @@ The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper
 
 ## Configure the API endpoint and key
 
-`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. The default binding is TypeSafe with Jev `1.13.0`. Its binding readiness is `self-audited` (certificate readiness `ready`) after a full-repository self-audit; this is not a statement about Noulint core production approval or model accuracy. Cloudflare Clef and Clef-flash are experimental and require `--experimental-provider`. All selected providers use the same fail-closed audit checks. A complete audit certificate records audit integrity separately from provider readiness and model accuracy.
+`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. The default binding is TypeSafe with the Jev `jev-latest` alias. Its binding readiness is `self-audited` (certificate readiness `ready`) after a full-repository self-audit against `jev-1.13.0`; `jev-latest` may now resolve to a different version. This is not a statement about Noulint core production approval or model accuracy. Cloudflare Clef and Clef-flash are experimental and require `--experimental-provider`. All selected providers use the same fail-closed audit checks. A complete audit certificate records audit integrity separately from provider readiness and model accuracy.
 
-By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY` and the pinned `jev-1.13.0` model. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`. The source commands use `bun --no-env-file`; putting credentials in `.env` alone does not configure the CLI.
+By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY` and the `jev-latest` model alias. Any reported `jev-*` model is accepted, but every response in one audit must report the same model. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`. The source commands use `bun --no-env-file`; putting credentials in `.env` alone does not configure the CLI.
 
 For a safe temporary zsh input that does not place the key in shell history:
 
@@ -106,7 +106,7 @@ A nonempty `NOULINT_API_KEY` without `NOULINT_API_URL` is a configuration error.
 
 The URL must be absolute HTTPS. Credentials in the URL, queries, fragments, whitespace, control characters, backslashes, and invalid ports are rejected. Redirects are not followed, including redirects from the default endpoint. HTTPS IP literals, private-network hosts, valid custom ports, and base paths are allowed; DNS destinations are not restricted. Use only an endpoint you trust to receive both its key and the repository's code. Plain HTTP, including local HTTP development servers, is not supported.
 
-The endpoint must accept a Bearer-authenticated `POST` to `<base URL>/v1/systemone`, with `model`, `state`, and `questions`. Responses must contain exactly the requested answer IDs. Each answer must have `type: "noul"` and a finite `noul` value between 0 and 1, inclusive. The response must also include the expected model and non-negative safe integers for `usage.input_tokens` and `usage.output_tokens`. Missing or invalid data yields `ERROR` (exit code `2`); Noulint does not fill in answers or metadata.
+The endpoint must accept a Bearer-authenticated `POST` to `<base URL>/v1/systemone`, with `model`, `state`, and `questions`. Responses must contain exactly the requested answer IDs. Each answer must have `type: "noul"` and a finite `noul` value between 0 and 1, inclusive. The response must also include a model name starting with `jev-` and non-negative safe integers for `usage.input_tokens` and `usage.output_tokens`. Missing or invalid data yields `ERROR` (exit code `2`); Noulint does not fill in answers or metadata.
 
 Trailing slashes on the base URL are removed. Endpoints implementing this protocol need no provider-specific integration. Changing the URL and key does not translate other request or response formats. Programmatic `runReview` callers can still use `apiKey` and `apiUrl` for TypeSafe-compatible connections.
 
@@ -329,7 +329,7 @@ Noulint does not print API keys or raw provider response bodies. Provider errors
 
 | Provider and model | Current readiness |
 | --- | --- |
-| TypeSafe / Jev `1.13.0` | Default baseline binding. Readiness is `self-audited` (certificate readiness `ready`) after the 2026-10-11 full-repository self-audit. This is binding readiness; Noulint core production approval is a separate decision. |
+| TypeSafe / Jev `jev-latest` | Default baseline binding. Readiness is `self-audited` (certificate readiness `ready`) after the 2026-10-11 full-repository self-audit against `jev-1.13.0`; `jev-latest` may now resolve to a different version. This is binding readiness; Noulint core production approval is a separate decision. |
 | Cloudflare / Clef | Experimental. Use `--experimental-provider` to opt in. Hosted input coverage is not proven. |
 | Cloudflare / Clef-flash | Experimental. Use `--experimental-provider` to opt in. Hosted input coverage is not proven. |
 

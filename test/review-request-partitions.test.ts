@@ -110,7 +110,7 @@ test("project review sends the complete input once and publishes one verified ce
 
     expect(captured.outcome).toEqual({ status: "PASS", exitCode: 0 });
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.model).toBe(MODEL);
+    expect(requests[0]?.model).toBe("jev-latest");
     expect(requests[0]?.state.review_source).toBe("project");
     expect(requests[0]?.state.review_paths).toEqual(["src/a.ts", "src/b.ts"]);
     expect(requests[0]?.state.project_source).toEqual(input.sourceContext);

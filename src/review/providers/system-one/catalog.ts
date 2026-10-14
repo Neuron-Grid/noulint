@@ -17,7 +17,7 @@ const tokenRetry = {
 
 // The catalog is shared by every caller, so each exported definition is a deeply frozen value.
 export const SYSTEM_ONE_MODEL_DEFINITIONS = cloneAndFreezeSystemOneValue({
-    jev: { modelId: "jev", modelFamily: "system-one", modelVersion: "1.13.0" },
+    jev: { modelId: "jev", modelFamily: "system-one", modelVersion: "latest" },
     clef: {
         modelId: "clef",
         modelFamily: "system-one",
@@ -85,16 +85,16 @@ const capabilities = {
         },
         conformance: { mode: "none", inputCoverage: "not-proven" },
         limitations: [
-            "The request pins jev-1.13.0; the upstream jev-latest alias can move.",
+            "The request uses the upstream jev-latest alias, which can move; any reported jev-* model is accepted, and one audit must report a single model.",
             "The 1 MiB request/response caps and timeout are local safeguards, not TypeSafe service limits.",
             "UTF-8 byte budgets conservatively bound the documented token limits with a 25% margin.",
             "The provider-reported usage counter does not prove source coverage.",
-            "Small-input live conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded; readiness does not certify model judgment accuracy.",
+            "Small-input live conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded against jev-1.13.0, not against later versions behind jev-latest; readiness does not certify model judgment accuracy.",
         ],
         readiness: {
             eligibility: "baseline",
             validation: "self-audited",
-            reason: "Pinned small-input API conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded.",
+            reason: "Small-input API conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded against jev-1.13.0; jev-latest may now resolve to a different version.",
         },
     },
     cloudflareClef: {
@@ -180,8 +180,8 @@ export const SYSTEM_ONE_PROVIDER_MODEL_BINDINGS = cloneAndFreezeSystemOneValue([
     {
         providerId: "typesafe",
         modelId: "jev",
-        requestModel: "jev-1.13.0",
-        responseModel: "jev-1.13.0",
+        requestModel: "jev-latest",
+        responseModel: { match: "prefix", prefix: "jev-" },
         questionIdStrategy: "preserve",
         capabilities: capabilities.typesafeJev,
     },
@@ -189,7 +189,7 @@ export const SYSTEM_ONE_PROVIDER_MODEL_BINDINGS = cloneAndFreezeSystemOneValue([
         providerId: "cloudflare",
         modelId: "clef",
         requestModel: "clef",
-        responseModel: "clef",
+        responseModel: { match: "exact", model: "clef" },
         catalogModel: "@cf/cloudflare/clef",
         questionIdStrategy: "sequential",
         capabilities: capabilities.cloudflareClef,
@@ -198,7 +198,7 @@ export const SYSTEM_ONE_PROVIDER_MODEL_BINDINGS = cloneAndFreezeSystemOneValue([
         providerId: "cloudflare",
         modelId: "clef-flash",
         requestModel: "clef-flash",
-        responseModel: "clef-flash",
+        responseModel: { match: "exact", model: "clef-flash" },
         catalogModel: "@cf/cloudflare/clef-flash",
         questionIdStrategy: "sequential",
         capabilities: capabilities.cloudflareClefFlash,

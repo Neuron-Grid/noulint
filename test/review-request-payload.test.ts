@@ -276,7 +276,7 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
         throw new Error("Expected all three review requests to be captured.");
     }
 
-    expect(diffRequest.model).toBe("jev-1.13.0");
+    expect(diffRequest.model).toBe("jev-latest");
     expect(diffRequest.state).toEqual({
         task: "Review only the supplied git diff code change against the supplied Functional and SOLID design questions.",
         evaluation_policy: [
@@ -300,7 +300,7 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
     expect(diffRequest.state).not.toHaveProperty("review_scope");
     expect(diffRequest.state).not.toHaveProperty("project_source");
 
-    expect(projectRequest.model).toBe("jev-1.13.0");
+    expect(projectRequest.model).toBe("jev-latest");
     expect(projectRequest.state).toEqual({
         task: "Review the supplied project source against the supplied Functional and SOLID design questions.",
         evaluation_policy: [

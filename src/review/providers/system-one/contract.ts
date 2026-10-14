@@ -1,9 +1,11 @@
+import { acceptsReportedModel } from "@/src/review/system-one-response-model.ts";
 import type {
     ModelCapabilities,
     SystemOneAnswer,
     SystemOneEvaluationContext,
     SystemOneQuestion,
     SystemOneRequest,
+    SystemOneResponseModelRule,
 } from "@/src/type/review/system-one.ts";
 import {
     exactKeys,
@@ -365,12 +367,11 @@ export const reportedUsageFrom = (value: unknown) => {
 export const normalizeSystemOneResponse = (
     value: unknown,
     request: SystemOneRequest,
-    expectedModel: string,
+    expectedModel: SystemOneResponseModelRule,
 ) => {
     if (
         !isRecord(value) ||
-        value["model"] !== expectedModel ||
-        !nonEmptyString(value["model"])
+        !acceptsReportedModel(expectedModel, value["model"])
     ) {
         throw new Error(
             "System One response model did not match the requested model.",

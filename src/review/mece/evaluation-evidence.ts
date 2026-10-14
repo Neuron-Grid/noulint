@@ -1,6 +1,7 @@
 import { classify } from "@/src/review/analysis.ts";
 import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
 import type { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
+import { acceptsReportedModel } from "@/src/review/system-one-response-model.ts";
 import type { ReviewStatus } from "@/src/type/review/outcome.ts";
 import type {
     SystemOneResult,
@@ -277,7 +278,10 @@ const assertRequestBinding = (
         evaluation.evidence.providerId !== plan.binding.providerId ||
         evaluation.evidence.modelId !== plan.binding.modelId ||
         evaluation.evidence.requestedModel !== plan.binding.requestModel ||
-        evaluation.evidence.reportedModel !== plan.binding.responseModel ||
+        !acceptsReportedModel(
+            plan.binding.responseModel,
+            evaluation.evidence.reportedModel,
+        ) ||
         evaluation.evidence.capabilityVersion !==
             plan.binding.capabilities.capabilityVersion
     ) {
@@ -340,10 +344,28 @@ const byObligationAndPartition = (plan: MecePlan) => {
 };
 
 /**
+ * The one model name every answered evaluation reported. A binding may accept
+ * several names (a moving alias), but one audit must not mix models.
+ */
+export const reportedModelOf = (evaluations: readonly AuditEvaluation[]) => {
+    const models = sortedUnique(
+        evaluations.flatMap((evaluation) =>
+            evaluation.questionState === "answered"
+                ? [evaluation.evidence.reportedModel]
+                : [],
+        ),
+    );
+    const [model] = models;
+    if (models.length !== 1 || model === undefined)
+        throw new Error("MECE evaluations must report exactly one model.");
+    return model;
+};
+
+/**
  * Validates a complete evaluation set against its plan and returns it in
  * obligation/partition order. Each check is independent and fails closed:
  * the exact planned pairs, each answer's result and request binding, its usage
- * evidence, each request's completeness, and obligation coverage.
+ * evidence, one reported model, each request's completeness, and obligation coverage.
  */
 export const validateEvaluationSet = (
     plan: MecePlan,
@@ -366,6 +388,7 @@ export const validateEvaluationSet = (
         );
         sanitizeUsage(answered.evidence.usage);
     }
+    if (evaluations.length > 0) reportedModelOf(evaluations);
     assertRequestCompleteness(plan, evaluations);
     assertObligationCoverage(plan);
     return evaluations.toSorted(byObligationAndPartition(plan));

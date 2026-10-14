@@ -9,6 +9,7 @@ import type {
     SystemOneProviderId,
     SystemOneProviderModelBinding,
     SystemOneRequest,
+    SystemOneResponseModelRule,
     SystemOneResult,
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
@@ -49,7 +50,7 @@ export type SystemOneWireProtocol = {
     normalize: (
         payload: unknown,
         wireRequest: SystemOneRequest,
-        responseModel: string,
+        responseModel: SystemOneResponseModelRule,
     ) => NormalizedResponse;
     usageFrom: SystemOneExchange<unknown>["usageFrom"];
     inputLimitMessage: SystemOneExchange<unknown>["inputLimitMessage"];

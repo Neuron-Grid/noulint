@@ -106,9 +106,9 @@ Windowsで手動インストールする場合は、`$env:LOCALAPPDATA\Noulint\b
 
 ## API の送信先とキーを設定する
 
-`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。既定のbindingはTypeSafeのJev `1.13.0`です。full-repository self-auditを経て、binding readinessは`self-audited`（certificate readinessは`ready`）です。これはNoulint coreの本番承認やモデルの判定精度を示すものではありません。Cloudflare ClefとClef-flashはexperimentalで、利用には`--experimental-provider`が必要です。選択したプロバイダーは共通のfail-closed監査検証を通ります。certificateでは監査の完全性、プロバイダーのreadiness、モデルの判断精度を分けて記録します。
+`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。既定のbindingはTypeSafeのJev `jev-latest`エイリアスです。`jev-1.13.0`に対するfull-repository self-auditを経て、binding readinessは`self-audited`（certificate readinessは`ready`）です。`jev-latest`は現在別のバージョンを指している可能性があります。これはNoulint coreの本番承認やモデルの判定精度を示すものではありません。Cloudflare ClefとClef-flashはexperimentalで、利用には`--experimental-provider`が必要です。選択したプロバイダーは共通のfail-closed監査検証を通ります。certificateでは監査の完全性、プロバイダーのreadiness、モデルの判断精度を分けて記録します。
 
-既定では、`TYPESAFE_API_KEY`を使い、`https://api.typesafe.ai`にレビュー内容を送信します。モデルは`jev-1.13.0`に固定します。APIキーはプロセス環境変数からのみ読み取り、コマンドライン引数では受け付けません。単体実行ファイルは`.env`や`bunfig.toml`を自動で読み込みません。ソースからの実行にも`bun --no-env-file`を使います。`.env`に保存するだけでは、CLIに認証情報は渡りません。
+既定では、`TYPESAFE_API_KEY`を使い、`https://api.typesafe.ai`にレビュー内容を送信します。モデルには`jev-latest`エイリアスを指定します。応答の`model`は`jev-`で始まる名前なら受け付けますが、1回の監査ではすべての応答が同じモデルを返す必要があります。APIキーはプロセス環境変数からのみ読み取り、コマンドライン引数では受け付けません。単体実行ファイルは`.env`や`bunfig.toml`を自動で読み込みません。ソースからの実行にも`bun --no-env-file`を使います。`.env`に保存するだけでは、CLIに認証情報は渡りません。
 
 zshでキーを一時的に設定する際は、次の方法でシェル履歴にキーを残さずに入力できます。
 
@@ -146,7 +146,7 @@ APIキーとリポジトリのコードの両方を渡してよい、信頼で�
 - Bearer認証付きの`POST`を`<base URL>/v1/systemone`で受け付けます。
 - リクエストには`model`、`state`、`questions`を含めます。
 - 要求したIDと完全一致する回答を返します。各回答には`type: "noul"`と、有限な`0..1`の`noul`が必要です。
-- 空白だけでない`model`と、非負の安全な整数の`usage.input_tokens`・`usage.output_tokens`を返します。
+- `jev-`で始まる`model`と、非負の安全な整数の`usage.input_tokens`・`usage.output_tokens`を返します。
 
 この応答検証はすべての評価に適用します。欠落や不正があれば`ERROR`（終了コード`2`）にし、回答やメタデータを補いません。
 
@@ -392,7 +392,7 @@ NoulintはAPIキーやprovider response本文を表示しません。provider er
 
 | プロバイダーとモデル | 現在のreadiness |
 | --- | --- |
-| TypeSafe / Jev `1.13.0` | 既定のbaseline bindingです。2026-10-11のfull-repository self-auditにより、readinessは`self-audited`（certificate readinessは`ready`）です。これはbindingのreadinessで、Noulint coreの本番承認は別に判断します。 |
+| TypeSafe / Jev `jev-latest` | 既定のbaseline bindingです。2026-10-11の`jev-1.13.0`に対するfull-repository self-auditにより、readinessは`self-audited`（certificate readinessは`ready`）です。`jev-latest`は現在別のバージョンを指している可能性があります。これはbindingのreadinessで、Noulint coreの本番承認は別に判断します。 |
 | Cloudflare / Clef | experimentalです。利用には`--experimental-provider`が必要です。Hosted入力coverageは証明されていません。 |
 | Cloudflare / Clef-flash | experimentalです。利用には`--experimental-provider`が必要です。Hosted入力coverageは証明されていません。 |
 

@@ -112,8 +112,8 @@ test("public TypeSafe and legacy options send complete reviews to their configur
         })),
     ).toEqual(cases.map(({ url, authorization }) => ({ url, authorization })));
     expect(http.requests.map(({ body }) => JSON.parse(body).model)).toEqual([
-        "jev-1.13.0",
-        "jev-1.13.0",
+        "jev-latest",
+        "jev-latest",
     ]);
 });
 

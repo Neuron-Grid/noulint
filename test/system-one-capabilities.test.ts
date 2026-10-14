@@ -57,7 +57,7 @@ test("local input budgets reject oversized data before HTTP and expose the docum
     expect(jev.readiness).toEqual({
         eligibility: "baseline",
         validation: "self-audited",
-        reason: "Pinned small-input API conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded.",
+        reason: "Small-input API conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded against jev-1.13.0; jev-latest may now resolve to a different version.",
     });
     expect(jev.supportedQuestionTypes).toEqual(["noul", "choice", "score"]);
     expect(jev.maxStatePlusLongestQuestionTokens).toBe(32_000);
@@ -169,9 +169,13 @@ test("selection API exposes the chosen provider, model, binding, and capability 
     expect(selection.modelDefinition).toEqual({
         modelId: "jev",
         modelFamily: "system-one",
-        modelVersion: "1.13.0",
+        modelVersion: "latest",
     });
-    expect(selection.binding.requestModel).toBe("jev-1.13.0");
+    expect(selection.binding.requestModel).toBe("jev-latest");
+    expect(selection.binding.responseModel).toEqual({
+        match: "prefix",
+        prefix: "jev-",
+    });
     expect(selection.capabilities).toBe(selection.binding.capabilities);
     expect(getModelCapabilities("jev")).toBe(selection.capabilities);
     expect(selection.provider.providerId).toBe("typesafe");
@@ -187,7 +191,7 @@ test("model identity stays independent from providers and resolves alternate bin
         ...jevBinding,
         providerId: "cloudflare",
         requestModel: "jev-cloudflare-test",
-        responseModel: "jev-cloudflare-test",
+        responseModel: { match: "exact", model: "jev-cloudflare-test" },
         catalogModel: "@cf/test/jev",
         capabilities: {
             ...jevBinding.capabilities,

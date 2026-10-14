@@ -2,7 +2,10 @@ import {
     normalizeSystemOneResponse,
     reportedUsageFrom,
 } from "@/src/review/providers/system-one/contract.ts";
-import type { SystemOneRequest } from "@/src/type/review/system-one.ts";
+import type {
+    SystemOneRequest,
+    SystemOneResponseModelRule,
+} from "@/src/type/review/system-one.ts";
 
 const isRecordValue = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
@@ -117,7 +120,7 @@ const normalizeCloudflareScoreRounding = (
 export const normalizeCloudflareEnvelope = (
     payload: unknown,
     request: SystemOneRequest,
-    model: string,
+    model: SystemOneResponseModelRule,
     scoreRoundingDecimalPlaces: number | undefined,
 ) => {
     if (

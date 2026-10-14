@@ -101,7 +101,7 @@ const validatedResponse = (
 };
 
 /**
- * Creates the TypeSafe evaluator with the registered pinned Jev model,
+ * Creates the TypeSafe evaluator with the registered Jev model alias,
  * SDK retry/timeout defaults, and no SDK logging.
  * @param options Explicit credentials, optional HTTPS endpoint and HTTP transport.
  * @returns An evaluator yielding validated ReviewResult data. InputLimitError permits
