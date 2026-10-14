@@ -1,4 +1,3 @@
-import * as fs from "node:fs";
 import {
     basename,
     dirname,
@@ -9,10 +8,15 @@ import {
     sep,
 } from "node:path";
 import { hashJson } from "@/src/review/audit.ts";
+import { nodeCertificateFilesystem } from "@/src/review/certificate/node-filesystem.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
+
+export { nodeCertificateFilesystem };
 
 /** The filesystem operations that certificate output needs, supplied by the caller. */
 export type CertificateFilesystem = {
+    /** Current working directory used to resolve relative output paths. */
+    cwd?: () => string;
     realpath: (path: string) => string;
     /** Creates a fresh private directory whose name starts with `prefix`. */
     makeTemporaryDirectory: (prefix: string) => string;
@@ -25,29 +29,6 @@ export type CertificateFilesystem = {
     removeDirectory: (path: string) => void;
 };
 
-/** The process filesystem through `node:fs`. */
-export const nodeCertificateFilesystem: CertificateFilesystem = {
-    realpath: (path) => fs.realpathSync(path),
-    makeTemporaryDirectory: (prefix) => fs.mkdtempSync(prefix),
-    writeNewSyncedFile: (path, bytes) => {
-        const descriptor = fs.openSync(path, "wx", 0o600);
-        try {
-            fs.writeFileSync(descriptor, bytes, "utf8");
-            fs.fsyncSync(descriptor);
-        } finally {
-            fs.closeSync(descriptor);
-        }
-    },
-    identity: (path) => {
-        const { dev, ino } = fs.lstatSync(path, { bigint: true });
-        return { dev, ino };
-    },
-    link: (existingPath, newPath) => fs.linkSync(existingPath, newPath),
-    unlink: (path) => fs.unlinkSync(path),
-    removeDirectory: (path) =>
-        fs.rmSync(path, { recursive: true, force: true }),
-};
-
 type Attempt<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
 const attempt = <T>(operation: () => T): Attempt<T> => {
@@ -58,15 +39,28 @@ const attempt = <T>(operation: () => T): Attempt<T> => {
     }
 };
 
+const absoluteFilesystemPath = (path: string) => {
+    if (!isAbsolute(path))
+        throw new Error("Certificate filesystem must return absolute paths.");
+    return path;
+};
+
 /** Resolves a new output path outside the audited tree, avoiding self-induced mutations. */
 export const resolveCertificatePath = (
     root: string,
     path: string,
     filesystem: CertificateFilesystem = nodeCertificateFilesystem,
 ) => {
-    const repository = filesystem.realpath(root);
-    const target = resolve(path);
-    const parent = filesystem.realpath(dirname(target));
+    const repository = absoluteFilesystemPath(filesystem.realpath(root));
+    const target = isAbsolute(path)
+        ? resolve(path)
+        : resolve(
+              absoluteFilesystemPath(
+                  (filesystem.cwd ?? nodeCertificateFilesystem.cwd)(),
+              ),
+              path,
+          );
+    const parent = absoluteFilesystemPath(filesystem.realpath(dirname(target)));
     const resolvedTarget = resolve(parent, basename(target));
     const fromRoot = relative(repository, resolvedTarget);
     if (

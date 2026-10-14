@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
 
+import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import {
-    assessSystemOneRequestBudget,
     getModelCapabilities,
-    summarizeSystemOneUsage,
-} from "@/src/review/capabilities.ts";
-import {
     resolveSystemOneBinding,
     resolveSystemOneSelection,
     SYSTEM_ONE_MODEL_DEFINITIONS,
@@ -17,6 +14,10 @@ import {
     SystemOneReadinessError,
     validateSystemOneRequest,
 } from "@/src/review/providers/system-one/core.ts";
+import {
+    checkSystemOneUsage,
+    summarizeSystemOneUsage,
+} from "@/src/review/system-one-usage.ts";
 import type {
     SystemOneEvaluationContext,
     SystemOneProviderModelBinding,
@@ -128,6 +129,22 @@ test("request budgets measure UTF-8 bytes before applying admission limits", () 
     });
 });
 
+test("request budgets reject a question that serializes to undefined", () => {
+    const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
+    const question = {
+        type: "noul" as const,
+        instructions: "check",
+        toJSON: () => undefined,
+    };
+
+    expect(
+        assessSystemOneRequestBudget(
+            { state: "source", questions: { v: question } },
+            binding,
+        ),
+    ).toMatchObject({ admitted: false, reasons: ["serialization"] });
+});
+
 test("provider-model bindings fail closed for a mismatched capability request", async () => {
     const providerCase = providerCases[0];
     if (providerCase === undefined)
@@ -156,6 +173,7 @@ test("selection API exposes the chosen provider, model, binding, and capability 
     });
     expect(selection.binding.requestModel).toBe("jev-1.13.0");
     expect(selection.capabilities).toBe(selection.binding.capabilities);
+    expect(getModelCapabilities("jev")).toBe(selection.capabilities);
     expect(selection.provider.providerId).toBe("typesafe");
 });
 
@@ -330,6 +348,10 @@ test("usage summary rejects nonfinite and negative counts and unit-total overflo
         usageAttempt(Number.MAX_SAFE_INTEGER, 0),
         usageAttempt(1, 0, 2),
     ];
+    const invalidRetryAndCounts = {
+        ...usageAttempt(-1, 0, 2),
+        retry: false,
+    };
 
     for (const attempts of invalidCounts) {
         expect(() => summarizeSystemOneUsage(attempts)).toThrow(
@@ -339,4 +361,25 @@ test("usage summary rejects nonfinite and negative counts and unit-total overflo
     expect(() => summarizeSystemOneUsage(overflowingTotal)).toThrow(
         "overflowed its safe numeric range",
     );
+    expect(() => summarizeSystemOneUsage([invalidRetryAndCounts])).toThrow(
+        "retry marker does not match its attempt number",
+    );
+});
+
+test("usage checker returns invalid input as a result", () => {
+    const result = checkSystemOneUsage([
+        {
+            phase: "evaluation",
+            attempt: 1,
+            retry: false,
+            outcome: "succeeded",
+            httpStatus: 200,
+            usage: { unit: "tokens", input: -1, output: 0 },
+        },
+    ]);
+
+    expect(result).toEqual({
+        kind: "invalid",
+        message: "System One usage counts must be finite and nonnegative.",
+    });
 });

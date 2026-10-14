@@ -1,9 +1,6 @@
 import { classify } from "@/src/review/analysis.ts";
-import {
-    compareStrings,
-    deepFreeze,
-    hashJson,
-} from "@/src/review/audit/value.ts";
+import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
+import { deepFreeze } from "@/src/review/immutable.ts";
 import { summarizeSystemOneUsage } from "@/src/review/system-one-usage.ts";
 import {
     type AuditEvaluation,

@@ -15,6 +15,17 @@ const runCli = createCliRunner({
     projectRoot: PROJECT_ROOT,
 });
 const MODES = [[], ["--staged"], ["--project"], ["--working-tree"]] as const;
+const expectRepositoryOverrideRejected = (
+    result: ReturnType<typeof runCli>,
+    overrideValue: string,
+) => {
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain(
+        "Git repository-local environment overrides are not supported; unset them before running Noulint.",
+    );
+    expect(result.stderr).not.toContain(overrideValue);
+};
 
 test("every review mode rejects a directory outside a Git repository", () => {
     const cwd = mkdtempSync(join(tmpdir(), "noulint-no-git-test-"));
@@ -42,29 +53,35 @@ test("every review mode rejects a directory outside a Git repository", () => {
     }
 });
 
-test("Git environment overrides cannot bypass the root .git requirement", () => {
-    const cwd = mkdtempSync(join(tmpdir(), "noulint-detached-git-test-"));
-
-    try {
-        withTemporaryRepository((repository) => {
+test("Git repository-local environment overrides are rejected", () => {
+    withTemporaryRepository((cwd) => {
+        withTemporaryRepository((otherRepository) => {
             for (const mode of MODES) {
                 const result = runCli([...mode, "--cwd", cwd], {
                     environment: {
-                        GIT_DIR: join(repository, ".git"),
+                        GIT_DIR: join(otherRepository, ".git"),
                         GIT_WORK_TREE: cwd,
                     },
                 });
 
-                expect(result.status).toBe(2);
-                expect(result.stdout).toBe("");
-                expect(result.stderr).toContain(
-                    "The repository root must contain a .git directory or file.",
+                expectRepositoryOverrideRejected(
+                    result,
+                    join(otherRepository, ".git"),
                 );
             }
+
+            const indexResult = runCli(["--project", "--cwd", cwd], {
+                environment: {
+                    GIT_INDEX_FILE: join(otherRepository, ".git", "index"),
+                },
+            });
+
+            expectRepositoryOverrideRejected(
+                indexResult,
+                join(otherRepository, ".git", "index"),
+            );
         });
-    } finally {
-        rmSync(cwd, { recursive: true, force: true });
-    }
+    });
 });
 
 test("subdirectory targets resolve to the existing repository root in every mode", async () => {

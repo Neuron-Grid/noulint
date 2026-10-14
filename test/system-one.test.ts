@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
 import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/provider-registry.ts";
 import {
     hashSystemOneRequest,
@@ -20,6 +22,51 @@ import {
     successResponse,
     wrapResponse,
 } from "@/test/system-one-test-helpers.ts";
+
+const PROJECT_ROOT = join(import.meta.dir, "..");
+
+test("Jev provider captures the global fetch at construction", () => {
+    const script = `
+import assert from "node:assert/strict";
+const { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "review", "provider-registry.ts"))});
+const { createTypeSafeSystemOneProvider } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "review", "providers", "typesafe.ts"))});
+const { contextFor, providerCases, request, successResponse } = await import(${JSON.stringify(join(PROJECT_ROOT, "test", "system-one-test-helpers.ts"))});
+const jevCase = providerCases.find(({ providerId }) => providerId === "typesafe");
+const jevBinding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS.find(({ providerId, modelId }) => providerId === "typesafe" && modelId === "jev");
+assert.ok(jevCase);
+assert.ok(jevBinding);
+const originalFetch = globalThis.fetch;
+let constructionFetchCalls = 0;
+let replacementFetchCalls = 0;
+globalThis.fetch = Object.assign(async () => {
+    constructionFetchCalls += 1;
+    return successResponse(jevCase);
+}, { preconnect: originalFetch.preconnect });
+const provider = createTypeSafeSystemOneProvider({ apiKey: "typesafe-test-key", binding: jevBinding });
+globalThis.fetch = Object.assign(async () => {
+    replacementFetchCalls += 1;
+    return successResponse(jevCase);
+}, { preconnect: originalFetch.preconnect });
+const result = await provider.evaluate(request, contextFor(jevCase));
+assert.equal(result.providerId, "typesafe");
+assert.equal(constructionFetchCalls, 1);
+assert.equal(replacementFetchCalls, 0);
+`;
+    const result = spawnSync(
+        process.execPath,
+        ["--no-env-file", "-e", script],
+        {
+            cwd: PROJECT_ROOT,
+            encoding: "utf8",
+            env: {},
+            timeout: 5_000,
+        },
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+});
 
 const scoreRoundingResponse = (
     providerCase: (typeof providerCases)[number],

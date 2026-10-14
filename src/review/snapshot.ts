@@ -1,10 +1,6 @@
 import { createHash } from "node:crypto";
-
-import {
-    compareStrings,
-    deepFreeze,
-    hashJson,
-} from "@/src/review/audit/value.ts";
+import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
+import { deepFreeze } from "@/src/review/immutable.ts";
 import type {
     ReviewDirectoryIdentity,
     ReviewFileIdentity,

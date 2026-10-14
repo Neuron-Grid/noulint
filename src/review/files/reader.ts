@@ -1,4 +1,4 @@
-import { readWorkingTreeSnapshotFile } from "@/src/review/snapshot/filesystem.ts";
+import { readWorkingTreeSnapshotFile } from "@/src/review/snapshot/node-filesystem.ts";
 import type { ReviewFileReader } from "@/src/type/review/files.ts";
 
 export type {

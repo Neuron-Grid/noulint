@@ -14,13 +14,13 @@ import type {
 } from "@/src/type/api/config.ts";
 import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
 import type { ClefPreparedInput } from "../clef/input.ts";
-import { prepareClefInput } from "../clef/input.ts";
+import { checkClefInput } from "../clef/input.ts";
 import { createClefUsageDiagnosticsEvaluator } from "../clef/integrity.ts";
 import { parseClefResponse, restoreClefAnswers } from "../clef/response.ts";
 import { MAX_CLEF_REQUEST_BODY_BYTES } from "../clef/usage-calibration.ts";
 import {
+    captureGlobalFetch,
     fetchSystemOneResponse,
-    globalFetch,
     SystemOneHttpError,
 } from "../system-one/http.ts";
 
@@ -208,7 +208,7 @@ const clefConnectionFor = (options: ClefClientOptions) => {
         model: provider.model,
         apiToken: provider.apiToken,
         url: `https://api.cloudflare.com/client/v4/accounts/${provider.accountId}/ai/run/@cf/cloudflare/${provider.model}`,
-        fetch: options.fetch ?? globalFetch,
+        fetch: options.fetch ?? captureGlobalFetch(),
         deadlineMs,
     };
 };
@@ -245,6 +245,8 @@ const createClefRequest = (
 /**
  * Creates a historical, usage-only CLEF diagnostic; it never verifies completeness or accepts a review.
  * It returns the actual unpadded answer only inside a `usage-diagnostic` result with completeness `not-proven`.
+ * Invalid runtime input returns `invalid-input`; expected measurement failures return `inconclusive`
+ * with every observed usage attempt. Provider and transport failures reject.
  * Reported-token plateaus are observations, not provider context limits. Only actual HTTP 413 responses
  * are classified as input limits; synthetic-probe saturation is a generic diagnostic failure.
  * @param options Explicit account, token, model and optional HTTP transport.
@@ -261,7 +263,8 @@ export const createClefUsageDiagnostics = (options: ClefClientOptions) => {
 /**
  * Creates a one-request diagnostic evaluator for approved, harmless data and raw response testing.
  * It does not perform or claim input-integrity verification. The 16 KiB cap does not guarantee
- * token count, completeness or no charges.
+ * token count, completeness or no charges. Invalid runtime inputs reject before sending a
+ * request; transport and provider failures also reject.
  * @param options Explicit account, token, model and optional HTTP transport.
  */
 export const createClefProbe = (options: ClefClientOptions) => {
@@ -271,7 +274,9 @@ export const createClefProbe = (options: ClefClientOptions) => {
             "Clef diagnostic request exceeds the 16 KiB probe limit. No request was sent.",
     });
     return async (input: DecisionInput) => {
-        const prepared = prepareClefInput(input, model);
+        const preparation = checkClefInput(input, model);
+        if (!preparation.ok) throw new Error(preparation.message);
+        const prepared = preparation.value;
         const result = await request(prepared, prepared.state);
         return restoreClefAnswers(result, prepared);
     };

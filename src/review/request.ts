@@ -14,10 +14,8 @@ import {
     buildReviewReport,
     buildReviewUsageLines,
 } from "@/src/review/report.ts";
-import {
-    createReviewRequestRecorder,
-    type ReviewRequestLedger,
-} from "@/src/review/request-ledger.ts";
+import { createReviewRequestRecorder } from "@/src/review/request-recorder.ts";
+import type { ReviewRequestLedger } from "@/src/review/request-records.ts";
 import { writeToConsole } from "@/src/review/result.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 import type {
@@ -34,13 +32,28 @@ import type {
 type ReviewRequest = ReturnType<typeof createReviewRequest>;
 type ReviewResult = Awaited<ReturnType<ReviewRequest>>;
 
+type DetailReportResult =
+    | { status: "complete"; lines: ReviewReportLine[] }
+    | { status: "incomplete" };
+
+type AuditRunResult =
+    | {
+          status: "complete";
+          outcome: ReviewOutcome;
+          lines: ReviewReportLine[];
+      }
+    | { status: "incomplete" };
+
+const incompleteDetailMessage =
+    "Detail audit is incomplete; no certificate or normal verdict was published.";
+
 /** Selected detail lines; any error or unsupported detail fails the audit. */
 const detailReportLines = async (
     request: ReviewRequest,
     input: ReviewInput,
     result: ReviewResult,
     details: ReviewDetailLimit,
-) => {
+): Promise<DetailReportResult> => {
     const selection = selectDetailTargets(
         [{ index: 1, input, result, partitioned: false }],
         details,
@@ -56,11 +69,12 @@ const detailReportLines = async (
             (item) => item.status === "error" || item.status === "unsupported",
         )
     ) {
-        throw new Error(
-            "Detail audit is incomplete; no certificate or normal verdict was published.",
-        );
+        return { status: "incomplete" };
     }
-    return buildDetailReport(detailResults, selection);
+    return {
+        status: "complete",
+        lines: buildDetailReport(detailResults, selection),
+    };
 };
 
 /** Runs the baseline audit and any selected details; returns the verdict and its report lines unwritten. */
@@ -68,16 +82,18 @@ const runAudit = async (
     request: ReviewRequest,
     input: ReviewInput,
     details: ReviewDetailLimit | undefined,
-) => {
+): Promise<AuditRunResult> => {
     const result = await request(input, { partitioned: false });
     const report = buildReviewReport(result);
-    const detailLines =
+    const detailResult =
         details === undefined || details === 0
-            ? []
+            ? { status: "complete" as const, lines: [] }
             : await detailReportLines(request, input, result, details);
+    if (detailResult.status === "incomplete") return { status: "incomplete" };
     return {
+        status: "complete",
         outcome: report.outcome,
-        lines: [...report.lines, ...detailLines],
+        lines: [...report.lines, ...detailResult.lines],
     };
 };
 
@@ -119,15 +135,14 @@ const failureReportLines = (
 };
 
 const failedOutcome = (
-    error: unknown,
+    message: string,
     ledger: ReviewRequestLedger,
+    auditFailure?: MeceExecutionError["report"],
 ): ReviewOutcome => ({
     status: "ERROR",
     exitCode: 2,
-    message: error instanceof Error ? error.message : "Audit failed.",
-    ...(error instanceof MeceExecutionError
-        ? { auditFailure: error.report }
-        : {}),
+    message,
+    ...(auditFailure === undefined ? {} : { auditFailure }),
     ...(ledger.attempts.length === 0
         ? {}
         : { usageAttempts: [...ledger.attempts] }),
@@ -154,6 +169,10 @@ export const runReviewRequest = async (
         const request = recorder.record(createReviewRequest(clientOptions));
         const audit = await runAudit(request, input, details);
         const ledger = recorder.ledger();
+        if (audit.status === "incomplete") {
+            write(failureReportLines(ledger));
+            return failedOutcome(incompleteDetailMessage, ledger);
+        }
         beforePublish?.();
         onCertificate?.(ledger.certificates);
         write(completedReportLines(ledger, audit.lines));
@@ -161,6 +180,10 @@ export const runReviewRequest = async (
     } catch (error) {
         const ledger = recorder.ledger();
         write(failureReportLines(ledger));
-        return failedOutcome(error, ledger);
+        return failedOutcome(
+            error instanceof Error ? error.message : "Audit failed.",
+            ledger,
+            error instanceof MeceExecutionError ? error.report : undefined,
+        );
     }
 };

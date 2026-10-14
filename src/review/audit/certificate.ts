@@ -1,11 +1,13 @@
 import { classify } from "@/src/review/analysis.ts";
-import { fail } from "@/src/review/audit/integrity.ts";
-import type { AuditObligation, AuditPlan } from "@/src/review/audit/plan.ts";
 import {
-    compareStrings,
-    deepFreeze,
-    hashJson,
-} from "@/src/review/audit/value.ts";
+    assertCheck,
+    failedCheck,
+    firstFailedCheck,
+    PASSED,
+} from "@/src/review/audit/integrity.ts";
+import type { AuditObligation, AuditPlan } from "@/src/review/audit/plan.ts";
+import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
+import { deepFreeze } from "@/src/review/immutable.ts";
 import {
     addReviewUsageBreakdowns,
     emptyReviewUsageBreakdown,
@@ -26,32 +28,35 @@ export type AuditRequestEvidence = ReviewDecisionEvidence & {
     obligationIds: readonly string[];
 };
 
-/** The first received identifier that is unknown or repeated, in received order. */
-const firstObligationIssue = (
-    expectedIds: ReadonlySet<string>,
-    received: readonly string[],
-) =>
-    received
-        .map((id, index) => {
-            if (!expectedIds.has(id))
-                return "an unknown obligation identifier was supplied.";
-            return received.indexOf(id) === index
-                ? null
-                : "an obligation identifier was supplied more than once.";
-        })
-        .find((issue) => issue !== null);
-
 const validateExactObligations = (
     expected: readonly AuditObligation[],
     received: readonly string[],
     phase: "evaluation" | "aggregation" | "request-evidence",
 ) => {
     const expectedIds = new Set(expected.map(({ id }) => id));
-    const issue = firstObligationIssue(expectedIds, received);
-    if (issue !== undefined) fail(phase, issue);
+    const identitiesCheck = firstFailedCheck(
+        received.map((id, index) => () => {
+            if (!expectedIds.has(id))
+                return failedCheck(
+                    phase,
+                    "an unknown obligation identifier was supplied.",
+                );
+            return received.indexOf(id) === index
+                ? PASSED
+                : failedCheck(
+                      phase,
+                      "an obligation identifier was supplied more than once.",
+                  );
+        }),
+    );
+    if (!identitiesCheck.ok) return identitiesCheck;
     if (new Set(received).size !== expectedIds.size) {
-        fail(phase, "one or more planned obligations are missing.");
+        return failedCheck(
+            phase,
+            "one or more planned obligations are missing.",
+        );
     }
+    return PASSED;
 };
 
 const validHash = (value: string) => /^[0-9a-f]{64}$/.test(value);
@@ -65,11 +70,12 @@ const validateAggregatedResults = (
         probability,
         status,
     }));
-    validateExactObligations(
+    const obligationsCheck = validateExactObligations(
         plan.obligations,
         records.map(({ obligationId }) => obligationId),
         "aggregation",
     );
+    if (!obligationsCheck.ok) return obligationsCheck;
 
     for (const { probability, status } of records) {
         const validProbability =
@@ -77,16 +83,19 @@ const validateAggregatedResults = (
             probability >= 0 &&
             probability <= 1;
         if (!validProbability || status !== classify(probability)) {
-            fail(
+            return failedCheck(
                 "aggregation",
                 "an aggregated probability or status is invalid.",
             );
         }
     }
 
-    return records.sort((left, right) =>
-        compareStrings(left.obligationId, right.obligationId),
-    );
+    return {
+        ok: true as const,
+        value: records.sort((left, right) =>
+            compareStrings(left.obligationId, right.obligationId),
+        ),
+    };
 };
 
 type UsageEntry = AuditRequestEvidence["usage"][number];
@@ -102,7 +111,7 @@ const isTokenCount = (count: number) =>
     Number.isSafeInteger(count) && count >= 0;
 
 /** Copies one usage entry: a stage, an optional kind, and either an HTTP status or token counts. */
-const copyUsageEntry = (entry: UsageEntry): UsageEntry => {
+const copyUsageEntry = (entry: UsageEntry) => {
     if (
         typeof entry.stage !== "string" ||
         entry.stage.trim().length === 0 ||
@@ -110,7 +119,7 @@ const copyUsageEntry = (entry: UsageEntry): UsageEntry => {
             entry.kind !== "evaluation" &&
             entry.kind !== "integrity")
     ) {
-        fail("request-evidence", INVALID_USAGE);
+        return failedCheck("request-evidence", INVALID_USAGE);
     }
     const common = {
         stage: entry.stage,
@@ -122,17 +131,23 @@ const copyUsageEntry = (entry: UsageEntry): UsageEntry => {
             "inputTokens" in entry ||
             "outputTokens" in entry
         ) {
-            fail("request-evidence", INVALID_USAGE);
+            return failedCheck("request-evidence", INVALID_USAGE);
         }
-        return { ...common, status: entry.status };
+        return {
+            ok: true as const,
+            value: { ...common, status: entry.status },
+        };
     }
     if (!isTokenCount(entry.inputTokens) || !isTokenCount(entry.outputTokens)) {
-        fail("request-evidence", INVALID_USAGE);
+        return failedCheck("request-evidence", INVALID_USAGE);
     }
     return {
-        ...common,
-        inputTokens: entry.inputTokens,
-        outputTokens: entry.outputTokens,
+        ok: true as const,
+        value: {
+            ...common,
+            inputTokens: entry.inputTokens,
+            outputTokens: entry.outputTokens,
+        },
     };
 };
 
@@ -145,59 +160,122 @@ const hasVerifiedIdentity = (request: AuditRequestEvidence) =>
     request.obligationIds.length > 0;
 
 /** Copies one verified request with validated usage that identifies a safe adopted total. */
-const copyRequestEvidence = (
-    request: AuditRequestEvidence,
-): AuditRequestEvidence => {
+const copyRequestEvidence = (request: AuditRequestEvidence) => {
     if (!hasVerifiedIdentity(request)) {
-        fail(
+        return failedCheck(
             "request-evidence",
             "request evidence is incomplete or has invalid hashes.",
         );
     }
-    const usage = request.usage.map(copyUsageEntry);
+    const usage: UsageEntry[] = [];
+    for (const entry of request.usage) {
+        const copied = copyUsageEntry(entry);
+        if (!copied.ok) return copied;
+        usage.push(copied.value);
+    }
     try {
         reviewUsageForEvidence({ usage });
     } catch {
-        fail(
+        return failedCheck(
             "request-evidence",
             "request usage evidence cannot identify a safe adopted evaluation total.",
         );
     }
     return {
-        requestHash: request.requestHash,
-        sourceHash: request.sourceHash,
-        questionSetHash: request.questionSetHash,
-        integrityStatus: request.integrityStatus,
-        method: request.method,
-        usage,
-        obligationIds: [...request.obligationIds],
+        ok: true as const,
+        value: {
+            requestHash: request.requestHash,
+            sourceHash: request.sourceHash,
+            questionSetHash: request.questionSetHash,
+            integrityStatus: request.integrityStatus,
+            method: request.method,
+            usage,
+            obligationIds: [...request.obligationIds],
+        },
     };
 };
 
 const copyAndValidateEvidence = (requests: readonly AuditRequestEvidence[]) => {
     if (requests.length === 0) {
-        fail("request-evidence", "at least one verified request is required.");
+        return failedCheck(
+            "request-evidence",
+            "at least one verified request is required.",
+        );
     }
-    return requests.map(copyRequestEvidence);
+    const copiedRequests: AuditRequestEvidence[] = [];
+    for (const request of requests) {
+        const copied = copyRequestEvidence(request);
+        if (!copied.ok) return copied;
+        copiedRequests.push(copied.value);
+    }
+    return { ok: true as const, value: copiedRequests };
 };
 
 /** The summed usage of every verified request; an unsafe total fails the request evidence. */
 const totalRequestUsage = (requests: readonly AuditRequestEvidence[]) => {
     try {
-        return requests.reduce(
-            (total, request) =>
-                addReviewUsageBreakdowns(
-                    total,
-                    reviewUsageForEvidence(request),
-                ),
-            emptyReviewUsageBreakdown(),
-        );
+        return {
+            ok: true as const,
+            value: requests.reduce(
+                (total, request) =>
+                    addReviewUsageBreakdowns(
+                        total,
+                        reviewUsageForEvidence(request),
+                    ),
+                emptyReviewUsageBreakdown(),
+            ),
+        };
     } catch {
-        return fail(
+        return failedCheck(
             "request-evidence",
             "request usage totals exceed the safe integer range.",
         );
     }
+};
+
+const prepareCertificateData = (
+    plan: AuditPlan,
+    evaluated: readonly string[],
+    aggregated: readonly string[],
+    requests: readonly AuditRequestEvidence[],
+    aggregatedResults: readonly AuditAggregatedResult[],
+) => {
+    const coverageCheck = firstFailedCheck([
+        () =>
+            validateExactObligations(plan.obligations, evaluated, "evaluation"),
+        () =>
+            validateExactObligations(
+                plan.obligations,
+                aggregated,
+                "aggregation",
+            ),
+    ]);
+    if (!coverageCheck.ok) return coverageCheck;
+
+    const resultRecords = validateAggregatedResults(plan, aggregatedResults);
+    if (!resultRecords.ok) return resultRecords;
+
+    const verifiedRequests = copyAndValidateEvidence(requests);
+    if (!verifiedRequests.ok) return verifiedRequests;
+
+    const requestCoverageCheck = validateExactObligations(
+        plan.obligations,
+        verifiedRequests.value.flatMap(({ obligationIds }) => obligationIds),
+        "request-evidence",
+    );
+    if (!requestCoverageCheck.ok) return requestCoverageCheck;
+
+    const usageBreakdown = totalRequestUsage(verifiedRequests.value);
+    if (!usageBreakdown.ok) return usageBreakdown;
+
+    return {
+        ok: true as const,
+        value: {
+            resultRecords: resultRecords.value,
+            verifiedRequests: verifiedRequests.value,
+            usageBreakdown: usageBreakdown.value,
+        },
+    };
 };
 
 /**
@@ -211,16 +289,15 @@ export const createAuditCertificate = (
     requests: readonly AuditRequestEvidence[],
     aggregatedResults: readonly AuditAggregatedResult[],
 ) => {
-    validateExactObligations(plan.obligations, evaluated, "evaluation");
-    validateExactObligations(plan.obligations, aggregated, "aggregation");
-    const resultRecords = validateAggregatedResults(plan, aggregatedResults);
-    const verifiedRequests = copyAndValidateEvidence(requests);
-    validateExactObligations(
-        plan.obligations,
-        verifiedRequests.flatMap(({ obligationIds }) => obligationIds),
-        "request-evidence",
+    const prepared = prepareCertificateData(
+        plan,
+        evaluated,
+        aggregated,
+        requests,
+        aggregatedResults,
     );
-    const usageBreakdown = totalRequestUsage(verifiedRequests);
+    assertCheck(prepared);
+    const { resultRecords, verifiedRequests, usageBreakdown } = prepared.value;
     const evaluatedIds = [...evaluated].sort(compareStrings);
     const aggregatedIds = [...aggregated].sort(compareStrings);
     const statuses = plan.obligations

@@ -107,6 +107,32 @@ const runWithCapturedCertificates = async (
     return { outcome, certificates, requests: http.requests };
 };
 
+for (const optedIn of [false, true]) {
+    test(`review request captures its experimental opt-in at construction (${optedIn})`, async () => {
+        const input = collectTemporaryReviewInput("project");
+        const http = captureHttp();
+        const options = {
+            provider: cloudflareProvider,
+            experimentalOptIn: optedIn,
+            fetch: http.fetch,
+        };
+        const request = createReviewRequest(options);
+        options.experimentalOptIn = !optedIn;
+
+        const result = request(input, { partitioned: false });
+        if (optedIn) {
+            await expect(result).resolves.toHaveProperty("certificate");
+            expectCloudflareRequests(http.requests, "clef-flash", 1);
+        } else {
+            await expect(result).rejects.toThrow(
+                "experimental-provider-requires-opt-in",
+            );
+            expect(http.requests).toHaveLength(0);
+        }
+        expect(Object.isFrozen(options)).toBe(false);
+    });
+}
+
 test("an empty diff succeeds with Cloudflare selected and no credentials, warning, or HTTP", async () => {
     const http = captureHttp();
     const warnings = captureWarnings();

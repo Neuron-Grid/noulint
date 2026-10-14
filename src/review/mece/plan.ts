@@ -1,13 +1,10 @@
-import {
-    compareStrings,
-    deepFreeze,
-    hashJson,
-} from "@/src/review/audit/value.ts";
+import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import {
     type ContextPlan,
     createContextPlan,
 } from "@/src/review/context-plan.ts";
+import { deepFreeze } from "@/src/review/immutable.ts";
 import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {

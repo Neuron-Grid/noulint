@@ -543,6 +543,18 @@ test("rejected actual-1 usage is integrity and unknown usage stays out of token 
     });
 });
 
+test("review usage rejects an unsafe observation at its public boundary", () => {
+    expect(() =>
+        reviewUsageForObservations([
+            {
+                stage: "actual-1",
+                inputTokens: Number.MAX_SAFE_INTEGER + 1,
+                outputTokens: 0,
+            },
+        ]),
+    ).toThrow("Review usage evidence is invalid.");
+});
+
 test("unknown usage request totals reject unsafe sums", () => {
     expect(() =>
         totalReviewUsage({
@@ -560,6 +572,22 @@ test("unknown usage request totals reject unsafe sums", () => {
             },
         }),
     ).toThrow(/safe integer range/);
+    expect(() =>
+        totalReviewUsage({
+            evaluation: {
+                requests: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                unknownUsageRequests: Number.MAX_SAFE_INTEGER,
+            },
+            integrity: {
+                requests: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                unknownUsageRequests: 1,
+            },
+        }),
+    ).toThrow(RangeError);
 });
 
 test("printReviewResult writes through its single-operation output", () => {

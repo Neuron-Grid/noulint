@@ -1,3 +1,4 @@
+import { deepFreeze } from "@/src/review/immutable.ts";
 import type { ReviewUsageObservation } from "@/src/type/review/response.ts";
 
 /** An operational failure retaining only sanitized usage, never request/response bodies. */
@@ -10,7 +11,11 @@ export class ProviderUsageError extends Error {
     ) {
         super(message);
         this.name = "ProviderUsageError";
-        this.usage = usage;
+        this.usage = deepFreeze(structuredClone(usage));
+        Object.defineProperty(this, "usage", {
+            writable: false,
+            configurable: false,
+        });
     }
 }
 

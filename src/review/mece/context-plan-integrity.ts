@@ -1,5 +1,5 @@
 import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
-import { filterSystemOneCapability } from "@/src/review/context-plan.ts";
+import { filterSystemOneCapability } from "@/src/review/capabilities.ts";
 import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import { exactSet } from "./identifiers.ts";
 import type { MecePlan } from "./plan.ts";

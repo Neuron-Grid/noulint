@@ -1,4 +1,4 @@
-import { captureRootDirectoryIdentity } from "@/src/review/snapshot/filesystem.ts";
+import { captureRootDirectoryIdentity } from "@/src/review/snapshot/node-filesystem.ts";
 import {
     captureGitIndex,
     type GitIndexSnapshot,

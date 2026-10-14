@@ -1,7 +1,5 @@
-import {
-    capturePathIdentity,
-    UnsupportedPathAncestorError,
-} from "@/src/review/snapshot/filesystem.ts";
+import { capturePathIdentity } from "@/src/review/snapshot/node-filesystem.ts";
+import { UnsupportedPathAncestorError } from "@/src/review/snapshot/policy.ts";
 import {
     type GitIndexSnapshot,
     gitIdentityForPath,

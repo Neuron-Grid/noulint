@@ -1,3 +1,4 @@
+import { deepFreeze } from "@/src/review/immutable.ts";
 import type { SystemOneUsageAttempt } from "@/src/type/review/system-one.ts";
 
 export class SystemOneProviderError extends Error {
@@ -6,7 +7,11 @@ export class SystemOneProviderError extends Error {
     constructor(message: string, usage: readonly SystemOneUsageAttempt[]) {
         super(message);
         this.name = "SystemOneProviderError";
-        this.usage = usage;
+        this.usage = deepFreeze(structuredClone(usage));
+        Object.defineProperty(this, "usage", {
+            writable: false,
+            configurable: false,
+        });
     }
 }
 

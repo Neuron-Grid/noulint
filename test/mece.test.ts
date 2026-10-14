@@ -6,6 +6,7 @@ import {
     DEFAULT_AUDIT_RULE_IDS,
     DEFAULT_AUDIT_RULES,
 } from "@/src/review/audit-rules.ts";
+import { createContextPlan } from "@/src/review/context-plan.ts";
 import {
     createFailedMeceEvaluations,
     createMeceCertificate,
@@ -65,7 +66,7 @@ test("built-in rules create one project-wide obligation each, not one per file",
     ]);
     expect(Object.isFrozen(plan)).toBe(true);
     expect(Object.isFrozen(plan.contextPlans[0]?.includedChunks)).toBe(true);
-    expect(Object.isFrozen(QUESTIONS.F01_SHARED_MUTABLE_STATE)).toBe(false);
+    expect(Object.isFrozen(QUESTIONS.F01_SHARED_MUTABLE_STATE)).toBe(true);
     expect(certificate.planned).toHaveLength(20);
     expect(certificate.aggregated).toEqual(certificate.planned);
     expect(certificate.usage.summary.evaluationAttempts).toBe(1);
@@ -101,6 +102,29 @@ test("plans freeze independent copies instead of caller-owned input or questions
     expect(plan.sourceManifest.actualSources[0]?.contentHash).toBe(
         hash(originalContent),
     );
+});
+
+test("canonical questions reject mutation and stay stable in later plans", () => {
+    const questionId = "F01_SHARED_MUTABLE_STATE";
+    const input = createInput();
+    const firstPlan = createMecePlan(input, binding);
+    const canonicalQuestion = QUESTIONS[questionId];
+    const criteria = canonicalQuestion.criteria;
+    if (criteria === undefined) throw new Error("Expected question criteria.");
+
+    expect(Object.isFrozen(QUESTIONS)).toBe(true);
+    expect(Object.isFrozen(canonicalQuestion)).toBe(true);
+    expect(Object.isFrozen(criteria)).toBe(true);
+    expect(
+        Reflect.set(canonicalQuestion, "instructions", "caller mutation"),
+    ).toBe(false);
+    expect(Reflect.set(criteria, "true", "caller mutation")).toBe(false);
+
+    const laterPlan = createMecePlan(createInput(), binding);
+    expect(laterPlan.planHash).toBe(firstPlan.planHash);
+    expect(
+        laterPlan.contextPlans[0]?.request.questions[questionId]?.instructions,
+    ).toBe(canonicalQuestion.instructions);
 });
 
 test("disabled rules are explicit while enabled questions load exactly", () => {
@@ -209,6 +233,62 @@ test("relation obligations retain their declared sources, edges, and exact byte 
         coveredBytes: contextPlan.byteCoverage.totalBytes,
         totalBytes: contextPlan.byteCoverage.totalBytes,
     });
+});
+
+test("context plans freeze copies without freezing caller questions or relations", () => {
+    const input = createInput();
+    const mutableQuestion = question();
+    const relation = {
+        id: "a-depends-on-b",
+        from: "src/a.ts",
+        to: "src/b.ts",
+        relation: "depends-on",
+    };
+    const plan = createContextPlan(
+        input,
+        {
+            obligationId: "obligation-1",
+            ruleId: "rule-1",
+            questionId: "question-1",
+            scopeId: "scope-1",
+            requiredSources: ["src/a.ts"],
+            sourceIds: ["diff", "file:src/a.ts"],
+            missingSources: [],
+            dependencyRelations: [relation],
+            question: mutableQuestion,
+            partitioned: false,
+        },
+        binding,
+    );
+    const plannedQuestion = plan.request.questions["question-1"];
+    if (plannedQuestion === undefined)
+        throw new Error("Expected the planned question.");
+    const criteria = mutableQuestion.criteria;
+    if (criteria === undefined) throw new Error("Expected question criteria.");
+    const identityBeforeMutation = {
+        id: plan.id,
+        questionHash: plan.questionHash,
+        requestQuestion: structuredClone(plannedQuestion),
+        relations: structuredClone(plan.dependencyRelations),
+    };
+
+    expect(
+        Reflect.set(mutableQuestion, "instructions", "changed by caller"),
+    ).toBe(true);
+    expect(Reflect.set(criteria, "true", "changed criterion")).toBe(true);
+    expect(Reflect.set(relation, "from", "src/changed.ts")).toBe(true);
+
+    expect(Object.isFrozen(mutableQuestion)).toBe(false);
+    expect(Object.isFrozen(criteria)).toBe(false);
+    expect(Object.isFrozen(relation)).toBe(false);
+    expect(plan.id).toBe(identityBeforeMutation.id);
+    expect(plan.questionHash).toBe(identityBeforeMutation.questionHash);
+    expect(plan.request.questions["question-1"]).toEqual(
+        identityBeforeMutation.requestQuestion,
+    );
+    expect(plan.dependencyRelations).toEqual(identityBeforeMutation.relations);
+    expect(Object.isFrozen(plannedQuestion)).toBe(true);
+    expect(Object.isFrozen(plan.dependencyRelations[0])).toBe(true);
 });
 
 test("known but excluded relation sources remain planned and fail closed", () => {

@@ -13,6 +13,7 @@ import type {
 } from "@/src/type/review/system-one.ts";
 import { createCloudflareSystemOneProvider } from "./providers/cloudflare-clef.ts";
 import {
+    getModelCapabilities,
     resolveSystemOneBinding,
     SYSTEM_ONE_MODEL_DEFINITIONS,
     SYSTEM_ONE_PROVIDER_DEFINITIONS,
@@ -21,6 +22,7 @@ import {
 import { createTypeSafeSystemOneProvider } from "./providers/typesafe.ts";
 
 export {
+    getModelCapabilities,
     resolveSystemOneBinding,
     SYSTEM_ONE_MODEL_DEFINITIONS,
     SYSTEM_ONE_PROVIDER_DEFINITIONS,

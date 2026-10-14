@@ -10,10 +10,14 @@ import type {
     ReviewResult,
     ReviewUsageObservation,
 } from "@/src/type/review/response.ts";
-import type { ClefPreparedInput } from "./input.ts";
-import { prepareClefInput } from "./input.ts";
+import type { ClefInputPreparation, ClefPreparedInput } from "./input.ts";
+import { checkClefInput } from "./input.ts";
 import { restoreAnswers } from "./response.ts";
-import type { Calibration, UsageObservation } from "./usage-calibration.ts";
+import type {
+    Calibration,
+    MeasurementOutcome,
+    UsageObservation,
+} from "./usage-calibration.ts";
 import {
     calibrateUsagePlateau,
     MIN_PROBE_INCREMENT_TOKENS,
@@ -24,14 +28,14 @@ import {
     stableUsage,
 } from "./usage-calibration.ts";
 
-export type { ClefPreparedInput } from "./input.ts";
+export type { ClefInputPreparation, ClefPreparedInput } from "./input.ts";
+export { checkClefInput, prepareClefInput } from "./input.ts";
 export {
     checkClefResponse,
     parseClefResponse,
     restoreClefAnswers,
 } from "./response.ts";
 export { MAX_CLEF_REQUEST_BODY_BYTES } from "./usage-calibration.ts";
-export { prepareClefInput };
 
 // 1 actual + 2 baseline + 19 calibration + 1 repeat + 2 probe-only + 2 suffix + 2 closing checks.
 const MAX_EVALUATION_REQUESTS = 29;
@@ -52,6 +56,19 @@ export type ClefUsageDiagnosticsResult = {
         usage: readonly ReviewUsageObservation[];
     };
 };
+export type ClefUsageDiagnosticsOutcome =
+    | ClefUsageDiagnosticsResult
+    | {
+          kind: "invalid-input";
+          completeness: "not-proven";
+          message: string;
+      }
+    | {
+          kind: "inconclusive";
+          completeness: "not-proven";
+          message: string;
+          usage: readonly ReviewUsageObservation[];
+      };
 
 type ClefRequest = (
     prepared: ClefPreparedInput,
@@ -89,10 +106,10 @@ const createDiagnosticSender = (
     request: ClefRequest,
 ) => {
     const observations: ReviewUsageObservation[] = [];
-    const sentStages: string[] = [];
+    let sentRequestCount = 0;
     const send: SendDiagnostic = async (stage, state) => {
-        sentStages.push(stage);
-        if (sentStages.length > MAX_EVALUATION_REQUESTS) {
+        sentRequestCount += 1;
+        if (sentRequestCount > MAX_EVALUATION_REQUESTS) {
             throw new Error(
                 "Cloudflare CLEF usage diagnostic request budget was exhausted.",
             );
@@ -110,12 +127,22 @@ const createDiagnosticSender = (
 };
 
 /** Samples the empty state twice; both samples must report the same usage. */
-const measureBaseline = async (send: SendDiagnostic) => {
+const measureBaseline = async (
+    send: SendDiagnostic,
+): Promise<
+    MeasurementOutcome<{
+        samples: UsageObservation[];
+        baseline: UsageObservation;
+    }>
+> => {
     const samples = [
         observe("baseline-1", await send("baseline-1", "")),
         observe("baseline-2", await send("baseline-2", "")),
     ];
-    return { samples, baseline: stableUsage("baseline", samples) };
+    const baseline = stableUsage("baseline", samples);
+    return baseline.kind === "measured"
+        ? { kind: "measured", value: { samples, baseline: baseline.value } }
+        : baseline;
 };
 
 /**
@@ -123,53 +150,90 @@ const measureBaseline = async (send: SendDiagnostic) => {
  * pending calibration; a later evaluation instead rechecks the cached plateau,
  * which requires an unchanged baseline.
  */
-const calibrationFor = async (
-    calibrations: Map<string, Promise<Calibration>>,
+type CalibrationLookup = (
     questionSetHash: string,
     baselineTokens: number,
     send: SendDiagnostic,
-) => {
-    const cached = calibrations.get(questionSetHash);
-    if (cached === undefined) {
-        const run = calibrateUsagePlateau(baselineTokens, send);
-        const pending = run.then(({ calibration }) => calibration);
-        calibrations.set(questionSetHash, pending);
-        const [{ usage }, calibration] = await Promise.all([run, pending]);
-        return { calibration, usage };
-    }
-    const calibration = await cached;
-    if (baselineTokens !== calibration.baselineTokens) {
-        throw new Error(
-            "Cloudflare CLEF baseline changed since calibration; the usage diagnostic is inconclusive.",
-        );
-    }
-    return {
-        calibration,
-        usage: await recheckCachedPlateau(calibration, send),
+) => Promise<
+    MeasurementOutcome<{ calibration: Calibration; usage: UsageObservation[] }>
+>;
+
+/** Owns the run-local cache; callers can request a calibration but cannot mutate cache state. */
+const createCalibrationLookup = () => {
+    const calibrations = new Map<
+        string,
+        Promise<MeasurementOutcome<Calibration>>
+    >();
+    const getCalibration: CalibrationLookup = async (
+        questionSetHash,
+        baselineTokens,
+        send,
+    ) => {
+        const cached = calibrations.get(questionSetHash);
+        if (cached === undefined) {
+            const run = calibrateUsagePlateau(baselineTokens, send);
+            const pending = run.then((outcome) =>
+                outcome.kind === "measured"
+                    ? {
+                          kind: "measured" as const,
+                          value: outcome.value.calibration,
+                      }
+                    : outcome,
+            );
+            calibrations.set(questionSetHash, pending);
+            const [outcome] = await Promise.all([run, pending]);
+            return outcome;
+        }
+        const calibrationOutcome = await cached;
+        if (calibrationOutcome.kind === "inconclusive")
+            return calibrationOutcome;
+        const calibration = calibrationOutcome.value;
+        if (baselineTokens !== calibration.baselineTokens) {
+            return {
+                kind: "inconclusive",
+                message:
+                    "Cloudflare CLEF baseline changed since calibration; the usage diagnostic is inconclusive.",
+            };
+        }
+        const recheck = await recheckCachedPlateau(calibration, send);
+        return recheck.kind === "measured"
+            ? {
+                  kind: "measured",
+                  value: { calibration, usage: recheck.value },
+              }
+            : recheck;
     };
+    return getCalibration;
 };
 
 /** Actual usage must grow from the baseline and stay strictly below the observed plateau. */
-const assertBelowPlateau = (
+const checkBelowPlateau = (
     baselineTokens: number,
     actualTokens: number,
     calibration: Calibration,
-) => {
+): MeasurementOutcome<void> => {
     if (baselineTokens >= actualTokens) {
-        throw new Error(
-            "Cloudflare CLEF usage did not grow from the empty-state baseline; the usage diagnostic is inconclusive.",
-        );
+        return {
+            kind: "inconclusive",
+            message:
+                "Cloudflare CLEF usage did not grow from the empty-state baseline; the usage diagnostic is inconclusive.",
+        };
     }
     if (actualTokens > calibration.observedInputTokenPlateau) {
-        throw new Error(
-            "Cloudflare CLEF actual usage exceeded its previously observed counter plateau; the usage diagnostic is inconclusive.",
-        );
+        return {
+            kind: "inconclusive",
+            message:
+                "Cloudflare CLEF actual usage exceeded its previously observed counter plateau; the usage diagnostic is inconclusive.",
+        };
     }
     if (actualTokens === calibration.observedInputTokenPlateau) {
-        throw new Error(
-            "Cloudflare CLEF usage diagnostic saturated at the observed counter plateau; input coverage remains unproven.",
-        );
+        return {
+            kind: "inconclusive",
+            message:
+                "Cloudflare CLEF usage diagnostic saturated at the observed counter plateau; input coverage remains unproven.",
+        };
     }
+    return { kind: "measured", value: undefined };
 };
 
 /**
@@ -182,12 +246,13 @@ const measureProbeIncrements = async (
     baselineTokens: number,
     actualTokens: number,
     calibration: Calibration,
-) => {
+): Promise<MeasurementOutcome<UsageObservation[]>> => {
     const probeOnlySamples = [
         observe("probe-only-1", await send("probe-only-1", PROBE_SUFFIX)),
         observe("probe-only-2", await send("probe-only-2", PROBE_SUFFIX)),
     ];
     const probeOnlyUsage = stableUsage("probe-only", probeOnlySamples);
+    if (probeOnlyUsage.kind === "inconclusive") return probeOnlyUsage;
     const extendedState = state + PROBE_SUFFIX;
     const extendedSamples = [
         observe(
@@ -200,33 +265,53 @@ const measureProbeIncrements = async (
         ),
     ];
     const extendedUsage = stableUsage("actual-plus-probe", extendedSamples);
-    if (extendedUsage.inputTokens > calibration.observedInputTokenPlateau) {
-        throw new Error(
-            "Cloudflare CLEF padded usage exceeded its previously observed counter plateau; the usage diagnostic is inconclusive.",
-        );
+    if (extendedUsage.kind === "inconclusive") return extendedUsage;
+    if (
+        extendedUsage.value.inputTokens > calibration.observedInputTokenPlateau
+    ) {
+        return {
+            kind: "inconclusive",
+            message:
+                "Cloudflare CLEF padded usage exceeded its previously observed counter plateau; the usage diagnostic is inconclusive.",
+        };
     }
-    if (extendedUsage.inputTokens === calibration.observedInputTokenPlateau) {
-        throw new Error(
-            "Cloudflare CLEF usage diagnostic saturated at the observed counter plateau; input coverage remains unproven.",
-        );
+    if (
+        extendedUsage.value.inputTokens ===
+        calibration.observedInputTokenPlateau
+    ) {
+        return {
+            kind: "inconclusive",
+            message:
+                "Cloudflare CLEF usage diagnostic saturated at the observed counter plateau; input coverage remains unproven.",
+        };
     }
-    if (probeOnlyUsage.inputTokens >= calibration.observedInputTokenPlateau) {
-        throw new Error(
-            "Cloudflare CLEF probe-only usage saturated before comparison; the diagnostic is inconclusive.",
-        );
+    if (
+        probeOnlyUsage.value.inputTokens >=
+        calibration.observedInputTokenPlateau
+    ) {
+        return {
+            kind: "inconclusive",
+            message:
+                "Cloudflare CLEF probe-only usage saturated before comparison; the diagnostic is inconclusive.",
+        };
     }
-    const actualIncrement = extendedUsage.inputTokens - actualTokens;
-    const probeIncrement = probeOnlyUsage.inputTokens - baselineTokens;
+    const actualIncrement = extendedUsage.value.inputTokens - actualTokens;
+    const probeIncrement = probeOnlyUsage.value.inputTokens - baselineTokens;
     if (
         actualIncrement < MIN_PROBE_INCREMENT_TOKENS ||
         probeIncrement < MIN_PROBE_INCREMENT_TOKENS ||
         Math.abs(actualIncrement - probeIncrement) > PROBE_INCREMENT_TOLERANCE
     ) {
-        throw new Error(
-            "Cloudflare CLEF padding increments do not match the usage diagnostic boundary; behavior is inconclusive.",
-        );
+        return {
+            kind: "inconclusive",
+            message:
+                "Cloudflare CLEF padding increments do not match the usage diagnostic boundary; behavior is inconclusive.",
+        };
     }
-    return [...probeOnlySamples, ...extendedSamples];
+    return {
+        kind: "measured",
+        value: [...probeOnlySamples, ...extendedSamples],
+    };
 };
 
 /** Final baseline and actual samples must still match their earlier samples. */
@@ -235,7 +320,7 @@ const confirmStableUsage = async (
     state: string,
     baselineSamples: readonly UsageObservation[],
     actualSamples: readonly UsageObservation[],
-) => {
+): Promise<MeasurementOutcome<UsageObservation[]>> => {
     const baselineFinal = observe(
         "baseline-final",
         await send("baseline-final", ""),
@@ -244,78 +329,98 @@ const confirmStableUsage = async (
         "actual-final",
         await send("actual-final", state),
     );
-    stableUsage("baseline across evaluation", [
+    const baselineStability = stableUsage("baseline across evaluation", [
         ...baselineSamples,
         baselineFinal,
     ]);
-    stableUsage("actual across evaluation", [...actualSamples, actualFinal]);
-    return [baselineFinal, actualFinal];
+    if (baselineStability.kind === "inconclusive") return baselineStability;
+    const actualStability = stableUsage("actual across evaluation", [
+        ...actualSamples,
+        actualFinal,
+    ]);
+    if (actualStability.kind === "inconclusive") return actualStability;
+    return { kind: "measured", value: [baselineFinal, actualFinal] };
 };
+
+type DiagnosticRunOutcome =
+    | { kind: "completed"; result: ClefUsageDiagnosticsResult }
+    | { kind: "inconclusive"; message: string };
 
 /** Runs one usage diagnostic; answers come only from the unpadded actual-state response. */
 const runUsageDiagnostic = async (
     prepared: ClefPreparedInput,
     send: SendDiagnostic,
-    calibrations: Map<string, Promise<Calibration>>,
-): Promise<ClefUsageDiagnosticsResult> => {
+    getCalibration: CalibrationLookup,
+): Promise<DiagnosticRunOutcome> => {
     const actual = await send("actual-1", prepared.state);
     const actualFirst = observe("actual-1", actual);
-    const { samples: baselineSamples, baseline } = await measureBaseline(send);
-    const calibrated = await calibrationFor(
-        calibrations,
+    const baselineMeasurement = await measureBaseline(send);
+    if (baselineMeasurement.kind === "inconclusive") return baselineMeasurement;
+    const { samples: baselineSamples, baseline } = baselineMeasurement.value;
+    const calibration = await getCalibration(
         prepared.questionSetHash,
         baseline.inputTokens,
         send,
     );
+    if (calibration.kind === "inconclusive") return calibration;
+    const calibrated = calibration.value;
     const actualRepeat = observe(
         "actual-2",
         await send("actual-2", prepared.state),
     );
     const actualSamples = [actualFirst, actualRepeat];
     const actualUsage = stableUsage("actual", actualSamples);
-    assertBelowPlateau(
+    if (actualUsage.kind === "inconclusive") return actualUsage;
+    const belowPlateau = checkBelowPlateau(
         baseline.inputTokens,
-        actualUsage.inputTokens,
+        actualUsage.value.inputTokens,
         calibrated.calibration,
     );
-    const probeSamples = await measureProbeIncrements(
+    if (belowPlateau.kind === "inconclusive") return belowPlateau;
+    const probeMeasurement = await measureProbeIncrements(
         send,
         prepared.state,
         baseline.inputTokens,
-        actualUsage.inputTokens,
+        actualUsage.value.inputTokens,
         calibrated.calibration,
     );
-    const finalSamples = await confirmStableUsage(
+    if (probeMeasurement.kind === "inconclusive") return probeMeasurement;
+    const finalMeasurement = await confirmStableUsage(
         send,
         prepared.state,
         baselineSamples,
         actualSamples,
     );
+    if (finalMeasurement.kind === "inconclusive") return finalMeasurement;
     return {
-        kind: "usage-diagnostic",
-        completeness: "not-proven",
-        observedResult: {
-            model: actual.model,
-            answers: restoreAnswers(actual, prepared),
-        },
-        telemetry: {
-            hashes: {
-                requestHash: prepared.requestHash,
-                sourceHash: prepared.sourceHash,
-                questionSetHash: prepared.questionSetHash,
+        kind: "completed",
+        result: {
+            kind: "usage-diagnostic",
+            completeness: "not-proven",
+            observedResult: {
+                model: actual.model,
+                answers: restoreAnswers(actual, prepared),
             },
-            observedCounterPlateau: {
-                inputTokens: calibrated.calibration.observedInputTokenPlateau,
-                paddingLength: calibrated.calibration.plateauPaddingLength,
+            telemetry: {
+                hashes: {
+                    requestHash: prepared.requestHash,
+                    sourceHash: prepared.sourceHash,
+                    questionSetHash: prepared.questionSetHash,
+                },
+                observedCounterPlateau: {
+                    inputTokens:
+                        calibrated.calibration.observedInputTokenPlateau,
+                    paddingLength: calibrated.calibration.plateauPaddingLength,
+                },
+                usage: [
+                    actualFirst,
+                    ...baselineSamples,
+                    ...calibrated.usage,
+                    actualRepeat,
+                    ...probeMeasurement.value,
+                    ...finalMeasurement.value,
+                ],
             },
-            usage: [
-                actualFirst,
-                ...baselineSamples,
-                ...calibrated.usage,
-                actualRepeat,
-                ...probeSamples,
-                ...finalSamples,
-            ],
         },
     };
 };
@@ -349,18 +454,45 @@ export const createClefUsageDiagnosticsEvaluator = (
     model: ClefModel,
     request: ClefRequest,
 ) => {
-    const calibrations = new Map<string, Promise<Calibration>>();
+    const getCalibration = createCalibrationLookup();
     let disabled = false;
 
     const evaluate = async (input: DecisionInput) => {
-        const prepared = prepareClefInput(input, model);
-        if (disabled)
-            throw new Error(
-                "Cloudflare CLEF usage diagnostics are disabled after an inconclusive measurement.",
-            );
+        const preparation: ClefInputPreparation = checkClefInput(input, model);
+        if (!preparation.ok) {
+            return {
+                kind: "invalid-input" as const,
+                completeness: "not-proven" as const,
+                message: preparation.message,
+            };
+        }
+        const prepared = preparation.value;
+        if (disabled) {
+            return {
+                kind: "inconclusive" as const,
+                completeness: "not-proven" as const,
+                message:
+                    "Cloudflare CLEF usage diagnostics are disabled after an inconclusive measurement.",
+                usage: [],
+            };
+        }
         const { send, observed } = createDiagnosticSender(prepared, request);
         try {
-            return await runUsageDiagnostic(prepared, send, calibrations);
+            const outcome = await runUsageDiagnostic(
+                prepared,
+                send,
+                getCalibration,
+            );
+            if (outcome.kind === "inconclusive") {
+                disabled = true;
+                return {
+                    kind: "inconclusive" as const,
+                    completeness: "not-proven" as const,
+                    message: outcome.message,
+                    usage: observed(),
+                };
+            }
+            return outcome.result;
         } catch (error) {
             if (
                 !(error instanceof InputLimitError) &&

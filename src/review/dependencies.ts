@@ -1,5 +1,9 @@
 import { dirname, join, normalize } from "node:path/posix";
 import { compareStrings } from "@/src/review/audit/value.ts";
+import {
+    aliasBases,
+    pathAliases,
+} from "@/src/review/dependencies/path-aliases.ts";
 
 /** A static module dependency between two snapshot files, identified by path. */
 export type SourceDependency = {
@@ -27,98 +31,8 @@ const SPECIFIER_PATTERNS = [
     /\b(?:import|require)\s*\(\s*["']([^"'\n]+)["']\s*\)/gu,
 ];
 
-type PathAlias = {
-    prefix: string;
-    suffix: string;
-    targets: readonly string[];
-};
-
 const isModulePath = (path: string) =>
     MODULE_EXTENSIONS.some((extension) => path.endsWith(extension));
-
-/**
- * JSONC tokens in scan order: a string (possibly unterminated), a line comment
- * (replaced by its newline), or a block comment (possibly unterminated).
- */
-const JSONC_TOKEN =
-    /"(?:[^"\\]|\\[\s\S]|\\$)*(?:"|$)|\/\/[^\n]*\n?|\/\*[\s\S]*?(?:\*\/|$)/gu;
-
-/** Removes JSONC comments and trailing commas while leaving string contents intact. */
-const withoutJsonComments = (text: string) =>
-    text
-        .replace(JSONC_TOKEN, (token) => {
-            if (token.startsWith('"')) return token;
-            return token.startsWith("//") ? "\n" : "";
-        })
-        .replace(/,(\s*[}\]])/gu, "$1");
-
-type JsonText = { ok: true; value: unknown } | { ok: false };
-
-/** Parses JSON text; text that is not JSON is reported rather than thrown. */
-const parseJsonText = (text: string): JsonText => {
-    try {
-        return { ok: true, value: JSON.parse(text) };
-    } catch {
-        return { ok: false };
-    }
-};
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-    typeof value === "object" && value !== null && !Array.isArray(value);
-
-/**
- * Reads `compilerOptions.paths` from the snapshot's root `tsconfig.json`.
- * `extends` is not followed; an unreadable configuration yields no aliases.
- * @param tsconfig Root tsconfig text from the immutable snapshot, if collected.
- */
-const pathAliases = (tsconfig: string | undefined): PathAlias[] => {
-    if (tsconfig === undefined) return [];
-    const parsed = parseJsonText(withoutJsonComments(tsconfig));
-    const { compilerOptions } =
-        parsed.ok && isRecord(parsed.value) ? parsed.value : {};
-    if (!isRecord(compilerOptions)) return [];
-    const { baseUrl, paths } = compilerOptions;
-    if (!isRecord(paths)) return [];
-    const root = typeof baseUrl === "string" ? baseUrl : ".";
-    return Object.entries(paths)
-        .flatMap(([pattern, targets]) => {
-            const star = pattern.indexOf("*");
-            if (!Array.isArray(targets) || pattern.indexOf("*", star + 1) >= 0)
-                return [];
-            return [
-                {
-                    prefix: star < 0 ? pattern : pattern.slice(0, star),
-                    suffix: star < 0 ? "" : pattern.slice(star + 1),
-                    targets: targets
-                        .filter(
-                            (target): target is string =>
-                                typeof target === "string",
-                        )
-                        .map((target) => join(root, target)),
-                },
-            ];
-        })
-        .toSorted(
-            (left, right) =>
-                right.prefix.length - left.prefix.length ||
-                compareStrings(left.prefix, right.prefix),
-        );
-};
-
-const aliasBases = (specifier: string, aliases: readonly PathAlias[]) =>
-    aliases.flatMap((alias) => {
-        if (
-            !specifier.startsWith(alias.prefix) ||
-            !specifier.endsWith(alias.suffix) ||
-            specifier.length < alias.prefix.length + alias.suffix.length
-        )
-            return [];
-        const matched = specifier.slice(
-            alias.prefix.length,
-            specifier.length - alias.suffix.length,
-        );
-        return alias.targets.map((target) => target.replace("*", matched));
-    });
 
 const candidatesFor = (base: string) => {
     const normalized = normalize(base);
@@ -155,7 +69,7 @@ const specifiersOf = (content: string) =>
 const resolveSpecifier = (
     importer: string,
     specifier: string,
-    aliases: readonly PathAlias[],
+    aliases: Extract<ReturnType<typeof pathAliases>, { ok: true }>["aliases"],
     paths: ReadonlySet<string>,
 ) =>
     (specifier.startsWith(".")
@@ -176,9 +90,13 @@ export const extractSourceDependencies = (
     files: readonly { path: string; content: string }[],
 ): SourceDependency[] => {
     const paths = new Set(files.map(({ path }) => path));
-    const aliases = pathAliases(
+    const aliasResult = pathAliases(
         files.find(({ path }) => path === "tsconfig.json")?.content,
     );
+    if (!aliasResult.ok)
+        throw new Error(
+            `Invalid root tsconfig.json path aliases (${aliasResult.reason}).`,
+        );
     const edges = files
         .filter(({ path }) => isModulePath(path))
         .flatMap((file) =>
@@ -186,7 +104,7 @@ export const extractSourceDependencies = (
                 const target = resolveSpecifier(
                     file.path,
                     specifier,
-                    aliases,
+                    aliasResult.aliases,
                     paths,
                 );
                 return target === undefined || target === file.path

@@ -1,4 +1,5 @@
 import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
+import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import type { Fetch } from "@/src/type/review/request.ts";
 import type {
     SystemOneAnswer,
@@ -12,17 +13,13 @@ import type {
     SystemOneUsageAttempt,
 } from "@/src/type/review/system-one.ts";
 import { validateSystemOneRequest } from "./contract.ts";
+import { SystemOneInputLimitError, SystemOneReadinessError } from "./errors.ts";
 import {
     exchangeSystemOneRequest,
     type SystemOneExchange,
 } from "./exchange.ts";
-import {
-    cloneAndFreezeSystemOneValue,
-    hashSystemOneRequest,
-    SystemOneInputLimitError,
-    SystemOneReadinessError,
-} from "./foundation.ts";
-import { waitForSystemOneRetry } from "./http.ts";
+import { cloneAndFreezeSystemOneValue } from "./foundation.ts";
+import { waitForSystemOneRetry } from "./retry.ts";
 import {
     canonicalAnswersFor,
     type SystemOneWireRequest,
@@ -129,15 +126,17 @@ const exchangeFor = (
                 wire.request,
                 binding.responseModel,
             );
+            const mapped = canonicalAnswersFor(
+                wire,
+                normalized.answers,
+                protocol.providerName,
+            );
+            if (!mapped.ok) throw new Error(mapped.reason);
             return {
                 usage: normalized.usage,
                 value: {
                     ...normalized,
-                    answers: canonicalAnswersFor(
-                        wire,
-                        normalized.answers,
-                        protocol.providerName,
-                    ),
+                    answers: mapped.answers,
                 },
             };
         },
@@ -186,7 +185,12 @@ const evaluateThrough = async (
 export const createSystemOneAdapter = (
     options: SystemOneAdapterOptions,
 ): SystemOneProvider => {
-    const { binding, protocol } = options;
+    const configured = Object.freeze({
+        ...options,
+        binding: cloneAndFreezeSystemOneValue(options.binding),
+        protocol: Object.freeze({ ...options.protocol }),
+    });
+    const { binding, protocol } = configured;
     return {
         providerId: protocol.providerId,
         getCapabilities: async (modelId: SystemOneModelId) => {
@@ -197,6 +201,6 @@ export const createSystemOneAdapter = (
             return binding.capabilities;
         },
         evaluate: (request, context) =>
-            evaluateThrough(options, request, context),
+            evaluateThrough(configured, request, context),
     };
 };

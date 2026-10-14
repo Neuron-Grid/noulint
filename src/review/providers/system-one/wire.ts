@@ -42,19 +42,27 @@ export const wireBodyFor = (
         questions: wire.request.questions,
     });
 
-/** Restores canonical question IDs; a missing wire answer fails closed. */
+/** Restores canonical question IDs, or reports an incomplete mapping without partial answers. */
 export const canonicalAnswersFor = (
     wire: SystemOneWireRequest,
     answers: Readonly<Record<string, SystemOneAnswer>>,
     providerName: string,
-) =>
-    Object.fromEntries(
-        wire.ids.map(({ canonical, wire: wireId }) => {
-            const answer = answers[wireId];
-            if (answer === undefined)
-                throw new Error(
-                    `${providerName} answer mapping was incomplete.`,
-                );
-            return [canonical, answer] as const;
-        }),
-    );
+) => {
+    const entries = wire.ids.map(({ canonical, wire: wireId }) => {
+        const answer = answers[wireId];
+        return answer === undefined
+            ? { ok: false as const }
+            : { ok: true as const, entry: [canonical, answer] as const };
+    });
+    if (entries.some((entry) => !entry.ok))
+        return {
+            ok: false as const,
+            reason: `${providerName} answer mapping was incomplete.`,
+        };
+    return {
+        ok: true as const,
+        answers: Object.fromEntries(
+            entries.flatMap((entry) => (entry.ok ? [entry.entry] : [])),
+        ),
+    };
+};

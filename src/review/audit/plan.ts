@@ -2,10 +2,10 @@ import { fail } from "@/src/review/audit/integrity.ts";
 import {
     canonicalJson,
     compareStrings,
-    deepFreeze,
     hash,
     hashJson,
 } from "@/src/review/audit/value.ts";
+import { deepFreeze } from "@/src/review/immutable.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type {
     ReviewInput,
@@ -107,22 +107,7 @@ const normalizeRuleScopes = (
     );
 };
 
-const cloneInput = (input: ReviewInput) =>
-    ({
-        ...input,
-        labels: { ...input.labels },
-        changedPaths: [...input.changedPaths],
-        reviewablePaths: [...input.reviewablePaths],
-        ...(input.unanchoredDiffPaths === undefined
-            ? {}
-            : { unanchoredDiffPaths: [...input.unanchoredDiffPaths] }),
-        sourceContext: input.sourceContext.map((file) => ({ ...file })),
-        skippedSensitive: [...input.skippedSensitive],
-        skippedGenerated: [...input.skippedGenerated],
-        skippedUnsupported: input.skippedUnsupported.map((file) => ({
-            ...file,
-        })),
-    }) satisfies ReviewInput;
+const cloneInput = (input: ReviewInput) => structuredClone(input);
 
 const buildRuleManifest = (
     source: ReviewSourceName,

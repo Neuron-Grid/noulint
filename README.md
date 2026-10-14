@@ -178,7 +178,7 @@ Noulint never truncates or silently drops source content. When a rule's complete
 
 When a built-in rule's complete context exceeds the budget, Noulint plans context partitions from the immutable snapshot before any HTTP request:
 
-- Partitions are deterministic and line-aligned. Files linked by static imports (relative paths and root `tsconfig.json` path aliases) are grouped into one partition when they fit together. A file that fits one partition is never split. A larger file is split at top-level blocks (an unindented line after a blank line), then at physical lines.
+- Partitions are deterministic and line-aligned. Files linked by static imports (relative paths and root `tsconfig.json` path aliases) are grouped into one partition when they fit together. If a collected root `tsconfig.json` contains malformed JSONC or invalid path alias settings, planning fails before any provider request. A file that fits one partition is never split. A larger file is split at top-level blocks (an unindented line after a blank line), then at physical lines.
 - Together the partitions cover every source byte exactly once. Gaps, overlaps, unknown sources, and hash mismatches fail planning. In diff modes, every partition also carries the complete diff.
 - Each built-in rule is asked once in every partition. Its result is the highest partition probability, so a violation or an uncertain answer in any partition is kept. A failed, missing, or duplicate partition answer yields `ERROR`, not a lower result.
 - Relationships between code in different partitions are not evaluated together. The certificate lists every detected import dependency and whether both files share a partition, and the CLI prints how many are split.

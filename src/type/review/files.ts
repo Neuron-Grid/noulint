@@ -26,6 +26,23 @@ export type ReviewFileVersionIdentity = {
     ctimeNs: string;
 };
 
+export type SnapshotFileStats = {
+    [Key in keyof ReviewFileVersionIdentity]: bigint;
+} & {
+    isFile: () => boolean;
+    isSymbolicLink: () => boolean;
+    isDirectory: () => boolean;
+};
+
+export type SnapshotFileSystem = {
+    resolveRoot: (root: string) => string;
+    lstat: (path: string) => SnapshotFileStats;
+    openNoFollow: (path: string) => number;
+    fstat: (descriptor: number) => SnapshotFileStats;
+    read: (descriptor: number) => Buffer;
+    close: (descriptor: number) => void;
+};
+
 export type ReviewFileSystemIdentity = ReviewFileVersionIdentity & {
     kind: "filesystem";
     fileType: "file" | "symbolic-link" | "directory" | "other";

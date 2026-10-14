@@ -11,7 +11,7 @@ import {
 import type { TypeSafeClientOptions } from "@/src/type/review/request.ts";
 import type { SystemOneProviderModelBinding } from "@/src/type/review/system-one.ts";
 import { SYSTEM_ONE_PROVIDER_DEFINITIONS } from "./system-one/catalog.ts";
-import { globalFetch } from "./system-one/http.ts";
+import { captureGlobalFetch } from "./system-one/http.ts";
 import { isTokenLimitPayload } from "./typesafe/input-limit.ts";
 
 export { createTypeSafeEvaluator } from "./typesafe/decision.ts";
@@ -58,6 +58,6 @@ export const createTypeSafeSystemOneProvider = (
     return createSystemOneAdapter({
         binding,
         protocol,
-        fetch: options.fetch ?? globalFetch,
+        fetch: options.fetch ?? captureGlobalFetch(),
     });
 };

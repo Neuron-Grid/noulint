@@ -1,4 +1,11 @@
+import { clearTimeout, setTimeout } from "node:timers";
+
 import type { Fetch } from "@/src/type/review/request.ts";
+
+export {
+    systemOneRetryDelayMs,
+    waitForSystemOneRetry,
+} from "@/src/review/providers/system-one/retry.ts";
 
 export class SystemOneHttpError extends Error {
     readonly kind: "timeout" | "transport" | "response-too-large";
@@ -69,40 +76,13 @@ const readBoundedBody = async (response: Response, maxBytes: number) => {
     );
 };
 
-/** Computes a bounded retry delay from provider hints and exponential backoff.
- * @param headers Response headers that may advertise a retry delay.
- * @param attempt One-based attempt number.
- * @param policy Configured backoff bounds.
- */
-export const systemOneRetryDelayMs = (
-    headers: Headers,
-    attempt: number,
-    policy: { initialBackoffMs: number; maxBackoffMs: number },
-) => {
-    const retryAfterMsHeader = headers.get("retry-after-ms");
-    const retryAfterSecondsHeader = headers.get("retry-after");
-    const retryAfterMs =
-        retryAfterMsHeader === null ? Number.NaN : Number(retryAfterMsHeader);
-    const retryAfterSeconds =
-        retryAfterSecondsHeader === null
-            ? Number.NaN
-            : Number(retryAfterSecondsHeader);
-    const advertised =
-        Number.isFinite(retryAfterMs) && retryAfterMs >= 0
-            ? retryAfterMs
-            : Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0
-              ? retryAfterSeconds * 1000
-              : 0;
-    const exponential = policy.initialBackoffMs * 2 ** Math.max(0, attempt - 1);
-    return Math.min(policy.maxBackoffMs, Math.max(advertised, exponential));
-};
+/** Captures the current process HTTP transport for a provider instance. */
+export const captureGlobalFetch = (): Fetch =>
+    globalThis.fetch.bind(globalThis);
 
-/** The process HTTP transport, used when a caller supplies none. */
+/** Forwards each invocation to the current process HTTP transport. */
 export const globalFetch: Fetch = (input, init) =>
     globalThis.fetch(input, init);
-
-export const waitForSystemOneRetry = async (delayMs: number) =>
-    new Promise<void>((resolve) => setTimeout(resolve, delayMs));
 
 const sendWithSignal = (
     fetch: Fetch,

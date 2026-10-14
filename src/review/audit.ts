@@ -12,7 +12,7 @@ export {
 export { checkCoreRanges } from "@/src/review/audit/ranges.ts";
 export {
     canonicalJson,
-    deepFreeze,
     hash,
     hashJson,
 } from "@/src/review/audit/value.ts";
+export { deepFreeze } from "@/src/review/immutable.ts";

@@ -26,12 +26,13 @@ export type AuditCheck =
     | { ok: true }
     | { ok: false; phase: AuditFailurePhase; reason: string };
 
-export const PASSED: AuditCheck = { ok: true };
+export const PASSED: AuditCheck = Object.freeze({ ok: true });
 
-export const failedCheck = (
-    phase: AuditFailurePhase,
-    reason: string,
-): AuditCheck => ({ ok: false, phase, reason });
+export const failedCheck = (phase: AuditFailurePhase, reason: string) => ({
+    ok: false as const,
+    phase,
+    reason,
+});
 
 /** The first failed check in order; later checks are not run. */
 export const firstFailedCheck = (
@@ -45,6 +46,7 @@ export const firstFailedCheck = (
 };
 
 /** Throws a failed check as an `AuditIntegrityError`. */
-export const assertCheck = (check: AuditCheck): void => {
-    if (!check.ok) fail(check.phase, check.reason);
-};
+export const assertCheck: (check: AuditCheck) => asserts check is { ok: true } =
+    (check) => {
+        if (!check.ok) fail(check.phase, check.reason);
+    };

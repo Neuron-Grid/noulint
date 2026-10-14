@@ -3,9 +3,9 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { nodeCertificateFilesystem } from "@/src/review/certificate/node-filesystem.ts";
 import {
     type CertificateFilesystem,
-    nodeCertificateFilesystem,
     publishCertificates,
     resolveCertificatePath,
 } from "@/src/review/certificate.ts";
@@ -75,6 +75,15 @@ const createCertificate = () => {
 
 const certificate = createCertificate();
 
+test("default certificate filesystem operations cannot be replaced", () => {
+    const originalRealpath = nodeCertificateFilesystem.realpath;
+
+    expect(
+        Reflect.set(nodeCertificateFilesystem, "realpath", () => "/tmp"),
+    ).toBe(false);
+    expect(nodeCertificateFilesystem.realpath).toBe(originalRealpath);
+});
+
 const withTemporaryDirectory = (run: (directory: string) => void) => {
     const directory = fs.mkdtempSync(
         join(tmpdir(), "noulint-certificate-test-"),
@@ -129,6 +138,101 @@ test("rejects a certificate destination whose existing parent symlink resolves i
             resolveCertificatePath(repository, join(alias, "certificate.json")),
         ).toThrow("Certificate output must be outside the audited repository.");
     });
+});
+
+test("resolves relative certificate paths against the filesystem cwd capability", () => {
+    withTemporaryDirectory((directory) => {
+        const repository = join(directory, "repository");
+        fs.mkdirSync(repository);
+        const realDirectory = fs.realpathSync(directory);
+        const filesystem: CertificateFilesystem = {
+            ...nodeCertificateFilesystem,
+            cwd: () => realDirectory,
+        };
+
+        expect(
+            resolveCertificatePath(repository, "certificate.json", filesystem),
+        ).toBe(join(realDirectory, "certificate.json"));
+    });
+});
+
+test("resolves absolute certificate paths without reading the filesystem cwd", () => {
+    withTemporaryDirectory((directory) => {
+        const repository = join(directory, "repository");
+        fs.mkdirSync(repository);
+        const realDirectory = fs.realpathSync(directory);
+        const filesystem: CertificateFilesystem = {
+            ...nodeCertificateFilesystem,
+            cwd: () => {
+                throw new Error("cwd is unavailable");
+            },
+        };
+
+        expect(
+            resolveCertificatePath(
+                repository,
+                join(realDirectory, "certificate.json"),
+                filesystem,
+            ),
+        ).toBe(join(realDirectory, "certificate.json"));
+    });
+});
+
+test("accepts legacy certificate filesystems without a cwd method", () => {
+    withTemporaryDirectory((directory) => {
+        const repository = join(directory, "repository");
+        fs.mkdirSync(repository);
+        const realDirectory = fs.realpathSync(directory);
+        const filesystem: Omit<CertificateFilesystem, "cwd"> = {
+            realpath: nodeCertificateFilesystem.realpath,
+            makeTemporaryDirectory:
+                nodeCertificateFilesystem.makeTemporaryDirectory,
+            writeNewSyncedFile: nodeCertificateFilesystem.writeNewSyncedFile,
+            identity: nodeCertificateFilesystem.identity,
+            link: nodeCertificateFilesystem.link,
+            unlink: nodeCertificateFilesystem.unlink,
+            removeDirectory: nodeCertificateFilesystem.removeDirectory,
+        };
+
+        expect(
+            resolveCertificatePath(
+                repository,
+                join(realDirectory, "certificate.json"),
+                filesystem,
+            ),
+        ).toBe(join(realDirectory, "certificate.json"));
+    });
+});
+
+test("rejects relative filesystem paths instead of falling back to the process cwd", () => {
+    const invalidFilesystems: CertificateFilesystem[] = [
+        {
+            ...nodeCertificateFilesystem,
+            cwd: () => "relative-cwd",
+            realpath: (path) => path,
+        },
+        {
+            ...nodeCertificateFilesystem,
+            cwd: () => "/output",
+            realpath: (path) =>
+                path === "/repository" ? "relative-root" : path,
+        },
+        {
+            ...nodeCertificateFilesystem,
+            cwd: () => "/output",
+            realpath: (path) => (path === "/output" ? "relative-parent" : path),
+        },
+    ];
+
+    for (const filesystem of invalidFilesystems) {
+        expect(() =>
+            resolveCertificatePath(
+                "/repository",
+                "certificate.json",
+                filesystem,
+            ),
+        ).toThrow("Certificate filesystem must return absolute paths.");
+    }
 });
 
 test("does not publish when the final snapshot gate fails", () => {

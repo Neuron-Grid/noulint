@@ -1,26 +1,14 @@
 import type {
-    SystemOneProviderId,
+    ModelCapabilities,
+    SystemOneCapability,
     SystemOneProviderModelBinding,
     SystemOneRequest,
 } from "@/src/type/review/system-one.ts";
 
-import { resolveSystemOneBinding } from "./providers/system-one/catalog.ts";
 import { wireBodyFor, wireRequestFor } from "./providers/system-one/wire.ts";
 
+export { getModelCapabilities } from "./providers/system-one/catalog.ts";
 export { summarizeSystemOneUsage } from "./system-one-usage.ts";
-
-/** Resolves capabilities for a model and, when needed, a specific provider binding.
- * @param modelId Canonical model identifier.
- * @param providerId Provider identifier when a model has more than one binding.
- */
-export const getModelCapabilities = (
-    modelId: string,
-    providerId?: SystemOneProviderId,
-) =>
-    resolveSystemOneBinding(
-        modelId,
-        providerId === undefined ? {} : { providerId },
-    ).capabilities;
 
 const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength;
 
@@ -44,13 +32,16 @@ const measureSystemOneRequest = (
         ) {
             return { kind: "serialization-failure" as const };
         }
-        const longestQuestionBytes = Math.max(
-            0,
-            ...Object.values(request.questions).map((question) => {
-                const serialized = JSON.stringify(question);
-                return serialized === undefined ? 0 : utf8Bytes(serialized);
-            }),
-        );
+        let longestQuestionBytes = 0;
+        for (const question of Object.values(request.questions)) {
+            const serialized = JSON.stringify(question);
+            if (serialized === undefined)
+                return { kind: "serialization-failure" as const };
+            longestQuestionBytes = Math.max(
+                longestQuestionBytes,
+                utf8Bytes(serialized),
+            );
+        }
         return {
             kind: "measured" as const,
             inputBytes: utf8Bytes(requestInput),
@@ -129,5 +120,104 @@ export const assessSystemOneRequestBudget = (
         maxInputBytes: inputByteLimit,
         maxBodyBytes: capabilities.maxBodyBytes,
         reasons,
+    };
+};
+
+const REQUIRED_CAPABILITIES = [
+    "bounded-transport",
+    "question-id-preservation",
+    "strict-json-response",
+    "typed-answers",
+    "usage-accounting",
+] satisfies readonly SystemOneCapability[];
+
+type CapabilityCheckedPlan = {
+    request: SystemOneRequest;
+    missingSources: readonly string[];
+    byteCoverage: { complete: boolean };
+    binding: Pick<
+        ModelCapabilities,
+        "providerId" | "modelId" | "capabilityVersion"
+    >;
+};
+
+/** The plan must name the selected binding, whose capabilities must describe that same binding. */
+const bindingReasons = (
+    contextPlan: CapabilityCheckedPlan,
+    binding: SystemOneProviderModelBinding,
+    experimentalOptIn: boolean,
+) => [
+    ...(binding.capabilities.readiness.eligibility === "experimental-opt-in" &&
+    !experimentalOptIn
+        ? ["experimental-provider-requires-opt-in"]
+        : []),
+    ...(contextPlan.binding.providerId !== binding.providerId ||
+    contextPlan.binding.modelId !== binding.modelId ||
+    contextPlan.binding.capabilityVersion !==
+        binding.capabilities.capabilityVersion
+        ? ["binding-mismatch"]
+        : []),
+    ...(binding.capabilities.providerId !== binding.providerId ||
+    binding.capabilities.modelId !== binding.modelId
+        ? ["capability-binding-mismatch"]
+        : []),
+];
+
+/** The binding must declare every required capability, JSON text input, and each question type. */
+const featureReasons = (
+    request: SystemOneRequest,
+    binding: SystemOneProviderModelBinding,
+) => [
+    ...REQUIRED_CAPABILITIES.filter(
+        (capability) =>
+            !binding.capabilities.requiredCapabilities.includes(capability),
+    ).map((capability) => `missing-capability:${capability}`),
+    ...(binding.capabilities.inputFormats.includes("json")
+        ? []
+        : ["unsupported-input-format"]),
+    ...(binding.capabilities.modalities.includes("text")
+        ? []
+        : ["unsupported-modality"]),
+    ...(Object.values(request.questions).some(
+        (question) =>
+            !binding.capabilities.supportedQuestionTypes.includes(
+                question.type,
+            ),
+    )
+        ? ["unsupported-question-type"]
+        : []),
+];
+
+/** Every required source must be available and covered byte for byte. */
+const sourceReasons = (contextPlan: CapabilityCheckedPlan) => [
+    ...(contextPlan.missingSources.length > 0
+        ? ["required-source-unavailable"]
+        : []),
+    ...(contextPlan.byteCoverage.complete
+        ? []
+        : ["incomplete-source-byte-coverage"]),
+];
+
+/** Checks whether this exact context can be sent through the explicitly selected binding. */
+export const filterSystemOneCapability = (
+    contextPlan: CapabilityCheckedPlan,
+    binding: SystemOneProviderModelBinding,
+    options: { experimentalOptIn?: boolean } = {},
+) => {
+    const budget = assessSystemOneRequestBudget(contextPlan.request, binding);
+    const reasons = new Set([
+        ...bindingReasons(
+            contextPlan,
+            binding,
+            options.experimentalOptIn === true,
+        ),
+        ...featureReasons(contextPlan.request, binding),
+        ...sourceReasons(contextPlan),
+        ...budget.reasons,
+    ]);
+    return {
+        admitted: reasons.size === 0,
+        reasons: [...reasons].toSorted(),
+        budget,
     };
 };

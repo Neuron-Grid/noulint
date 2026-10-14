@@ -53,6 +53,31 @@ const temporaryUnavailable = () =>
         { status: 503, headers: { "retry-after-ms": "0" } },
     );
 
+test("provider usage errors retain an immutable copy of their observations", () => {
+    const usage: ReviewUsageObservation[] = [
+        { stage: "actual", inputTokens: 3, outputTokens: 1 },
+    ];
+    const error = new ProviderUsageError("failed", usage);
+
+    const firstUsage = usage[0];
+    if (firstUsage !== undefined && "inputTokens" in firstUsage)
+        firstUsage.inputTokens = 99;
+    usage.push({ stage: "later", status: 503 });
+
+    expect(error).toBeInstanceOf(ProviderUsageError);
+    expect(error.name).toBe("ProviderUsageError");
+    expect(error.usage).toEqual([
+        { stage: "actual", inputTokens: 3, outputTokens: 1 },
+    ]);
+    expect(Object.isFrozen(error.usage)).toBe(true);
+    expect(Object.isFrozen(error.usage[0])).toBe(true);
+    expect(Object.isFrozen(usage)).toBe(false);
+    expect(Object.isFrozen(firstUsage)).toBe(false);
+    expect(Object.isFrozen(error)).toBe(false);
+    expect(Reflect.set(error, "usage", [])).toBe(false);
+    expect(Reflect.defineProperty(error, "usage", { value: [] })).toBe(false);
+});
+
 for (const apiUrl of [undefined, "https://proxy.example/review/"]) {
     test(`TypeSafe validates and normalizes a complete HTTP response (${apiUrl ?? "default"})`, async () => {
         const transport = scriptedTransport(() => Response.json(payload));
@@ -82,7 +107,7 @@ for (const apiUrl of [undefined, "https://proxy.example/review/"]) {
             "Bearer fixture-key",
         );
         expect(JSON.parse(String(init?.body))).toEqual({
-            model: "jev-latest",
+            model: "jev-1.13.0",
             state: "The sky is blue.",
             questions: {
                 "rule:c1": { type: "noul", instructions: "Is the sky green?" },

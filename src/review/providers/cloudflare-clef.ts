@@ -18,7 +18,7 @@ import {
     normalizeCloudflareEnvelope,
 } from "./cloudflare-clef/response.ts";
 import { SYSTEM_ONE_PROVIDER_DEFINITIONS } from "./system-one/catalog.ts";
-import { globalFetch } from "./system-one/http.ts";
+import { captureGlobalFetch } from "./system-one/http.ts";
 
 export {
     CLEF_DIAGNOSTIC_DEADLINE_MS,
@@ -118,6 +118,6 @@ export const createCloudflareSystemOneProvider = (
             resolved.apiToken,
             binding,
         ),
-        fetch: options.fetch ?? globalFetch,
+        fetch: options.fetch ?? captureGlobalFetch(),
     });
 };

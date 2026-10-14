@@ -1,6 +1,10 @@
-import { deepFreeze, hash, hashJson } from "@/src/review/audit.ts";
+import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
 import type { AuditDependencyRelation } from "@/src/review/audit-rules.ts";
-import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
+import {
+    type assessSystemOneRequestBudget,
+    filterSystemOneCapability,
+} from "@/src/review/capabilities.ts";
+import { deepFreeze } from "@/src/review/immutable.ts";
 import { buildReviewState } from "@/src/review/state.ts";
 import { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import type {
@@ -9,18 +13,11 @@ import type {
 } from "@/src/type/review/request.ts";
 import type { ReviewInput } from "@/src/type/review/source.ts";
 import type {
-    SystemOneCapability,
     SystemOneProviderModelBinding,
     SystemOneRequest,
 } from "@/src/type/review/system-one.ts";
 
-const REQUIRED_CAPABILITIES = [
-    "bounded-transport",
-    "question-id-preservation",
-    "strict-json-response",
-    "typed-answers",
-    "usage-accounting",
-] satisfies readonly SystemOneCapability[];
+export { filterSystemOneCapability } from "@/src/review/capabilities.ts";
 
 type ContextPlanSource = {
     id: string;
@@ -71,92 +68,6 @@ export type ContextPlan = {
     };
 };
 
-type CapabilityCheckedPlan = Pick<
-    ContextPlan,
-    "request" | "missingSources" | "byteCoverage" | "binding"
->;
-
-/** The plan must name the selected binding, whose capabilities must describe that same binding. */
-const bindingReasons = (
-    contextPlan: CapabilityCheckedPlan,
-    binding: SystemOneProviderModelBinding,
-    experimentalOptIn: boolean,
-) => [
-    ...(binding.capabilities.readiness.eligibility === "experimental-opt-in" &&
-    !experimentalOptIn
-        ? ["experimental-provider-requires-opt-in"]
-        : []),
-    ...(contextPlan.binding.providerId !== binding.providerId ||
-    contextPlan.binding.modelId !== binding.modelId ||
-    contextPlan.binding.capabilityVersion !==
-        binding.capabilities.capabilityVersion
-        ? ["binding-mismatch"]
-        : []),
-    ...(binding.capabilities.providerId !== binding.providerId ||
-    binding.capabilities.modelId !== binding.modelId
-        ? ["capability-binding-mismatch"]
-        : []),
-];
-
-/** The binding must declare every required capability, JSON text input, and each question type. */
-const featureReasons = (
-    request: SystemOneRequest,
-    binding: SystemOneProviderModelBinding,
-) => [
-    ...REQUIRED_CAPABILITIES.filter(
-        (capability) =>
-            !binding.capabilities.requiredCapabilities.includes(capability),
-    ).map((capability) => `missing-capability:${capability}`),
-    ...(binding.capabilities.inputFormats.includes("json")
-        ? []
-        : ["unsupported-input-format"]),
-    ...(binding.capabilities.modalities.includes("text")
-        ? []
-        : ["unsupported-modality"]),
-    ...(Object.values(request.questions).some(
-        (question) =>
-            !binding.capabilities.supportedQuestionTypes.includes(
-                question.type,
-            ),
-    )
-        ? ["unsupported-question-type"]
-        : []),
-];
-
-/** Every required source must be available and covered byte for byte. */
-const sourceReasons = (contextPlan: CapabilityCheckedPlan) => [
-    ...(contextPlan.missingSources.length > 0
-        ? ["required-source-unavailable"]
-        : []),
-    ...(contextPlan.byteCoverage.complete
-        ? []
-        : ["incomplete-source-byte-coverage"]),
-];
-
-/** Checks whether this exact context can be sent through the explicitly selected binding. */
-export const filterSystemOneCapability = (
-    contextPlan: CapabilityCheckedPlan,
-    binding: SystemOneProviderModelBinding,
-    options: { experimentalOptIn?: boolean } = {},
-) => {
-    const budget = assessSystemOneRequestBudget(contextPlan.request, binding);
-    const reasons = new Set([
-        ...bindingReasons(
-            contextPlan,
-            binding,
-            options.experimentalOptIn === true,
-        ),
-        ...featureReasons(contextPlan.request, binding),
-        ...sourceReasons(contextPlan),
-        ...budget.reasons,
-    ]);
-    return {
-        admitted: reasons.size === 0,
-        reasons: [...reasons].toSorted(),
-        budget,
-    };
-};
-
 type ContextPlanValues = {
     obligationId: string;
     ruleId: string;
@@ -169,9 +80,6 @@ type ContextPlanValues = {
     question: NoulQuestion;
     partitioned: boolean;
 };
-
-const compareIds = (left: string, right: string) =>
-    left < right ? -1 : left > right ? 1 : 0;
 
 /** Resolves source IDs against the input; the diff and each collected file are sources. */
 const selectContextSources = (
@@ -259,7 +167,7 @@ const contextRequestFor = (
             relations.length === 0
                 ? state
                 : { ...state, dependency_relations: relations },
-        questions: { [values.questionId]: values.question },
+        questions: { [values.questionId]: structuredClone(values.question) },
     };
 };
 
@@ -280,7 +188,9 @@ const wholeSourceChunks = (sources: readonly ContextPlanSource[]) =>
                 contentHash: hash(source.content),
             } satisfies ContextPlanChunk;
         })
-        .toSorted((left, right) => compareIds(left.sourceId, right.sourceId));
+        .toSorted((left, right) =>
+            compareStrings(left.sourceId, right.sourceId),
+        );
 
 /** Coverage is complete only when no source is missing or truncated and every chunk is whole. */
 const byteCoverageFor = (
@@ -313,9 +223,9 @@ export const createContextPlan = (
     options: { detailFocusPolicy?: string; experimentalOptIn?: boolean } = {},
 ) => {
     const selectedSources = selectContextSources(input, values.sourceIds);
-    const relations = [...values.dependencyRelations].toSorted((left, right) =>
-        compareIds(left.id, right.id),
-    );
+    const relations = values.dependencyRelations
+        .map((relation) => ({ ...relation }))
+        .toSorted((left, right) => compareStrings(left.id, right.id));
     const request = contextRequestFor(
         input,
         selectedSources,

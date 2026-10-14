@@ -216,14 +216,18 @@ const rejected = (
 ): ParsedAnswer => ({ valid: false, reason });
 
 const probabilityMap = (value: unknown, expectedKeys: readonly string[]) => {
-    if (!hasExpectedIds(value, expectedKeys)) return undefined;
-    const probabilities = expectedKeys.map((key) => value[key]);
-    if (!probabilities.every((probability) => finiteProbability(probability)))
-        return undefined;
-    const map = Object.fromEntries(
-        expectedKeys.map((key, index) => [key, probabilities[index] ?? 0]),
-    );
-    return probabilitySumIsOne(Object.values(map)) ? map : undefined;
+    if (!hasExpectedIds(value, expectedKeys)) return { valid: false as const };
+    const entries = expectedKeys.map((key) => [key, value[key]] as const);
+    if (
+        !entries.every((entry): entry is readonly [string, number] =>
+            finiteProbability(entry[1]),
+        )
+    )
+        return { valid: false as const };
+    const probabilities = Object.fromEntries(entries);
+    return probabilitySumIsOne(Object.values(probabilities))
+        ? { valid: true as const, probabilities }
+        : { valid: false as const };
 };
 
 const parseNoulAnswer = (value: Record<string, unknown>): ParsedAnswer =>
@@ -241,12 +245,13 @@ const parseChoiceAnswer = (
     const confidence = value["confidence"];
     if (!nonEmptyString(choice) || !finiteProbability(confidence))
         return rejected("shape");
-    const probabilities = probabilityMap(
+    const parsed = probabilityMap(
         value["probabilities"],
         Object.keys(question.criteria),
     );
+    if (!parsed.valid) return rejected("probabilities");
+    const { probabilities } = parsed;
     if (
-        probabilities === undefined ||
         !Object.hasOwn(probabilities, choice) ||
         probabilities[choice] !== Math.max(...Object.values(probabilities))
     )
@@ -274,12 +279,13 @@ const parseScoreAnswer = (
 ): ParsedAnswer => {
     if (!exactKeys(value, SCORE_ANSWER_KEYS)) return rejected("shape");
     const keys = question.criteria.map((_criterion, index) => String(index));
-    const probabilities = probabilityMap(value["probabilities"], keys);
+    const parsed = probabilityMap(value["probabilities"], keys);
+    if (!parsed.valid) return rejected("shape");
+    const { probabilities } = parsed;
     const score = value["score"];
     const confidence = value["confidence"];
     const legend = value["legend"];
     if (
-        probabilities === undefined ||
         !hasExpectedIds(legend, keys) ||
         !scoreInRange(score, question) ||
         typeof score !== "number" ||
@@ -291,14 +297,13 @@ const parseScoreAnswer = (
         const criterion = question.criteria[Number(key)];
         return isJsonValue(entry) &&
             criterion !== undefined &&
-            jsonValuesEqual(entry, criterion) &&
-            probabilities[key] !== undefined
+            jsonValuesEqual(entry, criterion)
             ? [[key, entry] as const]
             : [];
     });
     if (legendEntries.length !== keys.length) return rejected("legend");
-    const weightedScore = keys.reduce(
-        (sum, key) => sum + Number(key) * (probabilities[key] ?? 0),
+    const weightedScore = Object.entries(probabilities).reduce(
+        (sum, [key, probability]) => sum + Number(key) * probability,
         0,
     );
     if (Math.abs(score - weightedScore) > 1e-6) return rejected("score");

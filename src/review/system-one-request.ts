@@ -1,9 +1,16 @@
-import { createHash } from "node:crypto";
-
+import { hash } from "@/src/review/audit/value.ts";
+import type { DecisionInput } from "@/src/type/review/request.ts";
 import type { SystemOneRequest } from "@/src/type/review/system-one.ts";
 
-const hash = (value: string) =>
-    createHash("sha256").update(value, "utf8").digest("hex");
+/** Hashes the exact JSON serialization of a review input for local request/evidence binding.
+ * @param input The immutable decision input being sent for evaluation.
+ */
+export const decisionInputHash = (input: DecisionInput) => {
+    const serialized = JSON.stringify(input);
+    if (serialized === undefined)
+        throw new Error("Review input could not be serialized.");
+    return hash(serialized);
+};
 
 /** Binds an evaluation to its exact serialized request, source state, and questions. */
 export const hashSystemOneRequest = (

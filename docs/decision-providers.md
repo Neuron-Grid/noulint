@@ -37,7 +37,7 @@ filesystem
 
 正規interfaceは`SystemOneProvider`です。評価入力にはJSON stateと型付きquestionを使い、結果にはprovider、model、capability、回答ID、usage attempt、request hashを保持します。外部応答はuntrusted inputとして厳密に検証します。欠落、重複、未知ID、型不一致、範囲外の数値、壊れたJSON、部分失敗を成功扱いしません。
 
-通常経路では、TypeSafeのJev `1.13.0`を固定して送信します。Cloudflare adapterはカタログ上のモデルbindingを選びます。自動provider fallbackはありません。CLIの認証情報もproviderを自動選択しません。
+通常経路と旧SDK evaluatorは、同じ登録bindingのJev `1.13.0`を固定して送信します。旧SDK evaluatorも移動する`jev-latest` aliasを使いません。旧SDK evaluatorのretryとtimeoutは引き続きSDK既定値です。Cloudflare adapterはカタログ上のモデルbindingを選びます。自動provider fallbackはありません。CLIの認証情報もproviderを自動選択しません。
 
 ## Provider/model追加手順
 
@@ -45,7 +45,7 @@ filesystem
 
 1. `src/type/review/system-one.ts`でprovider/model IDとcanonical型を確認します。provider、model、provider/model bindingは別identityです。
 2. `src/review/providers/system-one/catalog.ts`にprovider/model definition、binding、capability、limits、usage semantics、conformance mode、readinessを登録します。`src/review/provider-registry.ts`の`PROVIDER_ADAPTERS`に、そのproviderのmodel選択とadapter生成を1 entryとして登録します。selection処理にprovider別の分岐は追加しません。
-3. `src/review/providers/<adapter>.ts`で`SystemOneWireProtocol`を定義し、`system-one/adapter.ts`の`createSystemOneAdapter`で`SystemOneProvider`にします。protocolが持つのは、provider identity、endpoint、credential、成功payloadの正規化、usageの読取、入力上限による拒否の判定だけです。readinessとbudgetの判定、wire question IDとbodyの生成（`system-one/wire.ts`）、HTTP試行、canonical resultへの写像、attempt ledgerは全providerで共有します。共通のstrict request/response validationは`src/review/providers/system-one/contract.ts`、hashing・immutable valueは`src/review/providers/system-one/foundation.ts`、JSON形状の述語は`system-one/json-shape.ts`、共通errorは`system-one/errors.ts`を使います。request hashの定義は`src/review/system-one-request.ts`にあり、MECE coreとContextPlanはprovider moduleを経由せずにこれを使います。HTTP POSTの試行・bounded retry・usage attemptの記録・失敗分類は`system-one/exchange.ts`の`exchangeSystemOneRequest`に共通化しています。bounded HTTP transport自体は`system-one/http.ts`です。transportは`fetch`として明示的に渡します。`runReview`の`ReviewOptions.fetch`と`ReviewOptions.output`で、HTTP transportと報告行の出力先を差し替えられます。省略時は、それぞれglobal `fetch`とconsoleを使います。`system-one/core.ts`は既存のnamed exportを維持する互換窓口です。`typesafe.ts`がcanonical Jev adapter、`typesafe/decision.ts`が旧SDK evaluator、`typesafe/input-limit.ts`が両経路の上限エラー判定を担当します。`cloudflare-clef.ts`のHTTP実行と`cloudflare-clef/response.ts`の応答正規化を分離し、provider固有の補正はこのadapter内に留めます。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`（明示的なoptionの検証と正規化）を更新します。CLIの環境変数からoptionへの対応は`src/config/environment.ts`が担当し、どのproviderのresolverも同じ`runReview`接続option形を返します。CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
+3. `src/review/providers/<adapter>.ts`で`SystemOneWireProtocol`を定義し、`system-one/adapter.ts`の`createSystemOneAdapter`で`SystemOneProvider`にします。protocolが持つのは、provider identity、endpoint、credential、成功payloadの正規化、usageの読取、入力上限による拒否の判定だけです。readinessとbudgetの判定、wire question IDとbodyの生成（`system-one/wire.ts`）、HTTP試行、canonical resultへの写像、attempt ledgerは全providerで共有します。共通のstrict request/response validationは`src/review/providers/system-one/contract.ts`、hashing・immutable valueは`src/review/providers/system-one/foundation.ts`、JSON形状の述語は`system-one/json-shape.ts`、共通errorは`system-one/errors.ts`を使います。request hashの定義は`src/review/system-one-request.ts`にあり、MECE coreとContextPlanはprovider moduleを経由せずにこれを使います。HTTP POSTの試行・bounded retry・usage attemptの記録・失敗分類は`system-one/exchange.ts`の`exchangeSystemOneRequest`に共通化しています。bounded HTTP transport自体は`system-one/http.ts`です。transportは`fetch`として明示的に渡します。adapter生成時にbindingを深くcopyしてfreezeし、protocolとtransportを保持する設定も独立したcopyへ固定するため、呼出側の後続変更で送信先や監査条件は変わりません。`runReview`の`ReviewOptions.fetch`と`ReviewOptions.output`で、HTTP transportと報告行の出力先を差し替えられます。省略時は、provider生成時に固定したglobal `fetch`の関数参照とconsoleを使います。生成後のglobal `fetch`差し替えは既存providerのtransportを変えません。`system-one/core.ts`は既存のnamed exportを維持する互換窓口です。`typesafe.ts`がcanonical Jev adapter、`typesafe/decision.ts`が旧SDK evaluator、`typesafe/input-limit.ts`が両経路の上限エラー判定を担当します。`cloudflare-clef.ts`のHTTP実行と`cloudflare-clef/response.ts`の応答正規化を分離し、provider固有の補正はこのadapter内に留めます。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`（明示的なoptionの検証と正規化）を更新します。CLIの環境変数からoptionへの対応は`src/config/environment.ts`が担当し、どのproviderのresolverも同じ`runReview`接続option形を返します。CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
 4. `test/system-one-test-helpers.ts`の`providerCases`へ追加し、`test/system-one.test.ts`の共有adapter contract testsを通します。attempt/retryは`test/system-one-transport.test.ts`、binding/capabilityは`test/system-one-capabilities.test.ts`、bounded HTTPは`test/system-one-http.test.ts`で確認します。設定選択、CLI設定、監査フローはそれぞれ`test/provider-selection.test.ts`、`test/provider-cli-config.test.ts`、`test/provider-audit-flow.test.ts`で確認します。
 5. `scripts/verify-system-one.ts`で承認された実API conformanceを確認し、実結果を研究記録とreadinessへ反映します。診断用の回答集計とサイズ制限付きJSON読取は`scripts/system-one-verification/diagnostics.ts`が担当します。offline fixtureはHosted evidenceの代わりになりません。adapter検証だけでfull self-auditやproduction readinessを宣言しません。
 
@@ -53,7 +53,7 @@ provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、
 
 ## AuditObligationとContextPlan
 
-既定の20 ruleは`global` scopeで、`@target` source全体を必要とし、`contextPolicy: "source-partitions"`を宣言します。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。
+既定の20 ruleは`global` scopeで、`@target` source全体を必要とし、`contextPolicy: "source-partitions"`を宣言します。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。組み込み質問は生成時に深くfreezeし、呼出側の変更で後続監査の意味が変わることを防ぎます。入力snapshot・custom rule・question・dependency relationは独立したcopyをplanへ固定し、呼出側の値をfreezeしません。不変化はproviderに依存しない`src/review/immutable.ts`へ集約し、浅いfreezeと循環参照も扱います。
 
 必要に応じてcustom ruleは`file`または`relation` scopeを指定できます。その場合は対象fileまたは依存relationごとにobligationを作ります。関係するsource pathとdependency relationはContextPlanへ記録します。fileごとの評価を複数回行っただけでは、file間の関係を評価した証拠になりません。
 
@@ -91,7 +91,7 @@ evaluationは(obligation, partition)ごとに1件です。集約方法`max-over-
 
 partition-localな評価では、異なるpartitionにあるコード同士の関係をまとめて評価しません。これはruleが宣言した監査宇宙の範囲です。certificateの`evaluationScope: "partition-local"`がその範囲を示します。関係の評価が必要なruleは、relation scopeでdependency relationを宣言してください。
 
-この範囲を検証できるよう、`src/review/dependencies.ts`がsnapshot内のfile間の静的import依存を抽出します（`static-import-scan-v1`）。対象は相対pathとroot `tsconfig.json`の`compilerOptions.paths`で、`extends`はたどりません。抽出は字句解析なので、文字列やcomment内のimport風の記述も依存に数えることがあります。package importは数えません。依存はpartitionのgroupingに使い、partition planの`dependencies`に全件を記録します。各依存には、両端のfileを同じpartitionが含むかどうか（`colocated`）と、分断数`splitCount`を付けます。`assertPartitionContent`は依存をsnapshotから再抽出し、`assertPartitionPlansIntegrity`は`colocated`をchunkから再計算します。依存の記録は分断を証明可能にするものです。分断された関係を評価したという証拠にはなりません。
+この範囲を検証できるよう、`src/review/dependencies.ts`がsnapshot内のfile間の静的import依存を抽出します（`static-import-scan-v1`）。JSONC設定とpath aliasの解釈は`src/review/dependencies/path-aliases.ts`が担当し、snapshotに収録された設定本文だけを使います。対象は相対pathとroot `tsconfig.json`の`compilerOptions.paths`で、`extends`はたどりません。以前は設定の解析失敗を「aliasなし」と扱っていましたが、現在は不正なJSONCやalias設定を明示的な失敗として返し、provider送信前に監査を止めます。重複keyも拒否し、完全一致のaliasを長いspecifierへ誤適用しません。抽出は字句解析なので、文字列やcomment内のimport風の記述も依存に数えることがあります。package importは数えません。依存はpartitionのgroupingに使い、partition planの`dependencies`に全件を記録します。各依存には、両端のfileを同じpartitionが含むかどうか（`colocated`）と、分断数`splitCount`を付けます。`assertPartitionContent`は依存をsnapshotから再抽出し、`assertPartitionPlansIntegrity`は`colocated`をchunkから再計算します。依存の記録は分断を証明可能にするものです。分断された関係を評価したという証拠にはなりません。
 
 `--details`の質問（派生rule）は親の組み込みruleの`contextPolicy`を継承し、候補の現在の行範囲を`contextAnchors`として持ちます。partitionに分けたcontextでは、anchorの行を含むpartitionにだけ割り当てます（`assignments`）。どのpartitionにもanchorがない場合は全partitionに割り当てます。削除行だけの候補や除外されたfileの候補がこれに当たります。anchorのないobligationは全partitionで質問します。割り当てはrule manifestのanchorとchunkの行範囲から再計算して検証します。評価の組と集約は、割り当てたpartitionだけを対象にします。
 
@@ -141,6 +141,8 @@ planned
 
 ContextPlanはruleが宣言したrequired sourcesとdependency relationsを正確に満たすか検証します。ただし、rule作者が意味上必要なsourceやdependencyを宣言し忘れていないことまでは自動証明しません。rule定義とdependency宣言の正しさは別の設計責務です。
 
+contextの構築は`context-plan.ts`、選択bindingへの送信可否の判定は`capabilities.ts`が担当します。送信可否は予算・binding identity・readiness・必要機能・source不足・byte coverageを同じ関数で確認し、MECEのcontext整合性検査もその判定を再計算します。`context-plan.ts`からの既存の判定関数exportは維持しています。
+
 `questionState`の現行値は`generated-not-sent`、`sent-unanswered`、`answer-malformed`、`answered`です。request admission failureまたは未送信は`generated-not-sent`、provider評価失敗は`sent-unanswered`、応答validation failureは`answer-malformed`になります。plan作成前のrule/question definition欠落はこれらのstateへ丸めません。`createMeceFailureReport`がERRORのterminal lifecycleを記録する場合でも、aggregationとcertificateは`not-issued`です。ERROR recordの存在は成功監査ではありません。audit completenessとmodel judgment accuracyも別です。
 
 ## Capability予算
@@ -159,21 +161,25 @@ Capabilityにあるusageはprovider報告値です。usage増加はmodel-visible
 
 ## Snapshotとcertificate
 
+Git実行境界は、`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`など、Gitが[`--local-env-vars`](https://git-scm.com/docs/git-rev-parse)として列挙するrepository-local環境変数が設定されていればERRORにします。明示されたcwdとは別のrepositoryやindexを暗黙に監査しないため、これらを設定したhookやshellでは解除してから実行します。通常のGit worktreeの`.git` fileは引き続き扱えます。環境変数の値はエラーへ含めません。
+
 CLIは`source.ts`を入口に、`source/git.ts`でGit index/diff I/O、`source/inventory.ts`でsource inventoryとcollection stability、`snapshot/filesystem.ts`でfilesystem identity取得とno-follow読取、`snapshot.ts`でimmutable snapshotの生成・照合を扱います。完全なsource contextを収集し、path、content hash、filesystemまたはGit identity、expected source set、exclusionsをsnapshot manifestへ記録します。除外一覧はローカルのsnapshot evidenceであり、provider payloadには別途含めません。Git ignore、sensitive path、generated path、unsupported sourceなどの除外を明示します。ruleが必要とするsourceを利用できなければfail-closedにします。差分本文にも機密情報が含まれる可能性があるため、除外はsecret scanの代わりではありません。
 
-filesystem identityはbigintの`lstat`値から取得し、`dev`、`ino`、`mode`、`size`、`mtimeNs`、`ctimeNs`を文字列としてsnapshotへ保存します。directory identityには`dev`、`ino`、`mode`、`mtimeNs`、`ctimeNs`を記録し、Git source identityには`mode`、object ID、stageを使います。
+filesystem readerとidentity captureは同期FS capabilityを明示的に受け取り、production gatewayでNode.js実装を合成します。`snapshot/node-filesystem.ts`がNode固有の操作と既定関数の構築を担当し、`snapshot/policy.ts`がidentity検証と読取workflowを担当し、`snapshot/filesystem.ts`は旧export pathを保つ互換窓口です。capability型はpolicyが使うフィールドと操作だけを要求します。相対rootは操作の入口で一度だけ絶対pathへ解決します。読み取り前後のFD identityと、読み取り後のpath・祖先identityを照合し、開いたFDは`finally`で閉じます。読み取り途中の親directory差し替えと、読み取り前のFD不一致を決定的なテストで確認しています。filesystem identityはbigintの`lstat`値から取得し、`dev`、`ino`、`mode`、`size`、`mtimeNs`、`ctimeNs`を文字列としてsnapshotへ保存します。directory identityには`dev`、`ino`、`mode`、`mtimeNs`、`ctimeNs`を記録し、Git source identityには`mode`、object ID、stageを使います。
 
 projectとsupplementary source contextでは、機密pathを従来どおりsource collectionから除外します。diffまたはstaged sourceでは、Git ignoreで除外されていない機密pathが変更対象にあれば、diff本文の読取・送信前にERRORにします。これはpath ruleであり、通常ファイル内の任意のsecretを検出しません。
 
 収集処理中にsource inventoryを照合します。最初のprovider request前と、certificate公開前にも入力を再収集してsnapshotを照合します。file addition、deletion、rename、contentまたはmembershipの差異があればERRORです。filesystemとGitを同一時点に固定するtransactionではありません。ABA変更を含め、全ての同時変更を排除できるとは主張しません。
 
-成功certificate（version 2）にはsnapshot、rule/question、obligation、ContextPlan、partition plan、evaluation、request evidence、usage、aggregation、readinessを含め、hashを検証します。partition planには、各chunkのsource ID、path、byte範囲、行範囲、content hash、sourceごとの被覆、partitionのstate hashを記録します。request evidenceには`partitionId`と、検証済み回答の`responseHash`を記録します。source本文やcredentialは含めません。CLIの`--certificate`はreal Git rootと出力先の既存parentのrealpathを使い、解決後の新しいpathがrepository外にあることを要求します。出力先が既存なら拒否し、同じparent内でstageしたfileをlinkして公開した直後にsnapshotを再検証します。再検証に失敗した場合はdestinationの`dev`と`ino`がstage済みfileと一致するときだけrollbackし、他者による置換先は削除しません。rollback errorは明示します。artifactが一時的に見えること、identity確認とunlinkの間の競合、rollback失敗後にartifactが残る可能性があり、強いatomicity保証はありません。公開後の一時directory cleanup失敗ではcertificateを残し、warningと`published-with-cleanup-failure`状態を返します。audit integrityがverifiedでもprovider readinessがpendingまたはexperimentalのことがあります。
+成功certificate（version 2）にはsnapshot、rule/question、obligation、ContextPlan、partition plan、evaluation、request evidence、usage、aggregation、readinessを含め、hashを検証します。partition planには、各chunkのsource ID、path、byte範囲、行範囲、content hash、sourceごとの被覆、partitionのstate hashを記録します。request evidenceには`partitionId`と、検証済み回答の`responseHash`を記録します。source本文やcredentialは含めません。証明書のNode/process操作は`certificate/node-filesystem.ts`に分離しています。相対出力pathは明示されたcwd capabilityを基準に解決し、絶対pathの解決ではcwdを読みません。filesystemが返すcwd・repository・出力先parentは絶対pathであることを確認し、暗黙のprocess cwdへのfallbackを拒否します。CLIの`--certificate`はreal Git rootと出力先の既存parentのrealpathを使い、解決後の新しいpathがrepository外にあることを要求します。出力先が既存なら拒否し、同じparent内でstageしたfileをlinkして公開した直後にsnapshotを再検証します。再検証に失敗した場合はdestinationの`dev`と`ino`がstage済みfileと一致するときだけrollbackし、他者による置換先は削除しません。rollback errorは明示します。artifactが一時的に見えること、identity確認とunlinkの間の競合、rollback失敗後にartifactが残る可能性があり、強いatomicity保証はありません。公開後の一時directory cleanup失敗ではcertificateを残し、warningと`published-with-cleanup-failure`状態を返します。audit integrityがverifiedでもprovider readinessがpendingまたはexperimentalのことがあります。
 
 ## Transportと失敗時の扱い
 
+request生成時にprovider選択とexperimental opt-inを固定します。呼出側が後から元のoption objectを変更しても、既存requestの許可条件は変わりません。共通HTTP deadlineとretry waitは`node:timers`の関数を使い、global timerの差し替えによって監査中のtimeoutやretryが変わることを防ぎます。
+
 TypeSafeとCloudflareの各bindingは、timeout、retry、request/response size、question type、usage unitを別々に宣言します。現在のTypeSafe、Clef、Clef-flashのnormal evaluationは、設定されたHTTP 429または529 retryを最大3 attemptまで行います。各attemptの成功、失敗、status、usageを証跡に残し、最終結果の完全性を再検証します。別providerへのfallbackはしません。
 
-ERROR時もusage attempt ledgerを保持します。finalization、usage合計overflow、certificate公開の失敗後も個々のattemptを残します。合計値が安全に計算できない場合は不完全なusage合計を出さず、attempt ledgerだけを保持します。
+ERROR時もusage attempt ledgerを保持します。finalization、usage合計overflow、certificate公開の失敗後も個々のattemptを残します。合計値が安全に計算できない場合は不完全なusage合計を出さず、attempt ledgerだけを保持します。provider errorのusageと、ledgerが保持する成功結果は、入力とは独立した深いcopyをfreezeして保存します。呼出側が元の値や返却recordを変更しても、記録済み証跡は変わりません。結果をsnapshotできない場合もfinalization failureとして記録し、取得できたattemptとusageを保持します。状態を持つ記録処理は`request-recorder.ts`、記録済み値からの集計は`request-records.ts`に分離し、`request-ledger.ts`で旧export pathを維持しています。
 
 Oversized request、unsupported capability、source mutation、provider error、invalid response、missing evaluation、aggregation mismatch、certificate mismatchは正常なPASS/WARN/BLOCKを出さずERRORにします。計画済みrequestに不許可のものが1つでもあれば、HTTPは1件も送りません。provider errorまたは応答validation failureの後は、残りのadmitted requestを送らず、`request-not-sent`（`generated-not-sent`）として記録します。usageが不明なattemptもrequest evidenceに残します。usage集計は料金請求額ではありません。
 
@@ -196,6 +202,6 @@ Clef bindingだけが、scoreの`score`値とprobability distributionから計�
 }
 ```
 
-診断transportは`cloudflare-clef/diagnostics.ts`、入力準備は`clef/input.ts`、応答検証は`clef/response.ts`、usage校正は`clef/usage-calibration.ts`、診断の実行制御は`clef/integrity.ts`にあります。この結果は通常の`ReviewResult`でも、完全性がverifiedされた監査証跡でもありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。いずれも通常のprovider registry評価経路ではなく、通常評価に校正probeを追加しません。
+診断transportは`cloudflare-clef/diagnostics.ts`、plain JSONの信頼境界検証は`clef/input-json.ts`、Clef固有の入力整形は`clef/input.ts`、応答検証は`clef/response.ts`、usage校正は`clef/usage-calibration.ts`、診断の実行制御は`clef/integrity.ts`にあります。入力準備の`checkClefInput`は成功または不正入力の型付き結果を返します。既存の`prepareClefInput`は成功値を返し不正入力でthrowする互換boundaryとして残し、内部の診断はcheck側を使います。診断evaluatorは不正入力を`invalid-input` outcomeとして返し、HTTPは送信しません。plateauの未検出・再確認の不成立、usageの不安定、増加量の不一致などの測定不成立は、取得済みusageを含む`inconclusive` outcomeとして返し、そのrunの後続診断を送信なしで無効化します。共有校正の試行は開始側の呼出しへ一度だけ計上します。transport、response schema、request budget、actual input limitの失敗は従来どおりrejectします。JSON入力はdata descriptorの値を検証と同時に独立したsnapshotへコピーし、送信stateとrequest hashを同じsnapshotから作ります。これにより、検証後のProxy読取が別の値を返して両者が食い違うことを防ぎます。calibration cacheはlookup closureだけが所有し、実行制御へ可変Mapを渡しません。この結果は通常の`ReviewResult`でも、完全性がverifiedされた監査証跡でもありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。いずれも通常のprovider registry評価経路ではなく、通常評価に校正probeを追加しません。
 
 過去の仮定、観測根拠、現在の判断は[研究記録](decision-provider-research.md#current-decision-runtime-integrity)にあります。今回の限定API conformance結果とproduction CLI self-auditは[研究記録](decision-provider-research.md#2026-10-10-production-adapter-api-verification)および[実装計画](decision-provider-implementation-plan.md)に記録しました。

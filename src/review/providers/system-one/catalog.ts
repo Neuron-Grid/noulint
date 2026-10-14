@@ -251,3 +251,16 @@ export const resolveSystemOneBinding = (
     }
     return binding;
 };
+
+/** Resolves a model's registered capabilities, requiring a provider when the model is ambiguous.
+ * @param modelId Canonical model identifier.
+ * @param providerId Provider identifier when the model has multiple bindings.
+ */
+export const getModelCapabilities = (
+    modelId: string,
+    providerId?: SystemOneProviderId,
+) =>
+    resolveSystemOneBinding(
+        modelId,
+        providerId === undefined ? {} : { providerId },
+    ).capabilities;

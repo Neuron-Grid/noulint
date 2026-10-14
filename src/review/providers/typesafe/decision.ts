@@ -13,7 +13,8 @@ import type {
     TypeSafeClientOptions,
 } from "@/src/type/review/request.ts";
 import type { ReviewUsageObservation } from "@/src/type/review/response.ts";
-import { globalFetch } from "../system-one/http.ts";
+import { resolveSystemOneBinding } from "../system-one/catalog.ts";
+import { captureGlobalFetch } from "../system-one/http.ts";
 import { isTokenLimitPayload } from "./input-limit.ts";
 
 const isTokenLimitError = (error: unknown) =>
@@ -100,7 +101,8 @@ const validatedResponse = (
 };
 
 /**
- * Creates the TypeSafe evaluator with SDK retry/timeout defaults and no SDK logging.
+ * Creates the TypeSafe evaluator with the registered pinned Jev model,
+ * SDK retry/timeout defaults, and no SDK logging.
  * @param options Explicit credentials, optional HTTPS endpoint and HTTP transport.
  * @returns An evaluator yielding validated ReviewResult data. InputLimitError permits
  * lossless partitioning; ProviderUsageError retains sanitized transport usage on failures.
@@ -111,7 +113,8 @@ export const createTypeSafeEvaluator = ({
     fetch,
 }: TypeSafeClientOptions) => {
     const baseURL = resolveApiUrl(apiUrl);
-    const requestFetch: Fetch = fetch ?? globalFetch;
+    const binding = resolveSystemOneBinding("jev", { providerId: "typesafe" });
+    const requestFetch: Fetch = fetch ?? captureGlobalFetch();
 
     const evaluate: EvaluateDecision = async (input) => {
         const events: AttemptEvent[] = [];
@@ -119,7 +122,7 @@ export const createTypeSafeEvaluator = ({
             new TypeSafeClient({
                 apiKey,
                 baseURL,
-                defaultModel: "jev-latest",
+                defaultModel: binding.requestModel,
                 fetch: recordingFetch(requestFetch, events),
                 logLevel: "off",
             }).systemOne({ state: input.state, questions: input.questions }),

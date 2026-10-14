@@ -4,17 +4,29 @@ import type {
     AuditRequestEvidence,
 } from "@/src/review/audit.ts";
 import {
+    AuditIntegrityError,
+    canonicalJson,
     checkCoreRanges,
     createAuditCertificate,
     createAuditPlan,
+    deepFreeze,
+    hashJson,
     obligationsForInput,
     validateCoreRanges,
 } from "@/src/review/audit.ts";
+import { createReviewSourceSnapshot } from "@/src/review/snapshot.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
 } from "@/src/type/review/source.ts";
+
+test("canonical JSON preserves sparse array length in its hash identity", () => {
+    const sparseArray = Array(1);
+
+    expect(canonicalJson(sparseArray)).toBe("[null]");
+    expect(hashJson(sparseArray)).not.toBe(hashJson([]));
+});
 
 const createQuestions = (): Record<string, NoulQuestion> => ({
     F01: {
@@ -93,6 +105,12 @@ const only = <T>(values: readonly T[]) => {
     return value;
 };
 
+const questionFor = (questions: Record<string, NoulQuestion>, id: string) => {
+    const question = questions[id];
+    if (question === undefined) throw new Error(`Missing question ${id}.`);
+    return question;
+};
+
 const completeIds = (plan: ReturnType<typeof createAuditPlan>) =>
     plan.obligations.map(({ id }) => id);
 
@@ -118,10 +136,95 @@ const aggregatedResultsFor = (ids: readonly string[]) =>
         status: "PASS" as const,
     })) satisfies AuditAggregatedResult[];
 
+test("deepFreeze reaches descendants of frozen parents and stops on cycles", () => {
+    const child = { value: 1 };
+    const frozenParent = Object.freeze({ child });
+    deepFreeze(frozenParent);
+
+    const cyclic: { child: { value: number }; self?: unknown } = {
+        child: { value: 2 },
+    };
+    cyclic.self = cyclic;
+    deepFreeze(cyclic);
+
+    expect(Object.isFrozen(frozenParent.child)).toBe(true);
+    expect(Reflect.set(frozenParent.child, "value", 3)).toBe(false);
+    expect(Object.isFrozen(cyclic)).toBe(true);
+    expect(Object.isFrozen(cyclic.child)).toBe(true);
+});
+
+test("deepFreeze skips accessor getters while freezing data properties", () => {
+    let getterCalls = 0;
+    const child = { value: 1 };
+    const value = Object.defineProperty({ child }, "accessor", {
+        enumerable: true,
+        get: () => {
+            getterCalls += 1;
+            return child;
+        },
+    });
+
+    deepFreeze(value);
+
+    expect(getterCalls).toBe(0);
+    expect(Object.isFrozen(child)).toBe(true);
+    expect(Object.isFrozen(value)).toBe(true);
+});
+
+test("audit plans clone and deeply freeze a shallow-frozen source snapshot", () => {
+    const input = diffInput();
+    const builtSnapshot = createReviewSourceSnapshot(input, {
+        expectedSources: ["src/a.ts"],
+        files: [
+            {
+                path: "src/a.ts",
+                contentHash: "a".repeat(64),
+                identity: {
+                    kind: "git",
+                    mode: "100644",
+                    objectId: "b".repeat(40),
+                    stage: 0,
+                },
+            },
+        ],
+        exclusions: [],
+        directories: [],
+    });
+    const callerExpectedSources = [...builtSnapshot.expectedSources];
+    const callerSnapshot = Object.freeze({
+        ...structuredClone(builtSnapshot),
+        expectedSources: callerExpectedSources,
+    });
+    input.snapshot = callerSnapshot;
+
+    const plan = createAuditPlan(input, createQuestions());
+    const plannedSnapshot = plan.input.snapshot;
+    if (plannedSnapshot === undefined)
+        throw new Error("Expected the source snapshot to be retained.");
+
+    expect(plannedSnapshot).not.toBe(callerSnapshot);
+    expect(Object.isFrozen(plannedSnapshot)).toBe(true);
+    expect(Object.isFrozen(plannedSnapshot.expectedSources)).toBe(true);
+    expect(Reflect.set(plannedSnapshot.expectedSources, "0", "changed")).toBe(
+        false,
+    );
+
+    callerExpectedSources[0] = "changed";
+    callerExpectedSources.push("later");
+    expect(callerExpectedSources).toEqual(["changed", "later"]);
+    expect(plannedSnapshot.expectedSources).toEqual(["src/a.ts"]);
+});
+
 test("audit plans snapshot UTF-8 bytes and deep-freeze an independent input clone", () => {
-    const input = projectInput([sourceFile("src/unicode.ts", "é猫")]);
+    const file = sourceFile("src/unicode.ts", "é猫");
+    const callerSegment = { startLine: 1, endLine: 1, totalLines: 1 };
+    file.segment = callerSegment;
+    const input = projectInput([file]);
     const questions = createQuestions();
     const plan = createAuditPlan(input, questions);
+    const plannedSegment = only(plan.input.sourceContext).segment;
+    if (plannedSegment === undefined)
+        throw new Error("Expected the planned file segment to be retained.");
 
     expect(plan.snapshot.files).toEqual([
         {
@@ -146,9 +249,13 @@ test("audit plans snapshot UTF-8 bytes and deep-freeze an independent input clon
     );
     expect(changedContentPlan.snapshotHash).not.toBe(plan.snapshotHash);
 
-    input.sourceContext[0]!.content = "changed after planning";
-    questions["F01"]!.instructions = "changed after planning";
+    only(input.sourceContext).content = "changed after planning";
+    callerSegment.startLine = 2;
+    questionFor(questions, "F01").instructions = "changed after planning";
     expect(only(plan.input.sourceContext).content).toBe("é猫");
+    expect(plannedSegment).not.toBe(callerSegment);
+    expect(Object.isFrozen(plannedSegment)).toBe(true);
+    expect(plannedSegment.startLine).toBe(1);
     expect(plan.rules[0]?.instructions).toBe("Check the first rule.");
     expect(Object.isFrozen(plan.input)).toBe(true);
     expect(Object.isFrozen(plan.input.labels)).toBe(true);
@@ -177,7 +284,7 @@ test("rule manifest hashes include source applicability and question criteria", 
     const projectPlan = createAuditPlan(projectInput(), questions);
     const diffPlan = createAuditPlan(diffInput(), questions);
     const changedQuestions = createQuestions();
-    changedQuestions["F02"]!.criteria = {
+    questionFor(changedQuestions, "F02").criteria = {
         true: "Different violation criterion.",
         false: "Different non-violation criterion.",
     };
@@ -215,7 +322,7 @@ test("project plans fix every file-rule obligation and requests discharge only e
     }
     const subset: ReviewInput = {
         ...input,
-        sourceContext: [files[1]!],
+        sourceContext: [only(files.filter(({ path }) => path === "src/b.ts"))],
         changedPaths: ["src/b.ts"],
         reviewablePaths: ["src/b.ts"],
     };
@@ -345,7 +452,7 @@ test("request scopes reject changed content, foreign paths, and duplicate paths"
     };
     const duplicatePath: ReviewInput = {
         ...input,
-        sourceContext: [input.sourceContext[0]!, input.sourceContext[0]!],
+        sourceContext: [only(input.sourceContext), only(input.sourceContext)],
         changedPaths: ["src/a.ts", "src/a.ts"],
         reviewablePaths: ["src/a.ts", "src/a.ts"],
     };
@@ -433,6 +540,9 @@ test("range validation covers UTF-8 byte ranges, allows overlapping context, and
 });
 
 test("range checks return the first failure as data with its phase", () => {
+    const passed = checkCoreRanges(5, [{ start: 0, end: 5 }]);
+    expect(passed).toEqual({ ok: true });
+    expect(Reflect.set(passed, "ok", false)).toBe(false);
     expect(checkCoreRanges(5, [{ start: 0, end: 5 }])).toEqual({ ok: true });
     expect(
         checkCoreRanges(5, [
@@ -493,7 +603,9 @@ test("a missing question batch cannot silently reduce request obligations", () =
     const plan = createAuditPlan(input, questions);
 
     expect(() =>
-        obligationsForInput(plan, input, { F01: questions["F01"]! }),
+        obligationsForInput(plan, input, {
+            F01: questionFor(questions, "F01"),
+        }),
     ).toThrow(/Audit rule-manifest failed/);
 });
 
@@ -502,7 +614,7 @@ test("a complete certificate records both exact sets and verified request eviden
         sourceFile("private/path.ts", "PRIVATE_SOURCE_MARKER"),
     ]);
     const questions = createQuestions();
-    questions["F01"]!.instructions =
+    questionFor(questions, "F01").instructions =
         "Check the first rule. PRIVATE_SOURCE_MARKER";
     const plan = createAuditPlan(input, questions);
     const ids = completeIds(plan);
@@ -655,6 +767,26 @@ test("evaluation rejects a missing rule obligation, duplicate IDs, and unknown I
                 aggregatedResultsFor(ids),
             ),
         ).toThrow(/Audit evaluation failed/);
+    }
+
+    let failure: unknown;
+    try {
+        createAuditCertificate(
+            plan,
+            ids.slice(1),
+            ids,
+            request,
+            aggregatedResultsFor(ids),
+        );
+    } catch (error) {
+        failure = error;
+    }
+    expect(failure).toBeInstanceOf(AuditIntegrityError);
+    if (failure instanceof AuditIntegrityError) {
+        expect(failure.phase).toBe("evaluation");
+        expect(failure.message).toBe(
+            "Audit evaluation failed: one or more planned obligations are missing.",
+        );
     }
 });
 

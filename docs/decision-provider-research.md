@@ -650,7 +650,8 @@ Cloudflare Clefのself-audit certificate（81921c5相当のtreeに対するも�
 
 - r2の後に続けて実行した監査は14 requestの後にHTTP 429となり、fail-closedのERRORになりました。その時点までのknown inputは合計2,487,707 tokensです。その後の再試行もHTTP 429でした。
 - 11:28 UTCの単発確認では、HTTP 429・code 4006（daily free allocation）で、`Retry-After`はありませんでした。通常の評価経路はCloudflareのerror codeを記録しないため、他の429のcodeは分かりません。
-- r2のrequest単位のusageからの線形近似では、input tokensは約「0.154 × partition bytes + 81 × question数 + 5,142」/requestです。現在のtreeのplan（228 request）では約2.63M tokensと見積もられ、上の観測量を超えます。これは見積もりです。Hosted context ceilingや確定した枠の値ではありません。
+- 2026-10-13 00:20 UTCと03:01 UTCの単発確認も、HTTP 429・code 4006でした。公式料金表にある00:00 UTCのリセットは、このaccountでは観測できていません。以前の記録にある00:05 UTCの429とも一致します。リセットの仕組みは未確認です。usage analyticsは、API tokenに権限がないため読めませんでした。
+- r2のrequest単位のusageからの線形近似では、input tokensは約「0.154 × partition bytes + 81 × question数 + 5,142」/requestです。現在のtreeのplan（231 request）では約2.66M tokensと見積もられ、上の観測量を超えます。これは見積もりです。Hosted context ceilingや確定した枠の値ではありません。
 - 枠はaccount単位のprovider制約です。監査coreの完全性やJevのreadinessとは独立しています。枠の不足で監査が途中で止まった場合は、certificateを出さずにERRORになります。
 
 ### 残る制約

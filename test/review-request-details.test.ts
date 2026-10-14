@@ -212,19 +212,34 @@ test("a selected detail failure does not refill the limit and hides the raw API 
         sourceFile("src/work.ts", "export const workMarker = true;\n"),
     ]);
     const requests: RequestPayload[] = [];
-    const captured = await runWithCapturedConsole(
-        input,
-        2,
-        recordingFetch(requests, (_request, requestIndex) =>
-            requestIndex === 0
-                ? baselineResponse({
-                      F01_SHARED_MUTABLE_STATE: { noul: 0.95 },
-                      F02_MUTATION_SCOPE: { noul: 0.8 },
-                      F03_EFFECT_SEPARATION: { noul: 0.75 },
-                  })
-                : errorResponse(`detail rejected with ${API_KEY}`),
-        ),
+    const recorded = recordReport();
+    let certificatePublished = false;
+    let beforePublishCalled = false;
+    const outcome = await runReviewRequest(
+        {
+            input,
+            details: 2,
+            apiKey: API_KEY,
+            apiUrl: API_URL,
+            fetch: recordingFetch(requests, (_request, requestIndex) =>
+                requestIndex === 0
+                    ? baselineResponse({
+                          F01_SHARED_MUTABLE_STATE: { noul: 0.95 },
+                          F02_MUTATION_SCOPE: { noul: 0.8 },
+                          F03_EFFECT_SEPARATION: { noul: 0.75 },
+                      })
+                    : errorResponse(`detail rejected with ${API_KEY}`),
+            ),
+        },
+        () => {
+            certificatePublished = true;
+        },
+        () => {
+            beforePublishCalled = true;
+        },
+        recorded.output,
     );
+    const captured = { outcome, output: recorded.report };
 
     expect(captured.outcome).toMatchObject({
         status: "ERROR",
@@ -232,6 +247,8 @@ test("a selected detail failure does not refill the limit and hides the raw API 
         message:
             "Detail audit is incomplete; no certificate or normal verdict was published.",
     });
+    expect(beforePublishCalled).toBe(false);
+    expect(certificatePublished).toBe(false);
     if (captured.outcome.status !== "ERROR")
         throw new Error("Expected detail audit failure.");
     expect(captured.outcome.usageAttempts).toHaveLength(2);

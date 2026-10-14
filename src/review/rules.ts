@@ -1,3 +1,4 @@
+import { deepFreeze } from "@/src/review/immutable.ts";
 import type { NoulQuestion } from "@/src/type/review/request.ts";
 import type { ReviewSourceName } from "@/src/type/review/source.ts";
 
@@ -203,11 +204,13 @@ const questionFor = (
 /** Every rule's question for one review target. */
 const buildQuestions = (target: ReviewTarget) => {
     const policy = REVIEW_TARGET_POLICIES[target];
-    return Object.fromEntries(
-        Object.entries(RULE_INSTRUCTIONS).map(([id, lines]) => [
-            id,
-            questionFor(policy, lines),
-        ]),
+    return deepFreeze(
+        Object.fromEntries(
+            Object.entries(RULE_INSTRUCTIONS).map(([id, lines]) => [
+                id,
+                questionFor(policy, lines),
+            ]),
+        ),
     ) as Readonly<Record<RuleQuestionId, NoulQuestion>>;
 };
 

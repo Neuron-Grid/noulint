@@ -69,6 +69,10 @@ export class MeceFinalizationError extends ProviderUsageError {
         );
         this.name = "MeceFinalizationError";
         this.attempts = cloneAndFreezeSystemOneValue([...attempts]);
+        Object.defineProperty(this, "attempts", {
+            writable: false,
+            configurable: false,
+        });
     }
 }
 
@@ -89,6 +93,10 @@ export class MeceExecutionError extends ProviderUsageError {
         this.name = "MeceExecutionError";
         this.report = report;
         this.attempts = cloneAndFreezeSystemOneValue([...usage]);
+        Object.defineProperties(this, {
+            report: { writable: false, configurable: false },
+            attempts: { writable: false, configurable: false },
+        });
     }
 }
 
@@ -298,7 +306,7 @@ const certifiedResult = (
 };
 
 const planOptionsFor = (
-    options: ReviewClientOptions,
+    experimentalOptIn: ReviewClientOptions["experimentalOptIn"],
     modifiers: ReviewRequestModifiers | undefined,
 ) => ({
     ...(modifiers?.questionOverride === undefined
@@ -310,9 +318,7 @@ const planOptionsFor = (
     ...(modifiers?.detailFocusPolicy === undefined
         ? {}
         : { detailFocusPolicy: modifiers.detailFocusPolicy }),
-    ...(options.experimentalOptIn === undefined
-        ? {}
-        : { experimentalOptIn: options.experimentalOptIn }),
+    ...(experimentalOptIn === undefined ? {} : { experimentalOptIn }),
 });
 
 /**
@@ -320,9 +326,11 @@ const planOptionsFor = (
  * Every request, including each planned context partition, is built from the
  * immutable snapshot before HTTP. Contexts that cannot be planned within budget
  * become ERROR; provider errors never trigger re-partitioning or retries here.
+ * Provider selection and experimental opt-in are fixed when this request is created.
  */
 export const createReviewRequest = (options: ReviewClientOptions) => {
     const selection = resolveSystemOneSelection(options);
+    const { experimentalOptIn } = options;
     const request: (
         input: ReviewInput,
         scope: ReviewRequestScope,
@@ -336,7 +344,7 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
         const plan = createMecePlan(
             input,
             selection.binding,
-            planOptionsFor(options, modifiers),
+            planOptionsFor(experimentalOptIn, modifiers),
         );
         const execution = await executePlan(plan, selection.provider);
         try {

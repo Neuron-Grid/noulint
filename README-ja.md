@@ -226,7 +226,7 @@ Noulintはsource本文を切り詰めたり、黙って省略したりしませ�
 
 組み込みruleの全文contextが予算を超える場合は、HTTP送信前に不変snapshotからcontext partitionを計画します。
 
-- partitionは決定論的で、行境界に揃えます。静的import（相対pathとroot `tsconfig.json`のpath alias）でつながるfileは、一緒に収まる範囲で同じpartitionにまとめます。1つのpartitionに収まるfileは分割しません。収まらないfileはtop-level block（空行の後のインデントなし行）で分け、それでも大きい場合は物理行で分けます。
+- partitionは決定論的で、行境界に揃えます。静的import（相対pathとroot `tsconfig.json`のpath alias）でつながるfileは、一緒に収まる範囲で同じpartitionにまとめます。収録されたroot `tsconfig.json`のJSONCまたはpath alias設定が不正なら、providerへ送信する前に計画を失敗させます。1つのpartitionに収まるfileは分割しません。収まらないfileはtop-level block（空行の後のインデントなし行）で分け、それでも大きい場合は物理行で分けます。
 - partition全体で、すべてのsource byteをちょうど1回ずつ被覆します。欠落、重複、未知source、hash不一致があれば計画を失敗させます。差分モードでは、各partitionに差分全体も含めます。
 - 各組み込みruleを全partitionで1回ずつ質問します。結果はpartitionごとの確率の最大値です。そのため、どこか1つのpartitionで見つかった違反や不確実な回答は残ります。partitionの回答が失敗・欠落・重複した場合は、低い値に置き換えず`ERROR`にします。
 - 異なるpartitionにあるコード同士の関係は、まとめて評価しません。certificateには、検出したすべてのimport依存と、その両端が同じpartitionにあるかを記録します。CLIは分断された依存の件数を表示します。

@@ -6,10 +6,8 @@ import {
     SystemOneInputLimitError,
     SystemOneProviderError,
 } from "@/src/review/providers/system-one/errors.ts";
-import {
-    fetchSystemOneResponse,
-    systemOneRetryDelayMs,
-} from "@/src/review/providers/system-one/http.ts";
+import { fetchSystemOneResponse } from "@/src/review/providers/system-one/http.ts";
+import { systemOneRetryDelayMs } from "@/src/review/providers/system-one/retry.ts";
 import type { Fetch } from "@/src/type/review/request.ts";
 import type {
     ModelCapabilities,

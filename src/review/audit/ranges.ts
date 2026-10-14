@@ -65,22 +65,17 @@ const tiledCoverageCheck = (
     byteLength: number,
     ranges: readonly CoreRange[],
 ): AuditCheck => {
-    const tiled = ranges
-        .toSorted(
-            (left, right) => left.start - right.start || left.end - right.end,
-        )
-        .reduce<{ covered: number; check: AuditCheck }>(
-            (state, range) =>
-                state.check.ok
-                    ? {
-                          covered: range.end,
-                          check: seamCheck(state.covered, range),
-                      }
-                    : state,
-            { covered: 0, check: PASSED },
-        );
-    if (!tiled.check.ok) return tiled.check;
-    return tiled.covered === byteLength
+    const ordered = ranges.toSorted(
+        (left, right) => left.start - right.start || left.end - right.end,
+    );
+    const seams = firstFailedCheck(
+        ordered.map(
+            (range, index) => () =>
+                seamCheck(ordered[index - 1]?.end ?? 0, range),
+        ),
+    );
+    if (!seams.ok) return seams;
+    return ordered.at(-1)?.end === byteLength
         ? PASSED
         : failedCheck("ranges", "core ranges do not cover the source end.");
 };

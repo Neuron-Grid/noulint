@@ -31,6 +31,10 @@ type CalibrationRun = {
     usage: UsageObservation[];
 };
 
+type MeasurementOutcome<Value> =
+    | { kind: "measured"; value: Value }
+    | { kind: "inconclusive"; message: string };
+
 const observe = (stage: string, result: ReviewResult) => ({
     stage,
     inputTokens: result.usage.input_tokens,
@@ -40,16 +44,19 @@ const observe = (stage: string, result: ReviewResult) => ({
 const stableUsage = (stage: string, samples: readonly UsageObservation[]) => {
     const first = samples[0];
     if (first === undefined || samples.length < USAGE_REPETITIONS) {
-        throw new Error(
-            "Cloudflare CLEF usage verification produced an incomplete sample.",
-        );
+        return {
+            kind: "inconclusive" as const,
+            message:
+                "Cloudflare CLEF usage verification produced an incomplete sample.",
+        };
     }
     if (samples.some((sample) => sample.inputTokens !== first.inputTokens)) {
-        throw new Error(
-            `Cloudflare CLEF ${stage} usage was unstable; the diagnostic is inconclusive.`,
-        );
+        return {
+            kind: "inconclusive" as const,
+            message: `Cloudflare CLEF ${stage} usage was unstable; the diagnostic is inconclusive.`,
+        };
     }
-    return first;
+    return { kind: "measured" as const, value: first };
 };
 
 // HF clef ed3eed331870db2eff4b0db01237128ede8a00ce and flash
@@ -96,7 +103,7 @@ type PlateauSearch = {
 type SearchOutcome =
     | { kind: "searching"; search: PlateauSearch }
     | { kind: "calibrated"; run: CalibrationRun }
-    | { kind: "stopped"; foundPlateau: boolean };
+    | { kind: "stopped"; message: string };
 
 const initialPlateauSearch = (baselineTokens: number): PlateauSearch => ({
     paddingLength: CALIBRATION_UNIT.length,
@@ -137,9 +144,11 @@ const advancePlateauSearch = (
 ): SearchOutcome => {
     const { previous, paddingLength } = search;
     if (sample.inputTokens < previous.tokens) {
-        throw new Error(
-            "Cloudflare CLEF usage decreased as deterministic padding grew; the diagnostic is inconclusive.",
-        );
+        return {
+            kind: "stopped",
+            message:
+                "Cloudflare CLEF usage decreased as deterministic padding grew; the diagnostic is inconclusive.",
+        };
     }
     const step = paddingLength - previous.paddingLength;
     const growth = sample.inputTokens - previous.tokens;
@@ -178,7 +187,13 @@ const advancePlateauSearch = (
             ? Math.min(paddingLength, PLATEAU_PADDING_STEP)
             : paddingLength,
     );
-    if (next === undefined) return { kind: "stopped", foundPlateau };
+    if (next === undefined)
+        return {
+            kind: "stopped",
+            message: foundPlateau
+                ? "Cloudflare CLEF usage plateau had fewer than two distinct unsaturated growth steps; the diagnostic is inconclusive."
+                : "Cloudflare CLEF usage plateau was not observed within the diagnostic request and body limits.",
+        };
     return {
         kind: "searching",
         search: {
@@ -202,13 +217,18 @@ const advancePlateauSearch = (
 const calibrateUsagePlateau = async (
     baselineTokens: number,
     send: (stage: string, state: string) => Promise<ReviewResult>,
-): Promise<CalibrationRun> => {
+): Promise<MeasurementOutcome<CalibrationRun>> => {
     const runSearch = async (
         index: number,
         search: PlateauSearch,
     ): Promise<Exclude<SearchOutcome, { kind: "searching" }>> => {
         if (index >= MAX_CALIBRATION_STAGES)
-            return { kind: "stopped", foundPlateau: search.foundPlateau };
+            return {
+                kind: "stopped",
+                message: search.foundPlateau
+                    ? "Cloudflare CLEF usage plateau had fewer than two distinct unsaturated growth steps; the diagnostic is inconclusive."
+                    : "Cloudflare CLEF usage plateau was not observed within the diagnostic request and body limits.",
+            };
         const stage = `calibration-padding-${index + 1}`;
         const sample = observe(
             stage,
@@ -220,12 +240,9 @@ const calibrateUsagePlateau = async (
             : outcome;
     };
     const outcome = await runSearch(0, initialPlateauSearch(baselineTokens));
-    if (outcome.kind === "calibrated") return outcome.run;
-    throw new Error(
-        outcome.foundPlateau
-            ? "Cloudflare CLEF usage plateau had fewer than two distinct unsaturated growth steps; the diagnostic is inconclusive."
-            : "Cloudflare CLEF usage plateau was not observed within the diagnostic request and body limits.",
-    );
+    return outcome.kind === "calibrated"
+        ? { kind: "measured", value: outcome.run }
+        : { kind: "inconclusive", message: outcome.message };
 };
 
 const PLATEAU_RECHECKS = 2;
@@ -234,35 +251,45 @@ const PLATEAU_RECHECKS = 2;
 const recheckCachedPlateau = async (
     calibration: Calibration,
     send: (stage: string, state: string) => Promise<ReviewResult>,
-): Promise<UsageObservation[]> => {
+): Promise<MeasurementOutcome<UsageObservation[]>> => {
     const recheck = async (
         index: number,
         paddingLength: number,
         usage: UsageObservation[],
-    ): Promise<UsageObservation[]> => {
-        if (index >= PLATEAU_RECHECKS) return usage;
+    ): Promise<MeasurementOutcome<UsageObservation[]>> => {
+        if (index >= PLATEAU_RECHECKS)
+            return { kind: "measured", value: usage };
         const next = nextCalibrationPadding(
             paddingLength,
             Math.min(paddingLength, PLATEAU_PADDING_STEP),
         );
         if (next === undefined) {
-            throw new Error(
-                "Cached Cloudflare CLEF usage plateau cannot be rechecked within the body limit.",
-            );
+            return {
+                kind: "inconclusive",
+                message:
+                    "Cached Cloudflare CLEF usage plateau cannot be rechecked within the body limit.",
+            };
         }
         const stage = `plateau-recheck-${index + 1}`;
         const sample = observe(stage, await send(stage, next.state));
         if (sample.inputTokens !== calibration.observedInputTokenPlateau) {
-            throw new Error(
-                "Cached Cloudflare CLEF usage plateau changed; the diagnostic is inconclusive.",
-            );
+            return {
+                kind: "inconclusive",
+                message:
+                    "Cached Cloudflare CLEF usage plateau changed; the diagnostic is inconclusive.",
+            };
         }
         return recheck(index + 1, next.length, [...usage, sample]);
     };
     return recheck(0, calibration.plateauPaddingLength, []);
 };
 
-export type { Calibration, CalibrationRun, UsageObservation };
+export type {
+    Calibration,
+    CalibrationRun,
+    MeasurementOutcome,
+    UsageObservation,
+};
 export {
     calibrateUsagePlateau,
     MIN_PROBE_INCREMENT_TOKENS,

@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 
 import { InputLimitError, ProviderUsageError } from "@/src/review/decision.ts";
-import { checkClefResponse } from "@/src/review/providers/clef/integrity.ts";
+import {
+    type ClefUsageDiagnosticsOutcome,
+    checkClefInput,
+    checkClefResponse,
+    prepareClefInput,
+} from "@/src/review/providers/clef/integrity.ts";
 import {
     createClefProbe,
     createClefUsageDiagnostics,
@@ -26,6 +31,33 @@ const fixedUsageInput: DecisionInput = {
     state: "source",
     questions: { rule: { type: "noul", instructions: "123456789" } },
 };
+
+const usageDiagnosticOf = (outcome: ClefUsageDiagnosticsOutcome) => {
+    if (outcome.kind !== "usage-diagnostic")
+        throw new Error(`Invalid CLEF test input: ${outcome.message}`);
+    return outcome;
+};
+
+const preparedClefInput = (value: DecisionInput) => {
+    const prepared = checkClefInput(value, "clef");
+    if (!prepared.ok) throw new Error(prepared.message);
+    return prepared.value;
+};
+
+test("prepareClefInput preserves its prepared-value and invalid-input throw contract", () => {
+    const prepared = prepareClefInput(input, "clef");
+    expect(prepared).toEqual(preparedClefInput(input));
+    expect(prepared).toHaveProperty("requestHash");
+    expect(prepared).not.toHaveProperty("ok");
+
+    const invalidInput: DecisionInput = {
+        ...input,
+        questions: { rule: { type: "noul", instructions: "  " } },
+    };
+    expect(() => prepareClefInput(invalidInput, "clef")).toThrow(
+        "Invalid Clef question. No request was sent.",
+    );
+});
 
 const createProbeWithBody = (body: string) =>
     createClefProbe({
@@ -59,7 +91,7 @@ test("CLEF returns the actual answer only inside a not-proven usage diagnostic",
         fetch: transport.fetch,
     });
 
-    const result = await evaluate(input);
+    const result = usageDiagnosticOf(await evaluate(input));
 
     expect(result.kind).toBe("usage-diagnostic");
     expect(result.completeness).toBe("not-proven");
@@ -151,7 +183,7 @@ test("CLEF rechecks a cached usage plateau with fresh diagnostic samples", async
     );
     const requestCountBeforeCacheHit = transport.requests.length;
 
-    const result = await evaluate(input);
+    const result = usageDiagnosticOf(await evaluate(input));
 
     const cachedProbeRequests = transport.requests
         .slice(requestCountBeforeCacheHit)
@@ -185,6 +217,90 @@ test("CLEF rechecks a cached usage plateau with fresh diagnostic samples", async
     expect(actual.inputTokens).toBeGreaterThan(0);
 });
 
+test("CLEF shares one pending calibration across concurrent same-question evaluations", async () => {
+    const transport = createClefTestTransport({ ceiling: 4096 });
+    const evaluate = createClefUsageDiagnostics({
+        accountId,
+        apiToken,
+        fetch: transport.fetch,
+    });
+
+    const results = (await Promise.all([evaluate(input), evaluate(input)])).map(
+        usageDiagnosticOf,
+    );
+    const calibrationCounts = results
+        .map(
+            ({ telemetry }) =>
+                telemetry.usage.filter(({ stage }) =>
+                    stage.startsWith("calibration-padding-"),
+                ).length,
+        )
+        .toSorted((left, right) => left - right);
+    const recheckCount = results.flatMap(({ telemetry }) =>
+        telemetry.usage.filter(({ stage }) =>
+            stage.startsWith("plateau-recheck-"),
+        ),
+    ).length;
+
+    expect(calibrationCounts[0]).toBe(0);
+    expect(calibrationCounts[1]).toBeGreaterThan(0);
+    expect(recheckCount).toBe(2);
+    expect(
+        results.every(({ completeness }) => completeness === "not-proven"),
+    ).toBe(true);
+});
+
+test("CLEF shares an inconclusive pending calibration and retains each attempt once", async () => {
+    const transport = createClefTestTransport({ ceiling: 100 });
+    const evaluate = createClefUsageDiagnostics({
+        accountId,
+        apiToken,
+        fetch: transport.fetch,
+    });
+
+    const outcomes = await Promise.all([evaluate(input), evaluate(input)]);
+    expect(outcomes.map(({ kind }) => kind)).toEqual([
+        "inconclusive",
+        "inconclusive",
+    ]);
+    const inconclusive = outcomes.filter(
+        (outcome) => outcome.kind === "inconclusive",
+    );
+    expect(inconclusive).toHaveLength(2);
+    expect(inconclusive[0]?.message).toContain(
+        "usage plateau was not observed",
+    );
+    expect(inconclusive[1]?.message).toContain(
+        "usage plateau was not observed",
+    );
+    expect(
+        inconclusive.reduce(
+            (count, outcome) => count + outcome.usage.length,
+            0,
+        ),
+    ).toBe(transport.requests.length);
+    const calibrationSamples = inconclusive.flatMap(({ usage }) =>
+        usage.filter(({ stage }) => stage.startsWith("calibration-padding-")),
+    );
+    expect(calibrationSamples.length).toBeGreaterThan(0);
+    expect(
+        inconclusive.filter(({ usage }) =>
+            usage.some(({ stage }) => stage.startsWith("calibration-padding-")),
+        ),
+    ).toHaveLength(1);
+
+    const requestCount = transport.requests.length;
+    const disabled = await evaluate(input);
+    expect(disabled.kind).toBe("inconclusive");
+    if (disabled.kind !== "inconclusive")
+        throw new Error("Expected disabled diagnostic outcome.");
+    expect(disabled.message).toContain(
+        "disabled after an inconclusive measurement",
+    );
+    expect(disabled.usage).toEqual([]);
+    expect(transport.requests).toHaveLength(requestCount);
+});
+
 // Independent synthetic usage-counter plateaus, not live model-limit measurements.
 for (const { model, ceiling } of [
     { model: "clef", ceiling: 250_000 },
@@ -216,7 +332,7 @@ for (const { model, ceiling } of [
             fetch,
         });
 
-        const result = await evaluate(fixedUsageInput);
+        const result = usageDiagnosticOf(await evaluate(fixedUsageInput));
         const calibration = result.telemetry.usage.filter(({ stage }) =>
             stage.startsWith("calibration-padding-"),
         );
@@ -338,8 +454,12 @@ for (const model of ["clef", "clef-flash"] as const) {
             ...fixedUsageInput,
             state,
         });
-        const shortResult = await evaluate(makeObservedInput(shortState));
-        const mediumResult = await evaluate(makeObservedInput(mediumState));
+        const shortResult = usageDiagnosticOf(
+            await evaluate(makeObservedInput(shortState)),
+        );
+        const mediumResult = usageDiagnosticOf(
+            await evaluate(makeObservedInput(mediumState)),
+        );
         const sampleAt = (result: typeof shortResult, stage: string) => {
             const sample = result.telemetry.usage.find(
                 (observation) => observation.stage === stage,
@@ -417,7 +537,6 @@ test("CLEF treats synthetic-probe HTTP 413 as generic diagnostic failure and ret
         fetch,
     });
     const failure = await failureOf(evaluate(input));
-
     expect(failure).toBeInstanceOf(ProviderUsageError);
     expect(failure).not.toBeInstanceOf(InputLimitError);
     if (failure instanceof ProviderUsageError) {
@@ -432,13 +551,17 @@ test("CLEF treats synthetic-probe HTTP 413 as generic diagnostic failure and ret
         ]);
     }
     const requestCount = transport.requests.length;
-    await expect(evaluate(input)).rejects.toThrow(
+    const disabled = await evaluate(input);
+    expect(disabled.kind).toBe("inconclusive");
+    if (disabled.kind !== "inconclusive")
+        throw new Error("Expected disabled diagnostic outcome.");
+    expect(disabled.message).toContain(
         "disabled after an inconclusive measurement",
     );
     expect(transport.requests).toHaveLength(requestCount);
 });
 
-test("CLEF rejects a changed baseline when reusing a cached calibration", async () => {
+test("CLEF reports a changed baseline as inconclusive when reusing calibration", async () => {
     const transport = createClefTestTransport({
         ceiling: 4096,
         inputTokenAdjustmentsByState: { "": [0, 0, 0, 1, 1] },
@@ -450,12 +573,15 @@ test("CLEF rejects a changed baseline when reusing a cached calibration", async 
     });
     await evaluate(input);
 
-    await expect(evaluate(input)).rejects.toThrow(
-        "baseline changed since calibration",
-    );
+    const outcome = await evaluate(input);
+    expect(outcome.kind).toBe("inconclusive");
+    if (outcome.kind !== "inconclusive")
+        throw new Error("Expected explicit inconclusive outcome.");
+    expect(outcome.message).toContain("baseline changed since calibration");
+    expect(outcome.usage).toHaveLength(3);
 });
 
-test("CLEF rejects a changed cached usage plateau and disables the evaluator", async () => {
+test("CLEF reports a changed cached plateau and disables the evaluator", async () => {
     const transport = createClefTestTransport({ ceiling: 4096 });
     const evaluate = createClefUsageDiagnostics({
         accountId,
@@ -465,15 +591,24 @@ test("CLEF rejects a changed cached usage plateau and disables the evaluator", a
     await evaluate(input);
     transport.setCeiling(2048);
 
-    await expect(evaluate(input)).rejects.toThrow("usage plateau changed");
+    const outcome = await evaluate(input);
+    expect(outcome.kind).toBe("inconclusive");
+    if (outcome.kind !== "inconclusive")
+        throw new Error("Expected explicit inconclusive outcome.");
+    expect(outcome.message).toContain("usage plateau changed");
+    expect(outcome.usage).toHaveLength(4);
     const requestCount = transport.requests.length;
-    await expect(evaluate(input)).rejects.toThrow(
+    const disabled = await evaluate(input);
+    expect(disabled.kind).toBe("inconclusive");
+    if (disabled.kind !== "inconclusive")
+        throw new Error("Expected disabled diagnostic outcome.");
+    expect(disabled.message).toContain(
         "disabled after an inconclusive measurement",
     );
     expect(transport.requests).toHaveLength(requestCount);
 });
 
-test("CLEF rejects a plateau reached without two unsaturated growth steps", async () => {
+test("CLEF reports a plateau without two unsaturated growth steps as inconclusive", async () => {
     const transport = createClefTestTransport({ ceiling: 200 });
     const evaluate = createClefUsageDiagnostics({
         accountId,
@@ -481,12 +616,18 @@ test("CLEF rejects a plateau reached without two unsaturated growth steps", asyn
         fetch: transport.fetch,
     });
 
-    await expect(evaluate(input)).rejects.toThrow(
+    const outcome = await evaluate(input);
+    expect(outcome.kind).toBe("inconclusive");
+    if (outcome.kind !== "inconclusive")
+        throw new Error("Expected explicit inconclusive outcome.");
+    expect(outcome.message).toContain(
         "fewer than two distinct unsaturated growth steps",
     );
+    expect(outcome.usage.length).toBeGreaterThan(0);
+    expect(outcome.usage.length).toBeLessThanOrEqual(29);
 });
 
-test("CLEF rejects padding increments below the 32-token minimum", async () => {
+test("CLEF reports padding increments below the 32-token minimum as inconclusive", async () => {
     const transport = createClefTestTransport({
         ceiling: 4096,
         stateCharactersPerToken: 33,
@@ -498,16 +639,21 @@ test("CLEF rejects padding increments below the 32-token minimum", async () => {
     });
     const sufficientlyLongInput = { ...input, state: "x".repeat(33) };
 
-    await expect(evaluate(sufficientlyLongInput)).rejects.toThrow(
+    const outcome = await evaluate(sufficientlyLongInput);
+    expect(outcome.kind).toBe("inconclusive");
+    if (outcome.kind !== "inconclusive")
+        throw new Error("Expected explicit inconclusive outcome.");
+    expect(outcome.message).toContain(
         "padding increments do not match the usage diagnostic boundary",
     );
+    expect(outcome.usage).toHaveLength(transport.requests.length);
 });
 
 for (const scenario of [
     { name: "baseline", state: "", message: "baseline across evaluation" },
     { name: "actual", state: "source", message: "actual across evaluation" },
 ]) {
-    test(`CLEF rejects closing ${scenario.name} usage drift`, async () => {
+    test(`CLEF reports closing ${scenario.name} usage drift as inconclusive`, async () => {
         const transport = createClefTestTransport({
             ceiling: 4096,
             inputTokenAdjustmentsByState: { [scenario.state]: [0, 0, 1] },
@@ -518,42 +664,46 @@ for (const scenario of [
             fetch: transport.fetch,
         });
 
-        await expect(evaluate(input)).rejects.toThrow(scenario.message);
+        const outcome = await evaluate(input);
+        expect(outcome.kind).toBe("inconclusive");
+        if (outcome.kind !== "inconclusive")
+            throw new Error("Expected explicit inconclusive outcome.");
+        expect(outcome.message).toContain(scenario.message);
+        expect(outcome.usage).toHaveLength(transport.requests.length);
     });
 }
 
-test("CLEF reports counter-plateau saturation as generic diagnostic uncertainty", async () => {
+test("CLEF returns counter-plateau saturation as inconclusive", async () => {
     const transport = createClefTestTransport({ ceiling: 1024 });
     const evaluate = createClefUsageDiagnostics({
         accountId,
         apiToken,
         fetch: transport.fetch,
     });
-    const failure = await failureOf(evaluate(input));
-
-    expect(failure).toBeInstanceOf(ProviderUsageError);
-    expect(failure).not.toBeInstanceOf(InputLimitError);
-    if (failure instanceof ProviderUsageError) {
-        expect(failure.message).toContain(
-            "usage diagnostic saturated at the observed counter plateau",
-        );
-    }
+    const outcome = await evaluate(input);
+    expect(outcome.kind).toBe("inconclusive");
+    if (outcome.kind !== "inconclusive")
+        throw new Error("Expected explicit inconclusive outcome.");
+    expect(outcome.message).toContain(
+        "usage diagnostic saturated at the observed counter plateau",
+    );
+    expect(outcome.usage).toHaveLength(transport.requests.length);
 });
 
-test("CLEF reports when bounded diagnostics cannot establish a usage plateau", async () => {
+test("CLEF returns attempts when bounded diagnostics cannot establish a plateau", async () => {
     const transport = createClefTestTransport({ ceiling: 100 });
     const evaluate = createClefUsageDiagnostics({
         accountId,
         apiToken,
         fetch: transport.fetch,
     });
-    const failure = await failureOf(evaluate(input));
-
-    expect(failure).toBeInstanceOf(ProviderUsageError);
-    expect(failure).not.toBeInstanceOf(InputLimitError);
-    expect(failure instanceof Error ? failure.message : "").toContain(
-        "usage plateau was not observed",
-    );
+    const outcome = await evaluate(input);
+    expect(outcome.kind).toBe("inconclusive");
+    if (outcome.kind !== "inconclusive")
+        throw new Error("Expected explicit inconclusive outcome.");
+    expect(outcome.message).toContain("usage plateau was not observed");
+    expect(outcome.usage.length).toBeGreaterThan(0);
+    expect(outcome.usage).toHaveLength(transport.requests.length);
     expect(transport.requests.length).toBeLessThanOrEqual(29);
     expect(
         transport.requests.every(
@@ -563,7 +713,11 @@ test("CLEF reports when bounded diagnostics cannot establish a usage plateau", a
         ),
     ).toBe(true);
     const requestCount = transport.requests.length;
-    await expect(evaluate(input)).rejects.toThrow(
+    const disabled = await evaluate(input);
+    expect(disabled.kind).toBe("inconclusive");
+    if (disabled.kind !== "inconclusive")
+        throw new Error("Expected disabled diagnostic outcome.");
+    expect(disabled.message).toContain(
         "disabled after an inconclusive measurement",
     );
     expect(transport.requests).toHaveLength(requestCount);
@@ -582,17 +736,24 @@ test("CLEF disables this evaluator after unstable actual usage", async () => {
     });
     const unstableInput = { ...input, state };
 
-    await expect(evaluate(unstableInput)).rejects.toThrow(
-        "actual usage was unstable",
-    );
+    const outcome = await evaluate(unstableInput);
+    expect(outcome.kind).toBe("inconclusive");
+    if (outcome.kind !== "inconclusive")
+        throw new Error("Expected explicit inconclusive outcome.");
+    expect(outcome.message).toContain("actual usage was unstable");
+    expect(outcome.usage).toHaveLength(transport.requests.length);
     const requestCount = transport.requests.length;
-    await expect(evaluate(unstableInput)).rejects.toThrow(
+    const disabled = await evaluate(unstableInput);
+    expect(disabled.kind).toBe("inconclusive");
+    if (disabled.kind !== "inconclusive")
+        throw new Error("Expected disabled diagnostic outcome.");
+    expect(disabled.message).toContain(
         "disabled after an inconclusive measurement",
     );
     expect(transport.requests).toHaveLength(requestCount);
 });
 
-test("CLEF rejects a probe increment that disagrees with the actual-plus-suffix increment", async () => {
+test("CLEF reports a mismatched probe increment as inconclusive", async () => {
     const suffix = `\n${"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!?\n".repeat(16)}`;
     const extendedState = `source${suffix}`;
     const transport = createClefTestTransport({
@@ -605,11 +766,20 @@ test("CLEF rejects a probe increment that disagrees with the actual-plus-suffix 
         fetch: transport.fetch,
     });
 
-    await expect(evaluate(input)).rejects.toThrow(
+    const outcome = await evaluate(input);
+    expect(outcome.kind).toBe("inconclusive");
+    if (outcome.kind !== "inconclusive")
+        throw new Error("Expected explicit inconclusive outcome.");
+    expect(outcome.message).toContain(
         "padding increments do not match the usage diagnostic boundary",
     );
+    expect(outcome.usage).toHaveLength(transport.requests.length);
     const requestCount = transport.requests.length;
-    await expect(evaluate(input)).rejects.toThrow(
+    const disabled = await evaluate(input);
+    expect(disabled.kind).toBe("inconclusive");
+    if (disabled.kind !== "inconclusive")
+        throw new Error("Expected disabled diagnostic outcome.");
+    expect(disabled.message).toContain(
         "disabled after an inconclusive measurement",
     );
     expect(transport.requests).toHaveLength(requestCount);
@@ -637,10 +807,86 @@ test("CLEF runtime validation rejects malformed criteria before HTTP", async () 
         throw new Error("Test fixture is missing criteria.");
     Object.defineProperty(criteria, "false", { value: 0 });
 
-    await expect(evaluate(criteriaInput)).rejects.toThrow(
-        "Invalid Clef question criteria",
-    );
+    expect(await evaluate(criteriaInput)).toEqual({
+        kind: "invalid-input",
+        completeness: "not-proven",
+        message: "Invalid Clef question criteria. No request was sent.",
+    });
     expect(transport.requests).toHaveLength(0);
+});
+
+test("CLEF rejects accessor-backed input without invoking the getter", async () => {
+    const transport = createClefTestTransport();
+    const evaluate = createClefUsageDiagnostics({
+        accountId,
+        apiToken,
+        fetch: transport.fetch,
+    });
+    const question = input.questions["rule"];
+    if (question === undefined)
+        throw new Error("Test fixture is missing its question.");
+    let getterCalls = 0;
+    const accessorQuestion = Object.defineProperty(
+        { ...question },
+        "instructions",
+        {
+            get() {
+                getterCalls += 1;
+                return question.instructions;
+            },
+        },
+    );
+    const invalidInput: DecisionInput = {
+        state: "source",
+        questions: { rule: accessorQuestion },
+    };
+
+    expect(await evaluate(invalidInput)).toEqual({
+        kind: "invalid-input",
+        completeness: "not-proven",
+        message: "Invalid Clef input. No request was sent.",
+    });
+    expect(getterCalls).toBe(0);
+    expect(transport.requests).toHaveLength(0);
+});
+
+test("CLEF hashes and prepares one descriptor-captured input snapshot", () => {
+    let stateGets = 0;
+    const proxyInput = new Proxy(input, {
+        get(target, key, receiver) {
+            if (key === "state") {
+                stateGets += 1;
+                return "changed after validation";
+            }
+            return Reflect.get(target, key, receiver);
+        },
+    });
+
+    const prepared = preparedClefInput(proxyInput);
+
+    expect(prepared.state).toBe("source");
+    expect(prepared.sourceHash).toBe(
+        "41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+    );
+    expect(prepared.requestHash).toBe(
+        "ad34506423a76fdcb0994466c1f580a421799c7a61a07eea151a390fac9c55a8",
+    );
+    expect(prepared.ids).toEqual([{ internal: "rule", wire: "q0" }]);
+    expect(stateGets).toBe(0);
+});
+
+test("CLEF preserves null-prototype state key order in the request hash", () => {
+    const state = Object.setPrototypeOf({ b: 2, a: 1 }, null);
+    const inputWithNullPrototypeState: DecisionInput = {
+        state,
+        questions: input.questions,
+    };
+
+    const prepared = preparedClefInput(inputWithNullPrototypeState);
+
+    expect(prepared.requestHash).toBe(
+        "c0fde95d23fcf046fefba8d8873cc14d1162ba099c17805e9c70456ac541c98b",
+    );
 });
 
 test("CLEF rejects instructions that are empty after trimming before HTTP", async () => {
@@ -655,8 +901,28 @@ test("CLEF rejects instructions that are empty after trimming before HTTP", asyn
         questions: { rule: { type: "noul", instructions: " \t\n " } },
     };
 
-    await expect(evaluate(invalidInput)).rejects.toThrow(
-        "Invalid Clef question",
+    const result = await evaluate(invalidInput);
+    expect(result.kind).toBe("invalid-input");
+    if (result.kind !== "invalid-input")
+        throw new Error("Expected explicit invalid-input outcome.");
+    expect(result.message).toBe("Invalid Clef question. No request was sent.");
+    expect(transport.requests).toHaveLength(0);
+});
+
+test("CLEF probe converts typed input failure to rejection before HTTP", async () => {
+    const transport = createClefTestTransport();
+    const probe = createClefProbe({
+        accountId,
+        apiToken,
+        fetch: transport.fetch,
+    });
+    const invalidInput: DecisionInput = {
+        ...input,
+        questions: { rule: { type: "noul", instructions: "  " } },
+    };
+
+    await expect(probe(invalidInput)).rejects.toThrow(
+        "Invalid Clef question. No request was sent.",
     );
     expect(transport.requests).toHaveLength(0);
 });

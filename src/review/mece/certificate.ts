@@ -1,9 +1,9 @@
+import { compareStrings, hashJson } from "@/src/review/audit/value.ts";
+import { deepFreeze } from "@/src/review/immutable.ts";
 import {
-    compareStrings,
-    deepFreeze,
-    hashJson,
-} from "@/src/review/audit/value.ts";
-import { summarizeSystemOneUsage } from "@/src/review/system-one-usage.ts";
+    checkSystemOneUsage,
+    type summarizeSystemOneUsage,
+} from "@/src/review/system-one-usage.ts";
 import type {
     SystemOneProviderModelBinding,
     SystemOneUsageAttempt,
@@ -237,7 +237,9 @@ const usageEvidenceFor = (
     requestEvidence: readonly MeceCertificateRequest[],
 ) => {
     const attempts = requestEvidence.flatMap(({ usage }) => usage);
-    const summary = summarizeSystemOneUsage(attempts);
+    const result = checkSystemOneUsage(attempts);
+    if (result.kind === "invalid") throw new Error(result.message);
+    const summary = result.value;
     for (const totals of Object.values(summary.totalsByUnit)) {
         if (
             !Number.isSafeInteger(totals.input) ||
@@ -427,10 +429,15 @@ const evidenceMismatch = (
     }
     const expectedRequests = requestEvidenceFor(plan, evaluations);
     const attempts = expectedRequests.flatMap(({ usage }) => usage);
-    return hashJson(certificate.requests) !== hashJson(expectedRequests) ||
-        hashJson(certificate.usage.attempts) !== hashJson(attempts) ||
-        hashJson(certificate.usage.summary) !==
-            hashJson(summarizeSystemOneUsage(attempts))
+    if (
+        hashJson(certificate.requests) !== hashJson(expectedRequests) ||
+        hashJson(certificate.usage.attempts) !== hashJson(attempts)
+    ) {
+        return "MECE certificate request or usage evidence does not re-derive.";
+    }
+    const usage = checkSystemOneUsage(attempts);
+    if (usage.kind === "invalid") return usage.message;
+    return hashJson(certificate.usage.summary) !== hashJson(usage.value)
         ? "MECE certificate request or usage evidence does not re-derive."
         : null;
 };

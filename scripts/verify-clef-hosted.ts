@@ -112,8 +112,20 @@ const diagnosticReport = (
     model: ClefModel,
     caseName: string,
     diagnostic: Awaited<ReturnType<DiagnosticEvaluator>>,
-) =>
-    JSON.stringify({
+) => {
+    if (diagnostic.kind === "invalid-input")
+        throw new Error(`Invalid CLEF diagnostic input: ${diagnostic.message}`);
+    if (diagnostic.kind === "inconclusive")
+        return JSON.stringify({
+            model,
+            case: caseName,
+            outcome: "inconclusive-diagnostic",
+            kind: diagnostic.kind,
+            completeness: diagnostic.completeness,
+            message: diagnostic.message,
+            usage: diagnostic.usage,
+        });
+    return JSON.stringify({
         model,
         case: caseName,
         outcome: "not-proven-diagnostic",
@@ -123,6 +135,7 @@ const diagnosticReport = (
         observedCounterPlateau: diagnostic.telemetry.observedCounterPlateau,
         usage: diagnostic.telemetry.usage,
     });
+};
 
 /** Only checks whether this exact actual-input request receives HTTP 413. */
 const runOverflowCase = async (

@@ -1,19 +1,60 @@
 import { expect, test } from "bun:test";
 import {
+    closeSync,
+    constants,
+    fstatSync,
+    lstatSync,
     mkdirSync,
+    openSync,
     readFileSync,
     renameSync,
     rmSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
-
+import { basename, dirname, join, relative, resolve } from "node:path";
+import {
+    UnsupportedPathAncestorError as CompatibilityUnsupportedPathAncestorError,
+    captureAbsoluteFileVersion as compatibilityCaptureAbsoluteFileVersion,
+    capturePathIdentity as compatibilityCapturePathIdentity,
+    captureRootDirectoryIdentity as compatibilityCaptureRootDirectoryIdentity,
+    createSnapshotIdentityCapture as compatibilityCreateSnapshotIdentityCapture,
+    createWorkingTreeSnapshotFileReader as compatibilityCreateWorkingTreeSnapshotFileReader,
+    readWorkingTreeSnapshotFile as compatibilityReadWorkingTreeSnapshotFile,
+} from "@/src/review/snapshot/filesystem.ts";
+import {
+    captureAbsoluteFileVersion,
+    capturePathIdentity,
+    captureRootDirectoryIdentity,
+    readWorkingTreeSnapshotFile,
+} from "@/src/review/snapshot/node-filesystem.ts";
+import {
+    createSnapshotIdentityCapture,
+    createWorkingTreeSnapshotFileReader,
+    UnsupportedPathAncestorError,
+} from "@/src/review/snapshot/policy.ts";
 import {
     assertReviewSnapshotUnchanged,
     collectReviewInput,
 } from "@/src/review/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
+
+type SnapshotFileSystem = Parameters<
+    typeof createWorkingTreeSnapshotFileReader
+>[0];
+
+const snapshotFileSystem = (
+    overrides: Partial<SnapshotFileSystem> = {},
+): SnapshotFileSystem => ({
+    resolveRoot: (root) => resolve(root),
+    lstat: (path) => lstatSync(path, { bigint: true }),
+    openNoFollow: (path) =>
+        openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW),
+    fstat: (descriptor) => fstatSync(descriptor, { bigint: true }),
+    read: (descriptor) => readFileSync(descriptor),
+    close: closeSync,
+    ...overrides,
+});
 
 const collectCompleteProject = (cwd: string) => {
     const input = collectReviewInput(cwd, "project", { completeContext: true });
@@ -32,6 +73,28 @@ const expectSnapshotChange = (mutate: (cwd: string) => void) =>
             /Review source snapshot changed/,
         );
     });
+
+test("snapshot filesystem deep exports preserve their previous names", () => {
+    expect(compatibilityCaptureAbsoluteFileVersion).toBe(
+        captureAbsoluteFileVersion,
+    );
+    expect(compatibilityCaptureRootDirectoryIdentity).toBe(
+        captureRootDirectoryIdentity,
+    );
+    expect(compatibilityCapturePathIdentity).toBe(capturePathIdentity);
+    expect(compatibilityReadWorkingTreeSnapshotFile).toBe(
+        readWorkingTreeSnapshotFile,
+    );
+    expect(compatibilityCreateSnapshotIdentityCapture).toBe(
+        createSnapshotIdentityCapture,
+    );
+    expect(compatibilityCreateWorkingTreeSnapshotFileReader).toBe(
+        createWorkingTreeSnapshotFileReader,
+    );
+    expect(CompatibilityUnsupportedPathAncestorError).toBe(
+        UnsupportedPathAncestorError,
+    );
+});
 
 test("complete snapshots classify ignored, sensitive, generated, binary, and included paths", () => {
     withTemporaryRepository((cwd) => {
@@ -238,5 +301,136 @@ test("addition, deletion, and rename before request change the captured membersh
     });
     expectSnapshotChange((cwd) => {
         renameSync(join(cwd, "tracked.ts"), join(cwd, "renamed.ts"));
+    });
+});
+
+test("read-time parent mutation fails closed and closes its descriptor", () => {
+    withTemporaryRepository((cwd) => {
+        const directory = join(cwd, "nested");
+        const path = join(directory, "tracked.ts");
+        mkdirSync(directory);
+        writeFileSync(path, "export const tracked = true;\n");
+        const expectedIdentity = capturePathIdentity(cwd, "nested/tracked.ts");
+        let closeCount = 0;
+        const read = createWorkingTreeSnapshotFileReader(
+            snapshotFileSystem({
+                read: (descriptor) => {
+                    const content = readFileSync(descriptor);
+                    renameSync(directory, join(cwd, "nested-held"));
+                    mkdirSync(directory);
+                    writeFileSync(path, "export const replacement = true;\n");
+                    return content;
+                },
+                close: (descriptor) => {
+                    closeCount += 1;
+                    closeSync(descriptor);
+                },
+            }),
+        );
+
+        expect(read("nested/tracked.ts", cwd, expectedIdentity)).toEqual({
+            kind: "read-error",
+            message: "Source changed while being collected.",
+        });
+        expect(closeCount).toBe(1);
+    });
+});
+
+test("descriptor mismatch before reading fails closed and closes the descriptor", () => {
+    withTemporaryRepository((cwd) => {
+        const path = join(cwd, "tracked.ts");
+        const expectedIdentity = capturePathIdentity(cwd, "tracked.ts");
+        let readCount = 0;
+        let closeCount = 0;
+        const read = createWorkingTreeSnapshotFileReader(
+            snapshotFileSystem({
+                openNoFollow: (filePath) => {
+                    const descriptor = openSync(
+                        filePath,
+                        constants.O_RDONLY | constants.O_NOFOLLOW,
+                    );
+                    writeFileSync(path, "export const replacement = true;\n");
+                    return descriptor;
+                },
+                read: (descriptor) => {
+                    readCount += 1;
+                    return readFileSync(descriptor);
+                },
+                close: (descriptor) => {
+                    closeCount += 1;
+                    closeSync(descriptor);
+                },
+            }),
+        );
+
+        expect(read("tracked.ts", cwd, expectedIdentity)).toEqual({
+            kind: "read-error",
+            message: "Source changed while being collected.",
+        });
+        expect(readCount).toBe(0);
+        expect(closeCount).toBe(1);
+    });
+});
+
+test("snapshot reader resolves its root once and uses the absolute root throughout", () => {
+    withTemporaryRepository((cwd) => {
+        const expectedIdentity = capturePathIdentity(cwd, "tracked.ts");
+        const resolvedRoots: string[] = [];
+        const read = createWorkingTreeSnapshotFileReader(
+            snapshotFileSystem({
+                resolveRoot: (root) => {
+                    resolvedRoots.push(root);
+                    return cwd;
+                },
+            }),
+        );
+
+        expect(
+            read("tracked.ts", "relative-repository", expectedIdentity),
+        ).toEqual({
+            kind: "content",
+            content: Buffer.from("export const tracked = 1;\n"),
+            identity: expectedIdentity,
+        });
+        expect(resolvedRoots).toEqual(["relative-repository"]);
+    });
+});
+
+test("snapshot reader rejects a root resolver that does not return an absolute path", () => {
+    const read = createWorkingTreeSnapshotFileReader(
+        snapshotFileSystem({ resolveRoot: () => "relative/repository" }),
+    );
+
+    expect(read("tracked.ts", "/repo")).toEqual({
+        kind: "read-error",
+        message: "Snapshot root must resolve to an absolute path.",
+    });
+});
+
+test("source-changed read errors cannot be mutated to affect later reads", () => {
+    withTemporaryRepository((cwd) => {
+        const expectedIdentity = capturePathIdentity(cwd, "tracked.ts");
+        writeFileSync(
+            join(cwd, "tracked.ts"),
+            "export const changed = true;\n",
+        );
+
+        const first = readWorkingTreeSnapshotFile(
+            "tracked.ts",
+            cwd,
+            expectedIdentity,
+        );
+
+        expect(first).toEqual({
+            kind: "read-error",
+            message: "Source changed while being collected.",
+        });
+        expect(Reflect.set(first, "message", "caller mutation")).toBe(false);
+        expect(
+            readWorkingTreeSnapshotFile("tracked.ts", cwd, expectedIdentity),
+        ).toEqual({
+            kind: "read-error",
+            message: "Source changed while being collected.",
+        });
     });
 });

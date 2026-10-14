@@ -5,6 +5,7 @@ import {
     ProviderUsageError,
     RequestBodyLimitError,
 } from "@/src/review/decision.ts";
+import type { ClefUsageDiagnosticsOutcome } from "@/src/review/providers/clef/integrity.ts";
 import {
     CLEF_DIAGNOSTIC_DEADLINE_MS,
     createClefProbe,
@@ -37,6 +38,12 @@ const envelope = { success: true, errors: [], messages: [], result };
 const withResponse = (fetch: Fetch, model: ClefModel = "clef") =>
     createClefUsageDiagnostics({ accountId, apiToken, model, fetch });
 
+const usageDiagnosticOf = (outcome: ClefUsageDiagnosticsOutcome) => {
+    if (outcome.kind !== "usage-diagnostic")
+        throw new Error(`Invalid CLEF test input: ${outcome.message}`);
+    return outcome;
+};
+
 for (const model of ["clef", "clef-flash"] as const) {
     test(`${model} uses the catalog URL, short body model and collision-free wire IDs`, async () => {
         const transport = createClefTestTransport({
@@ -48,7 +55,7 @@ for (const model of ["clef", "clef-flash"] as const) {
             model,
             fetch: transport.fetch,
         });
-        const response = await evaluate(input);
+        const response = usageDiagnosticOf(await evaluate(input));
         expect(response.kind).toBe("usage-diagnostic");
         expect(response.completeness).toBe("not-proven");
         expect(response.observedResult.model).toBe(model);
@@ -346,7 +353,7 @@ test("Clef keeps actual HTTP 413 as an input limit without disabling later diagn
     if (failure instanceof ProviderUsageError) {
         expect(failure.usage).toEqual([{ stage: "actual-1", status: 413 }]);
     }
-    const diagnostic = await evaluate(input);
+    const diagnostic = usageDiagnosticOf(await evaluate(input));
     expect(diagnostic.kind).toBe("usage-diagnostic");
     expect(diagnostic.completeness).toBe("not-proven");
     expect(diagnostic.observedResult.answers).toEqual({
@@ -412,9 +419,12 @@ test("Clef rejects empty/excess questions and keeps the smaller diagnostic body 
                     { type: "noul" as const, instructions: "Is it blue?" },
                 ]),
             );
-            await expect(
-                evaluate({ state: "Blue", questions }),
-            ).rejects.toThrow("between 1 and 64");
+            expect(await evaluate({ state: "Blue", questions })).toEqual({
+                kind: "invalid-input",
+                completeness: "not-proven",
+                message:
+                    "Clef requires between 1 and 64 questions. No request was sent.",
+            });
         }
         const probe = createClefProbe({ accountId, apiToken, model, fetch });
         await expect(
@@ -439,7 +449,7 @@ for (const model of ["clef", "clef-flash"] as const) {
             model,
             fetch: transport.fetch,
         });
-        const response = await evaluate({ ...input, state });
+        const response = usageDiagnosticOf(await evaluate({ ...input, state }));
         expect(response.kind).toBe("usage-diagnostic");
         expect(response.completeness).toBe("not-proven");
         expect(response.observedResult.model).toBe(model);
@@ -492,7 +502,9 @@ test("Clef accepts 64 questions without changing their internal IDs", async () =
         apiToken,
         fetch: transport.fetch,
     });
-    const response = await evaluate({ state: "Blue", questions });
+    const response = usageDiagnosticOf(
+        await evaluate({ state: "Blue", questions }),
+    );
     expect(Object.keys(response.observedResult.answers)).toHaveLength(64);
     expect(response.observedResult.answers["rule:0"]).toEqual({ noul: 0.25 });
     expect(response.observedResult.answers["rule:63"]).toEqual({ noul: 0.25 });
