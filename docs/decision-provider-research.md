@@ -1,0 +1,663 @@
+# System One providerの調査根拠とreadiness
+
+現在の判断は[Current decision: runtime integrity](#current-decision-runtime-integrity)です。providerやmodelが監査完全性を定義することはありません。Noulint coreがsource、rule、question、obligation、context、evaluation、aggregation、certificateを検証し、不完全または不明ならERRORにします。production adapterの限定API conformance evidenceを[2026-10-10の記録](#2026-10-10-production-adapter-api-verification)へ追加しました。これは全体監査やproduction readinessの証拠ではありません。現在のJev bindingはbaseline eligibility、Cloudflareの2 modelはexperimental opt-inです。現行仕様は本書末尾と[provider設計](decision-providers.md)を参照してください。
+
+この文書には2026-10-07からの設計・調査履歴を残しています。初回のコード参照基準は`599928e`の未コミット作業ツリーで、`405fe62`と2026-10-09のHosted測定は以前の実装に対する時点別記録です。これらの過去の測定値を、現在のadapterのproduction evidenceとして扱わないでください。実装計画と時点別の検証は[実装計画](decision-provider-implementation-plan.md)を参照してください。
+
+## 2026-10-07の調査方法と限界
+
+以下は初回調査時の状態です。日付別の追記では、それぞれの時点で確認した事実と未解決事項を区別しています。
+
+- 現行ソース、関連テスト、README、インストール済みTypeSafe SDK `0.6.0`の型・実装を読んだ。
+- TypeSafeとCloudflareの公式文書、モデルページ、JSONスキーマを参照した。
+- 認証付き推論APIは呼んでいない。キーやリポジトリのコードを外部へ送っていない。
+- 以下は公開仕様とローカルコードからの確認結果。実応答、性能、費用、tokenizer、個別モデルのSLAは実測していない。
+
+文書上の制約、実APIの挙動、設計上の推奨を区別して読みます。モデル、価格、権限、上限は変わるため、実装時には参照先を再確認してください。
+
+## TypeSafe側で確認できた仕様
+
+[HTTP API](https://docs.typesafe.ai/api.md)は`POST https://api.typesafe.ai/v1/systemone`にBearer認証で`model`、`state`、`questions`を送る形式です。質問には`type`を使い、回答は同じIDで返ります。
+
+| 項目 | 調査時の仕様 |
+| --- | --- |
+| 既定モデル | `jev-latest`。調査時は`jev-1.13.0`を指す。返却`model`は実際のモデル名なので、要求aliasとの文字列一致を要求しない。 |
+| 入力 | テキスト、JSON object、array。Jevは画像・音声・動画非対応。 |
+| 上限 | 合計64k tokens、さらに`state`と単一の最長質問で32k tokens。 |
+| Noul回答 | `type: "noul"`と`noul: 0..1`。独立した`confidence`はない。 |
+| メタデータ | `model`、`usage.input_tokens`、`usage.output_tokens`。 |
+
+根拠: [モデル](https://docs.typesafe.ai/models.md)、[state](https://docs.typesafe.ai/concepts/state.md)、[confidence](https://docs.typesafe.ai/confidence.md)、[JavaScript SDK](https://docs.typesafe.ai/sdk/javascript.md)。
+
+インストール済みSDK `0.6.0`では、`noul()`は質問オブジェクトを作るだけです。`systemOne()`はJSONを解析して返しますが、要求IDとの完全一致や回答フィールドの実行時検証は行いません。型定義の保証と実行時検証を混同しないでください。
+
+SDKの既定値は1試行10秒、初回の後に最大2回の再試行です。`408`、`429`、`5xx`、接続・タイムアウト失敗を再試行対象とし、`Retry-After`等を扱います。今回の推奨案はSDKを維持し、本体からSDK型・エラー依存を取り除く形です。根拠となるローカルファイルは`node_modules/@typesafe-ai/sdk/dist/index.d.mts`と`index.mjs`です。
+
+## Clef側で確認できた仕様
+
+[Clefモデルページ](https://developers.cloudflare.com/workers-ai/models/clef/)と[Clef-flashモデルページ](https://developers.cloudflare.com/workers-ai/models/clef-flash/)にはREST呼び出し例があります。Bun固有の例は確認していませんが、CLIから通常のHTTPS POSTで呼べるため、Workerのデプロイは必須ではありません。
+
+| 項目 | 調査時の仕様 |
+| --- | --- |
+| Clef識別子 | `@cf/cloudflare/clef`。モデル説明は27B。 |
+| Clef-flash識別子 | `@cf/cloudflare/clef-flash`。モデル説明は9B。 |
+| REST | `POST https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef`。Flashは`@cf/cloudflare/clef-flash`を使う。両方のmodel pageでこの形式を確認した。 |
+| 認証 | `Authorization: Bearer`でCloudflare API Tokenを渡す。 |
+| body | `model`、`state`、`questions`が必須。Clefの例は`input`wrapperを使わない。 |
+
+[入力スキーマ](https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json)の`model`は、パターン`^\s*(clef|clef-flash)\s*$`です。bodyには短い`clef`または`clef-flash`を渡し、URL側のカタログ識別子と整合させます。`jev-latest`や`@cf/cloudflare/clef`をbodyに流用しません。
+
+### 質問と回答の制約
+
+| 項目 | 調査時の仕様 |
+| --- | --- |
+| 質問数 | 1〜64問。Noulintは通常20問、詳細は1バッチ最大16問。 |
+| 質問ID | 説明文では英数字、`_`、`.`、`-`、最大100文字。キーに対する`pattern`や`propertyNames`はスキーマにない。 |
+| 型 | `noul`、`choice`、`score`。Noulintの初期対応はNoulだけ。 |
+| 回答payload | `model`、`answers`、`usage`。NoulはTypeSafeと同じ`type`と`noul`。 |
+| HTTP封筒 | Cloudflare RESTの一般形式は`result`、`success`、`errors`、`messages`。Clef固有の実応答JSONは未取得。 |
+
+根拠: [入力スキーマ](https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json)、[出力スキーマ](https://developers.cloudflare.com/workers-ai/models/clef/schema-output.json)、[Run API](https://developers.cloudflare.com/api/resources/ai/methods/run/)。
+
+Noulintの詳細質問IDには`F01_SHARED_MUTABLE_STATE:c1`のように`:`が入ります。公開説明の許容文字に含まれません。実APIで必ず拒否されるかは未確認ですが、アダプター内で`q0`等へ変換し、応答時に内部IDへ戻す案を推奨します。単純な文字置換は衝突する可能性があります。
+
+### 入力切り詰めは公開前に解決する
+
+両モデルのcontext window表示は65,536 tokensです。入力スキーマの`state`説明には次の原文があります。
+
+> Long text state is truncated to fit the model's token limit.
+
+切り詰め方、質問込みの正確な計数方法、切り詰め発生フラグ、context超過の専用エラーは確認できませんでした。[Workers AI索引](https://developers.cloudflare.com/workers-ai/llms.txt)と[AI API](https://developers.cloudflare.com/api/resources/ai/)を確認した範囲では、独立した事前tokenize REST endpointも見つかっていません。未掲載APIの不存在を示す調査ではありません。
+
+Noulintは現在、HTTP `400`かつ`detail.error_type === "max_tokens_exceeded"`を受けてからプロジェクトを分割します。Clefが切り詰めて成功するなら、その経路には入りません。バイト数・文字数の上限は厳密なトークン計数の代替と断言できず、`usage`だけで切り詰めを確実に検出できる根拠もありません。
+
+### 認証・失敗・再試行
+
+[RESTガイド](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)はWorkers AIのReadとEdit権限を案内します。一方、[Run API](https://developers.cloudflare.com/api/resources/ai/methods/run/)にはReadまたはWriteとの記載があります。[権限一覧](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)の名称とも差があるため、Readだけで十分とは断定しません。対象アカウントにスコープしたトークンで、必要な権限を確認する作業が残っています。
+
+[Workers AIエラー一覧](https://developers.cloudflare.com/workers-ai/platform/errors/)の主な例:
+
+| コード / HTTP | 意味 | 設計上の扱い |
+| --- | --- | --- |
+| `3006` / `413` | リクエストサイズ超過 | context超過と区別する。無条件でトークン分割へ変換しない。 |
+| `3036` / `429` | 無料枠の消費 | 短い再試行で解消する一時容量不足と区別する。 |
+| `3040` / `429` | 一時的な容量不足 | 上限付きbackoffの候補。 |
+| `3007` / `408` | タイムアウト | 重複実行・課金の可能性を考慮する。 |
+| `3042` / `404` | 不正なモデルID | 設定・要求の失敗として扱う。 |
+
+Clef固有の失敗JSON、コードが毎回`errors[]`に現れるか、`Retry-After`の有無、POSTのidempotency保証は未確認です。未知の`400`や全`429`を同じ再試行・分割対象にしません。Bearer tokenを含む要求では、現在のリダイレクト拒否を維持します。
+
+### 画像・価格・安定性
+
+入力スキーマにはPNG、JPEG、WebPの`images`配列があります。最大4画像、各4 MiB・16 megapixels、合計8 MiB decoded、body最大13 MiB、リモートURL非対応と記載されています。モデル説明には動画への言及がありますが、RESTでの渡し方は確認できません。これらはプロバイダーの能力差の調査結果であり、Noulintへの画像・動画機能追加は今回の対象外です。
+
+調査時の入力1M tokens当たりの公開価格は、TypeSafe Jev `$0.042`、Clef `$0.24`、Clef-flash `$0.09`です。TypeSafeは出力無料、Cloudflareの価格表にはClefの出力単価が掲載されていません。Noulintの実測総コストの比較ではありません。根拠: [TypeSafeモデル](https://docs.typesafe.ai/models.md)、[Workers AI価格](https://developers.cloudflare.com/workers-ai/platform/pricing/)。
+
+Workers AI全体のGA表示と、Clef個別の互換性・SLA保証は別です。個別モデルの保証は今回確認していません。[上限](https://developers.cloudflare.com/workers-ai/platform/limits/)や価格は実装時に再確認してください。
+
+## 2026-10-07のコードから確認した注意点
+
+| 箇所 | 確認結果 |
+| --- | --- |
+| `src/review/client.ts` | SDK固定、`jev-latest`固定。`buildReviewState`には保持すべきレビュー方針がある。 |
+| `src/review/rules.ts`、`details.ts`、`src/type/review/request.ts` | `noul()`、`NoulQuestion`、`Fetch`等でSDK依存が本体に残る。 |
+| `src/type/review/response.ts` | `ReviewResult`はSDK非依存。内部回答は`{ noul: number }`で、wire上の`type`を含まない。 |
+| `src/review/details.ts:85-130` | 詳細応答はID完全一致、型、確率を検証する。通常応答に同等の検証を追加する必要がある。 |
+| `src/cli/cli.ts` | help/versionは設定解決より先。環境・レビュー関数の注入とHTTPの`fetch`注入が使える。 |
+
+プロジェクトは全ファイルを送る一方、差分モードの補足ソースには既存の切り詰め上限と`truncated`情報があります。今回の「切り詰めを許さない」要件は、特にプロジェクト全文と、API側の未知の切り詰めを完全なレビューとして扱わないことです。既存の差分文脈方針を勝手に変更しません。
+
+記録時、`src/config/api-config.ts:1`は`apikexport`で始まり、前段の診断でも構文エラーを確認しています。修正していません。実装開始時に再確認し、既存変更の由来を決めつけず、検証の障害なら報告してください。
+
+次に確認するのは、Clefの実応答形式、入力上限と切り詰めを扱う安全な対応範囲、必要なトークン権限です。これらは[実装計画P0](decision-provider-implementation-plan.md)にまとめています。
+
+## 2026-10-07 P0再確認とP1の採用判断
+
+### 作業ツリーと実行環境
+
+HEADは`599928e`のまま。開始時点で`.gitignore`と両READMEに変更があり、`docs/`は未追跡でした。これらを戻していません。
+
+`src/config/api-config.ts:1`のエディタ内容は`apikexport`で、診断でも構文エラーを確認しました。一方、ディスク上とHEADは正常な`export`で、変更前の`bun --no-env-file run typecheck`は成功しました。この差の由来は判断せず、当該ファイルは編集していません。ディスクの検証成功はエディタ診断の解消を意味しません。
+
+環境変数の有無だけを、dotenvを読み込まないBunで確認しました。TypeSafeキー、カスタム接続用キー・URL、Cloudflareアカウント・トークンはいずれも未設定でした。値の表示・保存、認証付き推論、リポジトリコードの外部送信は行っていません。
+
+### Clefの入力完全性は未解決
+
+[Clef](https://developers.cloudflare.com/workers-ai/models/clef/)と[Flash](https://developers.cloudflare.com/workers-ai/models/clef-flash/)のモデルページ、両方の入力・出力スキーマを再確認しました。context表示は65,536 tokensで、長いstateを切り詰める記載も残っています。出力の必須項目に切り詰めフラグや元の入力token数はありません。
+
+[Workers AI索引](https://developers.cloudflare.com/workers-ai/llms.txt)と[AI API一覧](https://developers.cloudflare.com/api/resources/ai/)の調査では、stateと全質問、サービス側プロンプトの合計を事前計数する公開契約を確認できませんでした。非公開APIの不存在を断言するものではありません。`usage.input_tokens`や回答ID完全一致だけでは、state全体を処理したことは確認できません。
+
+バイト・文字数上限は厳密なtoken保証に採用しません。小さい入力であっても、公開資料だけから保証できる非空の入力予算を数値で定めていません。差分・詳細にも同じ問題があるため、プロジェクトだけを無効にする案も採用していません。
+
+**P0は未完了です。** 次の確認候補は、Clefの選択とRESTアダプターをオフラインで実装・試験しつつ、完全性の根拠が得られるまで送信対象のあるClefレビューを送信前にERRORにする制限です。この案はまだユーザー未承認で、実装していません。推論を行う限定対応や完全対応として受け入れたことにはしません。
+
+### REST契約と未確認事項
+
+| 項目 | 再確認結果 |
+| --- | --- |
+| URL/body | ClefはURL `@cf/cloudflare/clef`、body `model: clef`。Flashもそれぞれ`@cf/cloudflare/clef-flash`と`clef-flash`。wrapperは使わない。 |
+| ID | 1〜64問。ID説明は英数字・`_`・`.`・`-`、最大100文字。詳細IDの`:`はP2でwire IDへ対応付ける計画のまま。 |
+| 封筒 | RESTガイドは`result/success/errors/messages`、Run APIの200例は`result`のみ。Clef固有の実応答、返却model名、権限は未実測。 |
+| 権限 | RESTガイドのRead/EditとRun APIのRead/Writeに表記差が残る。最小権限は未確定。 |
+| 失敗 | `3006/413`はbody超過、`3036/429`は日次枠、`3040/429`は一時容量不足。timeout後のPOST再送、Retry-After、idempotencyは未確認。再試行方針もP2未着手。 |
+
+根拠は[RESTガイド](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)、[Run API](https://developers.cloudflare.com/api/resources/ai/methods/run/)、[エラー一覧](https://developers.cloudflare.com/workers-ai/platform/errors/)、[上限](https://developers.cloudflare.com/workers-ai/platform/limits/)、[権限一覧](https://developers.cloudflare.com/fundamentals/api/reference/permissions/)です。入力・出力スキーマへのリンクは上のClef調査節を参照してください。
+
+### P1で採用した変更
+
+TypeSafeの[公式API](https://docs.typesafe.ai/api.md)、[SDK](https://docs.typesafe.ai/sdk/javascript.md)、[Noul](https://docs.typesafe.ai/primitives/noul.md)と、インストール済みSDKを再確認しました。SDKは維持し、本体のNoul質問・Fetch型からSDK依存を外しました。新規依存は追加していません。
+
+詳細用の回答検証をアダプター境界へ移し、通常・分割にも要求ID完全一致を適用しました。型・確率に加えてmodelとusageを必須検証し、内部には`type`やconfidenceを持ち込みません。`jev-latest`に対して返却実モデル名が異なることは許可します。
+
+API失敗はSDK例外を外へ渡さず、入力上限だけを専用エラーにします。その他はHTTPステータスなどの固定メッセージにし、コードやキーを含み得る生の応答を表示しません。SDKのタイムアウト・再試行設定は変更していません。
+
+通常の正常fixtureは20問の完全な合成回答に変更しました。失敗ケースとして部分回答を残し、CLI・公開API・分割のERRORを検証しました。これらは実測fixtureではありません。
+
+P1の関連テストは82件成功。全テストは198成功・5スキップ・失敗なしで、型検査とホスト向けbuildも成功しました。`linux-arm64`の生成バイナリは認証を除いた環境でhelp/versionとも終了コード0でした。初回テストの2失敗と修正経過を含むコマンド結果は[進捗記録](decision-provider-implementation-plan.md#2026-10-07-実装進捗)に保存しています。
+
+これらはP1のオフライン確認です。Clef実応答・権限・入力完全性・モデル品質は未確認のままで、P2/P3はユーザーの対応範囲確認待ちです。
+
+## 2026-10-07 無料枠内の実API試験に向けた準備
+
+ユーザーから、テスト用envを用意する旨と、料金を請求されない無料枠内でClefを試験・修正する指示を受けました。これは無料枠内の小規模な実API試験への許可であり、有料実行や入力完全性に関する制限の承認とは扱いません。
+
+[公式料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)を再確認しました（ページ更新日2026-10-01）。Workers Free/Paidとも無料枠は1日10,000 Neuronsで、00:00 UTCにリセットされます。Freeでは上限後の操作はエラーになり、Paidでは超過分に料金が発生します。ClefとFlashは、現在の有料支払方法必須モデルの一覧には含まれていません。
+
+請求を避ける試験には、対象アカウントのWorkersプランがFreeであることをダッシュボードで確認します。ドメインのFreeプランとは別です。Paidアカウントでの無料枠残量の推測や、少数リクエストであることだけを無課金保証とは扱いません。AI Gatewayのクレジット課金経路、プラン変更、Workerデプロイは使いません。
+
+必要な環境変数は`CLOUDFLARE_ACCOUNT_ID`と`CLOUDFLARE_API_TOKEN`です。[RESTガイド](https://developers.cloudflare.com/workers-ai/get-started/rest-api/)のWorkers AIトークン作成手順を使い、対象アカウントに限定します。手動作成の場合の公式案内はWorkers AI Read/Editです。Global API KeyやTypeSafeキーは使いません。dotenvの自動読み込みは有効にせず、値はチャット・コード・記録に保存しません。
+
+今回も環境変数は有無だけを確認し、両方とも未設定でした。実APIへのリクエストはありません。準備後の初回試験は、短い無害なテキスト・Noul最大2問でFlashとClefを各1回、合計最大2 POST、並列送信・自動再試行なしとします。失敗や枠不足なら止めます。前後のNeuron使用量はダッシュボードで確認し、追加の実送信が必要なら予算と回数を再確認します。巨大入力や故意の失敗は固定fixtureで試験します。
+
+この小規模試験で封筒・model・usage・ID往復を確認できても、大きい入力の完全性は証明できません。認証とWorkers Freeの確認が得られるまで、実API試験と、それに基づく修正は未実施です。
+
+## 2026-10-08 実装再開時の確認
+
+### 認証は準備済み、無課金条件は未確認
+
+ユーザーから`.env`に`CLOUDFLARE_ACCOUNT_ID`と`CLOUDFLARE_API_TOKEN`を準備した旨と、作業完了の指示を受けました。許可は引き続き無料枠内の試験に限られます。値は表示・保存せず、`bun --no-env-file`下で`node:util`の`parseEnv`を使ってメモリ上だけで明示的に読みました。通常CLI・テスト・ビルドのdotenv自動読み込みは変更していません。
+
+Workersプランの確認に、認証付きの読み取り専用`GET /accounts/{account_id}/subscriptions`を1回実行しました。結果はHTTP `403`、`success: false`、エラーコード`10000`でした。この結果からプランや推論権限の有無は確定できません。リトライや推論POSTは行っていません。
+
+[料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)は再確認時も、Workers Freeでは10,000 Neurons/日を超えるとエラー、Workers Paidでは超過分に課金する契約でした。少数リクエストやキーの用意を無課金の証拠にしません。ドメインのFreeプランとも区別します。ダッシュボードで対象のWorkers Freeを確認できるまで、推論試験は停止します。
+
+### 公開モデル実装から分かったこと
+
+[Clefの`joint_schema_model.py`](https://huggingface.co/Cloudflare/clef/blob/main/joint_schema_model.py)と[Flashの同ファイル](https://huggingface.co/Cloudflare/clef-flash/blob/main/joint_schema_model.py)も確認しました。ここから分かるのは公開モデル実装の処理であり、Hosted RESTが同一コード・設定を使うという保証ではありません。
+
+- `encode_record`は質問・criteriaのschema、system prompt、suffixを先にtoken化し、その合計を`fixed_length`とします。
+- `state_ids[: max_length - fixed_length]`でstateを切り詰めます。任意の`max_state_tokens`指定でも切り詰めます。
+- `usage.input_tokens`は切り詰め後の`encoded.input_ids`の長さです。元のstate長や欠落を示しません。
+- 公開helperの既定`max_length`は16,384ですが、Hostedモデルページは65,536です。片方をもう片方の上限・設定とみなせません。
+
+[Clef入力schema](https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json)にも長いstateを切り詰める記載が残っています。[Flash出力schema](https://developers.cloudflare.com/workers-ai/models/clef-flash/schema-output.json)にも完全性フラグはありません。全質問・サービス側プロンプトを含むHosted RESTの正確な予算、切り詰め拒否オプション、信頼できる切り詰め通知は確認できませんでした。
+
+このため、文字数・UTF-8バイト数から安全なトークン予算を主張しません。末尾のsentinelを質問するだけでも、モデル判断を入力完全性の証明にはできません。小さい成功例の実測が得られても、この契約上の未解決事項は残ります。
+
+### 採用した限定実装と未受入事項
+
+1. P1の共通境界を維持し、CLIと公開APIに明示的な選択設定を接続しました。TypeSafeの旧オプション・SDK既定値・閾値・分割・詳細は維持します。
+2. Clef/FlashのREST、封筒検証、wire ID変換は内部`createClefProbe`として実装しました。固定HTTP fixtureだけで確認します。16 KiBの診断body上限は送信量制限であり、トークン数・料金・完全性の保証ではありません。
+3. 通常レビューは`evaluateClefReview`を通り、対象がある全モードでHTTP前にERRORとなります。自動転送や公開の解除オプションは設けません。診断関数は公開indexからexportしませんが、ソースへの直接importを防ぐセキュリティ境界ではありません。
+4. 再試行は0回、body読み取りを含む10秒のdeadline、redirect拒否を採用しました。日次枠と一時容量不足は区別し、`413`からトークン分割を推測しません。
+5. これはP0完了後の実接続対応ではなく、安全停止を維持したオフライン準備です。無料枠内の試験許可や「全部終わらせる」という指示を、未検証の限定対応を完成品として受け入れる承認とは扱いません。
+
+TypeSafeの[SDK文書](https://docs.typesafe.ai/sdk/javascript.md)と[Noul仕様](https://docs.typesafe.ai/primitives/noul.md)も再確認し、SDK `0.6.0`を維持しています。confidenceは追加していません。
+
+### 構文エラーと検証の扱い
+
+P3の設定編集前には、ディスク上にも`api-config.ts:1`の`apikexport`が確認されました。設定拡張と合わせて構文を修正しました。由来や保存した人は断定しておらず、ほかの既存変更は戻していません。P1時点の「エディタだけの差」という記録と区別します。
+
+型検査では統合途中に戻り値リテラルの拡大によるエラーが出たため、既存契約への`satisfies`で修正しました。その後の型検査は成功しています。Clef契約試験の初回は`result`欠落の期待値が誤っており、60成功・1失敗でした。実装は封筒エラーとして拒否しており、テストをその契約へ修正しました。
+
+CLI・公開API・無対象・分割・詳細の回帰を追加し、HTTP境界以外はmockしていません。追加テストの期待値の型でも2エラーが出ましたが、リテラルの型を維持して修正しました。
+
+この段階の結果は、関連127成功、全体243成功・5スキップ・0失敗、型検査・ホストbuild・生成バイナリhelp/version成功です。エディタ診断もエラー・警告なしでした。コマンド、スキップ理由、文書検査の未実行事項は[実装計画](decision-provider-implementation-plan.md#2026-10-08-限定実装と検証)に記録しています。この時点では実API応答・最小権限・請求額・モデル品質は未測定でした。
+
+## 2026-10-08 承認後の実API試験
+
+ユーザーから「無課金条件を確認できていません」という説明への応答として「問題ない、実行して」と明示指示がありました。課金条件の確認待ちを今回の小規模試験について解除し、事前に示した最大2 POSTだけを実行しました。契約GETの403が解消したわけではなく、Workers Freeと確認したことにもしていません。
+
+`createClefProbe`で、state `The sky is blue. The grass is green.`を送信しました。質問は`Is the sky described as blue?`と`Is the sky described as red?`の2つです。内部ID`sky:blue`・`sky.blue`を`q0`・`q1`に対応付けました。リポジトリコードは送りませんでした。
+
+| 確認項目 | Flash | Clef |
+| --- | --- | --- |
+| HTTP | `200` | `200` |
+| `success` / `errors` / `messages` | `true` / `[]` / `[]` | `true` / `[]` / `[]` |
+| 返却model | `clef-flash` | `clef` |
+| 青についてのNoul | `0.9761` | `0.9892` |
+| 赤についてのNoul | `0.0568` | `0.0282` |
+| `usage.input_tokens` / `output_tokens` | `237` / `0` | `237` / `0` |
+
+実装済みの応答検証を通り、wire IDから内部IDへの復元に成功しました。順次実行で合計2 POST、再試行なしです。アダプターに修正が必要な契約差は見つかりませんでした。当該トークンでのrun成功は確認できましたが、最小権限の構成や失敗応答は実測していません。
+
+秘密値と生のHTTP応答は保存せず、上記の必要な検証済みフィールドだけを記録しました。固定fixtureはそれらから再構成したもので、raw HTTPの完全な記録ではありません。新しいオフライン再生テストを`test/cloudflare-clef.test.ts`に追加し、合成fixtureと区別しています。
+
+今回の確認は短い入力のREST契約に限ります。usageを入力完全性の証明には使わず、長いstate・差分・分割・詳細の安全停止は維持します。実際の請求額、無料枠残量、モデル品質、判定閾値の同等性は未確認です。追加送信はしていません。
+
+実測fixture追加後の専用テストは31成功、全体は245成功・5スキップ・0失敗でした。型検査、ホストbuild、バイナリhelp/version、差分・ローカル文書リンク検査も成功しました。コマンドとスキップ理由は[実装計画の実API試験節](decision-provider-implementation-plan.md#2026-10-08-承認後の実api試験)に記録しました。
+
+## 2026-10-08 HEAD 405fe62でのP0再調査
+
+**安全にレビューを有効化できる根拠は得られませんでした。** サービス自身のschemaにも自動切り詰めが残り、完全性を制御・確認する契約は未確認です。productionコードは変更していません。P0を未完了のままP2/P3の正常レビュー経路へ進めず、全モードの送信前ERRORを維持します。この停止措置を完成品として受け入れたことにはしません。
+
+今回の開始HEADは`405fe62`、作業ツリーはクリーン、ホストはLinux AArch64、Bunは1.4.2でした。指定の3文書を順に読み、実装と呼び出し元を確認しました。`createReviewRequest`から通常・分割・詳細のすべてが共通の判断境界を通り、Cloudflareでは`evaluateClefReview`の例外になります。過去の`599928e`上の未コミット状態や構文エラーを現状とみなしていません。
+
+### Hosted RESTと公開helperの契約は一致を保証できない
+
+| 確認対象 | Clef・Flashの確認結果 |
+| --- | --- |
+| 公式モデルページ | 両方ともcontext windowは65,536 tokens。stateに割り当てられる固定予算とは書かれていません。 |
+| 公開入力schemaと認証付きschema GET | 入力の宣言済みフィールドは`model/state/questions/images`。長いstateの切り詰めを明記。質問は1〜64問。切り詰めを無効化・拒否する項目は宣言されていません。 |
+| 公開出力schemaと認証付きschema GET | `model/answers/usage`が必須。usageは`input_tokens/output_tokens`のみ。切り詰め前の入力長・切り詰めフラグは宣言されていません。 |
+| 公開`encode_record` | system prompt、質問ID・instructions・criteriaを含むschema、suffixのtoken数を先に予約。残りへstateを切り詰めます。固定部分だけで上限を超えた場合は例外です。 |
+| 上限の違い | helperの既定`max_length`は16,384。公開モデルとtokenizerの設定値は262,144。Hostedの65,536と同じ制約ではありません。 |
+
+一次資料: [Clefモデル](https://developers.cloudflare.com/workers-ai/models/clef/)、[Flashモデル](https://developers.cloudflare.com/workers-ai/models/clef-flash/)、[Clef入力](https://developers.cloudflare.com/workers-ai/models/clef/schema-input.json)・[出力](https://developers.cloudflare.com/workers-ai/models/clef/schema-output.json)、[Flash入力](https://developers.cloudflare.com/workers-ai/models/clef-flash/schema-input.json)・[出力](https://developers.cloudflare.com/workers-ai/models/clef-flash/schema-output.json)。
+
+公開helperはClef revision `ed3eed331870db2eff4b0db01237128ede8a00ce`とFlash revision `fde727a287004204b7518dcc983fe64379776712`を確認しました。両方の`joint_schema_model.py`は同一blobです。[Clefの103〜190行](https://huggingface.co/Cloudflare/clef/blob/ed3eed331870db2eff4b0db01237128ede8a00ce/joint_schema_model.py#L103)と[Flashの対応箇所](https://huggingface.co/Cloudflare/clef-flash/blob/fde727a287004204b7518dcc983fe64379776712/joint_schema_model.py#L103)では、`fixed_length`の予約後に`state_ids[: max_length - fixed_length]`を実行します。構造化stateもJSONへ変換してtoken化します。`max_state_tokens`は切り詰め量を変えるhelper引数で、拒否指定でもHostedの公開入力項目でもありません。
+
+[`systemone`の547〜576行](https://huggingface.co/Cloudflare/clef/blob/ed3eed331870db2eff4b0db01237128ede8a00ce/joint_schema_model.py#L547)で返すusageは、切り詰め後の`encoded.input_ids`の長さです。公開tokenizerは`Qwen2Tokenizer`ですが、Hostedが同じrevision・template・予算で動く保証は確認できませんでした。根拠は[Clef tokenizer設定](https://huggingface.co/Cloudflare/clef/blob/ed3eed331870db2eff4b0db01237128ede8a00ce/tokenizer_config.json)、[モデル設定](https://huggingface.co/Cloudflare/clef/blob/ed3eed331870db2eff4b0db01237128ede8a00ce/config.json)、[Flash tokenizer設定](https://huggingface.co/Cloudflare/clef-flash/blob/fde727a287004204b7518dcc983fe64379776712/tokenizer_config.json)、[モデル設定](https://huggingface.co/Cloudflare/clef-flash/blob/fde727a287004204b7518dcc983fe64379776712/config.json)です。
+
+[Run API](https://developers.cloudflare.com/api/resources/ai/methods/run/)と[AI API一覧](https://developers.cloudflare.com/api/resources/ai/)、[Workers AI索引](https://developers.cloudflare.com/workers-ai/llms.txt)にも、Clefの全入力を事前計数する公開契約は見つかりませんでした。Run APIの`max_tokens`は生成量、`raw`はchat templateの制御です。[`rejectIfBusy`](https://developers.cloudflare.com/workers-ai/features/reject-if-busy/)は容量待ちの拒否であり、入力切り詰めの拒否とは別です。未掲載の機構が存在しないとまでは断定しません。
+
+### 構造化stateでの実API確認は成功、完全性は未確認
+
+ユーザーは課金条件が未確認であることを理解したうえで、追加の少量・無害入力試験を許可しました。`.env`は`bun --no-env-file`のプロセス内で`node:util`の`parseEnv`を使い、明示的にメモリへ読みました。値・生レスポンス・アカウントIDは保存や出力をしていません。通常動作のautoload設定も変えていません。
+
+[モデルschema取得API](https://developers.cloudflare.com/api/resources/ai/subresources/models/subresources/schema/methods/get/)へ、`model=@cf/cloudflare/clef-flash`と`model=@cf/cloudflare/clef`を指定して各1 GETしました。両方HTTP 200で、上表の入力4フィールドと出力契約を確認しました。契約・無料枠残量を照会するGETは再実行していません。
+
+続いて内部`createClefProbe`へ、state `{"description":"A color sample.","sample":{"sky":"blue","grass":"green"}}`と2問を渡しました。質問は`Is the sky described as blue?`と`Is the sky described as red?`、内部IDは`sky:blue`と`sky.blue`です。wireの`q0/q1`へ変換し、検証後に復元しました。
+
+| 項目 | Flash | Clef |
+| --- | --- | --- |
+| HTTP / success | `200` / `true` | `200` / `true` |
+| JSON bodyのUTF-8サイズ | 253 bytes | 247 bytes |
+| 返却model | `clef-flash` | `clef` |
+| 青 / 赤のNoul | `0.9748` / `0.0472` | `0.9893` / `0.0267` |
+| input / output tokens | `244` / `0` | `244` / `0` |
+
+両方とも`errors/messages`は空で、`result`のフィールドは`model/answers/usage`の3つだけでした。回答ID完全一致、wire type、確率、model、usageの検証は成功しました。今回は順次実行の2 GET＋2 POST、再試行0回です。推論usage合計は入力488・出力0 tokensでした。以前の文字列stateによる2 POST（各237入力tokens）とは別の実測で、既存の実応答由来fixtureは更新していません。
+
+この実測は短い構造化stateのREST確認です。長い入力の切り詰め条件・発生時の挙動は試験せず、リポジトリコードも送っていません。HTTP 200、ID往復、usageを完全性の証明には使いません。[料金表](https://developers.cloudflare.com/workers-ai/platform/pricing/)の無料枠は引き続き10,000 Neurons/日ですが、対象アカウントのプラン、残量、実際の請求額は未確認です。
+
+### Cloudflareへの確認事項と再開条件
+
+**旧前提の記録: 以下の契約を実装再開の必須条件にする要件は撤回済みです。** 現行の停止条件は[Noulint側の実行時検証](#current-decision-runtime-integrity)です。次の照会項目は将来の簡素化候補として残します。
+
+当時はHosted RESTで次のいずれかを確認する必要があると判断しました。現状では、通常・差分・詳細のどれにも非空ソースを安全に送れる数値予算を設定できません。
+
+- **切り詰め拒否の契約:** 両モデルで有効な要求形式と、state・質問・内部promptの合計超過を黙って切り詰めずエラーにする保証。未対応オプションが無視されないことも確認します。
+- **確実な検出の契約:** モデルの推測回答ではなく、サービスの前処理がstateや質問の欠落を通知する応答フィールドと意味。欠落・通知不備はERRORにする必要があります。
+- **事前予算の契約:** Hostedのtokenizer・シリアライズ・templateのrevision、内部prompt等の予約量、全質問込みの上限と変更管理。事前計数APIがある場合は、推論時の処理との一致保証も必要です。
+
+分割は送信対象を欠落なく配る手段ですが、各分割がHostedの予算内である根拠を作るものではありません。詳細質問は候補コードも含み、短いstate・少ない質問数だけを見て判断できません。公開helperで質問側が切り詰められないことを利用してstateをinstructionsへ移す案も、Hostedでの拒否保証と評価の意味を確認できないため採用していません。
+
+実装再開後は、保証された予算に基づく拒否・分割、全区分の完了確認、範囲外ERRORを契約テストで固定します。限定対応になる場合は、その安全な対応範囲と未保証事項を説明し、完了扱いにする前にユーザーの明示確認を得ます。今回の依頼を切り詰めリスクや無条件ERRORの受入承認とは扱いません。
+
+## 2026-10-08 完全性保証を利用条件にしない方針へ変更
+
+**中間方針の履歴です。警告だけで続行する下記実装も、現在は実行時fail-closed検証へ置き換えています。**
+
+上記調査の後、ユーザーは「Cloudflareが契約として入力完全性を保証しないように修正」「typesafe ai jevとcloudflare clefが使えりゃいよ」と指定しました。これを、完全性を保証しないことを明示したうえでClefを利用できるようにする方針変更として採用しました。Cloudflareの仕様が変わったわけではありません。
+
+通常レビューを`createClefEvaluator`へ接続し、`createClefProbe`とは送信量の上限だけを分けてREST処理を共有します。通常bodyは13 MiB、probeは16 KiBです。13 MiBはモデルの入力schemaに記載されたrequest body上限で、token数や切り詰め防止の保証ではありません。アダプターは収集済みstateを追加で切り詰めず送ります。既存の差分補足context上限は変更しません。
+
+通常・差分・詳細のどれも、対象のあるCloudflareレビューでは送信前に完全性警告を1回出します。PASSは検証済みの返却判断を既存閾値で集計した結果に限り、全文評価済みとは表現しません。回答欠落・不正値・HTTP失敗・body超過は引き続きERRORです。独自のtoken分割やHTTP 413からの分割は追加しません。TypeSafe SDK、公開API、認証不要経路、秘密非表示、再試行0回、別サービスへの自動転送禁止を維持します。
+
+以前のP0再調査と送信前停止の記録は履歴として残します。この中間実装時点の試験と、下記の現行方式の検証は区別してください。
+
+## Current decision: runtime integrity
+
+### Previous assumption
+
+初期設計ではHosted RESTのreject-on-overflow、切り詰め通知、または正確な入力予算の契約を受け入れ条件にしました。その後、一時的に完全性の不明を警告として続行する案もありました。どちらも現在の仕様ではありません。
+
+### Evidence that changed the decision
+
+2026-10-08に公式ClefとClef Flashのmodel page、Hosted REST schema、revisionを固定した公開実装を照合しました。schemaは長いstateを切り詰めると説明しますが、usageの計数位置、切り詰め方向、全入力の受理を保証していません。公開`encode_record`は質問とsystem文を先に用意し、残りへstateを入れます。公開`systemone`実装のusageは切り詰め後の入力列を数えます。これはHostedが同じ実装、tokenizer、上限を使う証拠ではありません。
+
+2026-10-08の短い実API試験と2026-10-09の旧校正測定はRESTの応答形式や当時のusage挙動の記録です。通常入力のcoverageを証明せず、現在のadapterのproduction readinessも証明しません。測定の時刻、入力、未達条件は[履歴記録](#2026-10-09-hosted-calibration-and-current-verification-status)を参照してください。
+
+### Current decision
+
+Noulint coreがproviderに依存せず監査完全性を定義します。providerはcanonical requestを処理するadapterです。Noulintは正式なCloudflare保証やusage counterだけを根拠にせず、sourceからcertificateまでのplanned/evaluated/aggregated obligationを決定的に照合します。確認できない監査はERRORにし、警告だけで通常判定へ進めません。
+
+通常経路のCloudflare adapterは差分校正probeを送信しません。`createClefUsageDiagnostics`と`createClefUsageDiagnosticsEvaluator`は`kind: "usage-diagnostic"`、`completeness: "not-proven"`の診断結果を返し、通常の`ReviewResult`やverified evidenceではありません。`scripts/verify-clef-hosted.ts`も`not-proven-diagnostic`を出力します。これらは通常のprovider registry経路ではありません。usageはattemptと費用追跡のaudit metadataで、model-visible coverageの証明ではありません。完全性とmodel judgmentのaccuracyは別々に扱います。
+
+### Current checks
+
+- Source: 完全な収集snapshot、path membership、除外理由、content hash、filesystemまたはGit identityを固定し、送信前とcertificate公開前に照合する。
+- Rule and question: source modeに対応するrule/question ID、version、definition hash、question hashを評価前に固定する。
+- Obligation and context: global、file、relation scopeからexpected obligationsを生成し、requiredSources、dependency relation、全byte範囲、content hashをContextPlanへ記録する。
+- Evaluation: requestとbindingをhashで結び、answer ID、型、model、数値、usageを検証する。provider errorや部分応答を成功として扱わない。
+- Aggregation and certificate: planned、evaluated、aggregated、request evidenceの集合を照合し、全obligationが完了した場合だけ検証済みcertificateを作る。certificateはlink後にもsnapshotを再検証する。失敗時のrollbackはdestinationの`dev`と`ino`がstage済みfileと一致する場合だけ行い、競合置換を削除しない。link後にartifactが一時的に見えること、identity確認とunlinkの間の競合、rollback errorやartifact残留の可能性があり、強いatomicity保証はない。
+
+不足source、分割できないcontext予算超過、unsupported capability、response不正、重複または未知ID、snapshot変化、evaluationやaggregationの欠落はERRORです。暗黙のsource partition fallbackや別providerへのfallbackで完全性不足を隠しません。2026-10-11以降の予算超過時のpartitionは、HTTP前に決定論的に計画し、被覆と集約をcertificateで証明するものに限ります（[2026-10-11記録](#2026-10-11-deterministic-context-partitions)）。
+
+### Residual risks
+
+ローカルbyte coverageとrequest hashは、Cloudflareが全入力を内部で利用したことの暗号学的証明ではありません。providerの隠れた前処理や誤ったusage報告をNoulintが完全に検出することはできません。filesystemの再収集は単一transactionではなく、任意のABA変更を防ぐ保証でもありません。ContextPlanのbyte coverageはモデル判断の正しさを保証しません。
+
+### Revisit conditions
+
+canonical protocol、provider behavior、model binding、capability budget、snapshotまたはcertificate形式が変わった場合に再調査します。新しいproduction API結果は、実際に走らせたbindingと経路、usage、failed request、自己監査のevidenceを区別して記録します。古い校正結果やoffline fixtureを新しい成功証拠へ読み替えません。
+
+## 2026-10-09 Hosted calibration and current verification status
+
+### Historical test scope and endpoints
+
+この節は旧`createClefEvaluator`校正経路で行った時点別の測定記録です。現在のprovider registry経路ではこの校正helperを使いません。数値は当時のHosted挙動の履歴として保持し、現在のadapterのconformanceやreadinessの根拠には使いません。
+
+初回測定は2026-10-09 JST、最終確認は2026-10-10 JSTです。UTCでは初回が2026-10-08 22:29から2026-10-09 00:05、修正後の旧evaluatorとCLIの追試が2026-10-09 06時台です。約13時間後の同日19時台にも、両modelを`--cache`付きで再確認しました。成功したraw requestsには10.8から16.3秒を要したものがあり、長いFlash要求は49秒かかりました。当時のadapter timeoutは120秒でした。実際のアカウントplan、残りNeurons、請求額は確認できていません。校正には短い合成sourceとsynthetic paddingを使い、repository sourceは使っていません。
+
+両モデルページで次の公式REST pathを確認しました。
+
+- Clef: `POST /client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef`
+- Clef-flash: `POST /client/v4/accounts/{account}/ai/run/@cf/cloudflare/clef-flash`
+
+### Differential usage results
+
+`U0`は空baseline、`U1`はactual、`U2`はactualに1,041-byteのsuffix probeを加えたusageです。質問は両モデルとも1問で、`Does the state contain a TypeScript function that adds two numbers?`を使いました。52文字のsourceは`export const add = (a: number, b: number) => a + b;`と末尾の改行です。4,160文字の入力はこのsourceを80回繰り返しました。
+
+| 入力 | Clef | Clef-flash | 結果 |
+| --- | ---: | ---: | --- |
+| 同一質問、52文字のsynthetic source | U0 149, U1 168, U2 392 | U0 149, U1 168, U2 392 | probe-only 374。actual＋probeの増分224、probe-only増分225、差1。 |
+| 同一入力の反復 | input usage一致 | input usage一致 | 反復値は安定。output usageは別の値として扱う。 |
+| 4,160文字の入力 | U1 1,669, U2 1,893 | U1 1,669, U2 1,893 | 両モデルで同じ増分。 |
+
+ASCII alphabet paddingでも両モデルは同じusageを返しました。
+
+| Padding文字数 | input usage |
+| --- | --- |
+| 64から131,072まで2倍ごと | 163, 177, 205, 261, 373, 597, 1,045, 1,941, 3,733, 7,317, 14,485, 28,821 |
+| 262,144 | 57,493 |
+| 294,912 | 64,661 |
+| 327,680 | 71,829 |
+| 524,288と1,048,576 | 両モデルともHTTP 413 / code 5021 |
+
+`a`を524,288回繰り返した要求もHTTP 413 / code 5021でした。これらのbodyは13 MiBを大きく下回るため、body byte limitではなく入力context超過として扱います。
+
+`0 `を繰り返すdense inputでは、両モデルとも65,536文字で65,685 tokens、131,072文字で131,221 tokensでした。196,608文字ではFlashが196,757 tokens、ClefがHTTP 529 / code 5012でした。262,144文字ではFlashのusageが256,000になりましたが、これは飽和候補であり、3点plateauの確認ではありません。
+
+### Quota and acceptance status
+
+境界確認では両モデルともHTTP 429 / code 4006を返し、`Retry-After`はありませんでした。code 3036は公式文書に基づく対応コードであり、今回の実測値ではありません。UTC 00:05、06時台、19時台の再確認でも両モデルは429を返しました。19時台の試験も最初の要求で停止したため、cache検証には到達していません。失敗POSTは自動再試行していません。
+
+必要な3点plateauは確認できていません。したがって、Hostedに対する通常inputのaccept、cache recheck、実測ceilingに達した場合のsaturation rejectionはすべて未検証です。cache recheckは4096-byte刻みを2回追加する実装であり、padding doublingではありません。Flashの256,000を設定値や確定ceilingに使ってはいけません。productionの通常Clef監査が成功し、certificateを発行した実測はありません。成功応答のusage異常や反復不安定も今回のHosted試験では観測していません。その拒否経路はoffline fixtureで確認したもので、Hostedで異常を再現した結果ではありません。
+
+### Request and usage accounting
+
+今回のClef REST通信は、合成入力試験とrepository自己監査を合わせて81 requestsです。
+
+| Model | Requests | Known usage responses | Known input tokens | Known output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Clef-flash | 42 | 32 | 937,405 | 0 |
+| Clef | 39 | 29 | 455,827 | 0 |
+
+合計20 requestsはusage不明です。これには単発quota診断1件、06時台と19時台のproduction evaluatorの429が各モデル2件、repository自己監査の413が各モデル1件を含みます。unknownにはHTTP失敗やresponseを受け取れないtransport status `0`を含みます。request totalsには拒否・再試行を含めますが、この計測でHTTP失敗の自動再試行はありません。raw requestとcredentialは保存していません。usage集計は請求額を示しません。
+
+### Separate TypeSafe production self-audit
+
+初回はTypeSafeのproduction CLIを`--project --details 3`で実行しました。36 HTTP requestsのうち27件はusage既知で、入力568,211、出力12,247 tokensでした。9件は`limit 400`でusage不明でした。18 partitionが完了し、blockedとincompleteは各0件です。非PASS判定24件から詳細対象3件を選択しました。report/request orchestrationに関するUNCERTAIN指摘を実装と照合しましたが、独立した設計欠陥は実証されませんでした。これはモデルによる判定であり、監査完全性の不備とは区別します。9件のunknown usageをCLIが誤って扱うbugは修正済みです。
+
+最終コードでUTC 06:22に同じ当時のproduction CLI経路を再実行し、PASS（終了コード0）でした。18 partitions完了、未完了0、BLOCK 0、非PASS判定23件から詳細3件を評価しました。36 HTTP requestsのうち27件はusage既知で、入力587,891、出力12,331 tokens、9件のHTTP 400はusage不明です。CLIの集計は独立したHTTP計測と一致し、unknown 9件も表示されました。`request.ts`の監査進行と`report.ts`の表示構築に対するUNCERTAINを再確認しましたが、独立した設計欠陥は確認できず、判定を変えるためだけの修正はしていません。TypeSafeの2回分の合計は72 requests、既知入力1,156,102・出力24,578 tokens、usage不明18 requestsです。この結果は以前のCLI経路の履歴であり、現在のpinned Jev System One bindingの自己監査結果ではありません。
+
+このTypeSafe実行はClefの完全性確認ではなく、Clef形式のcertificateも発行しません。旧Clef CLI経路によるrepository自己監査はUTC 06:16に各modelで1回実行し、どちらも最初の全体要求がHTTP 413で拒否されました。追加partition要求は送らず、ERROR（終了コード2）で停止しました。通常判定もcertificateも生成していません。この記録は現在のSystem One adapterを検証した結果ではありません。以前の最終検証内容は[実装計画](decision-provider-implementation-plan.md#2026-10-09-hosted-calibration-and-validation-status)に残しています。
+
+## Current implementation status (2026-10-10)
+
+この節は2026-10-10時点の状態です。context partition導入後の判断と検証は[2026-10-11記録](#2026-10-11-deterministic-context-partitions)を参照してください。
+
+現在の実装は、provider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使います。TypeSafeの既定bindingは`jev-1.13.0`です。Jevは`baseline` eligibilityで、manifest validationは`verified-adapter`です。certificate readinessはfull self-auditが必要なため`pending-evidence`のままで、production-readyではありません。ClefとClef-flashは`experimental-opt-in`で、Hosted input coverageは証明されていません。
+
+Capability catalogのbyte予算は、サービス保証ではなく送信前admission用の保守的な上限です。Jevは総input 48,000 bytes、stateと最長questionの合計24,000 bytes、request body 1,048,576 bytesを上限にします。Clefは49,152 input bytes、Clef-flashは18,432 input bytesです。各値は登録context windowから25%のmarginを差し引いています。2026-10-10のself-audit時点では、117 source files・1,263,567 source bytes（約1.3 MB）から、minimum state/question 1,327,569 bytes、request body 1,327,640 bytesが必要と計測しました。Jevの3つの上限を超えたため、source partitionを行わず送信前にERRORとなりました。これらの総量は測定時のsource inventoryに対する値で、documentation更新後は変わります。
+
+通常のproduction provider registry経路はusage plateau校正を呼ばず、calibration probeを送りません。`createClefUsageDiagnostics`と`createClefUsageDiagnosticsEvaluator`は`not-proven` usage diagnosticのみを返し、normal review resultやverified evidenceを返しません。`scripts/verify-clef-hosted.ts`は`not-proven-diagnostic`を出力します。request/response、source snapshot、rule/question、obligation、ContextPlan、evaluation、aggregation、certificateは各providerで共通のMECE検証を通します。ContextPlanが必要とするsourceの欠落、budget超過、provider response不正、snapshot変更、義務集合の不一致はfail-closedです。Usage counterは入力全体の到達を証明しません。
+
+## 2026-10-10 production-adapter API verification
+
+`scripts/verify-system-one.ts`からproduction provider adapterを直接呼び、retryを0回に設定して7 POSTを実行しました。これは制御したSystem One adapter conformance確認で、CLIによるrepository全体の監査やNoulint self-auditではありません。個々の実行時刻は記録されていません。秘密情報、raw response、repository sourceは記録していません。
+
+| Binding / case | POST | 結果 | HTTP status | Usage input / output |
+| --- | ---: | --- | ---: | ---: |
+| Jev: Noul、Choice、Scoreの3 questionsとUTF-8 state | 1 | adapter evaluation成功 | 記録なし | 425 / 71 |
+| Jev: invalid auth | 1 | 認証拒否を確認 | 401 | 不明 |
+| Jev: `questions: []`のinvalid-wire request | 1 | 期待したwire拒否を確認 | 422 | 不明 |
+| Clef: score正規化を追加する前のrequest | 1 | HTTP成功後、score整合性検証で失敗 | 200 | 322 / 0 |
+| Clef: score差の診断request | 1 | `score` 1.819、weighted score 1.8191、差 -0.0001を観測 | 200 | 記録なし |
+| Clef: adapter正規化後のrequest | 1 | Score 1.8191で成功 | 記録なし | 322 / 0 |
+| Clef-flash: valid request | 1 | adapter evaluation成功 | 記録なし | 322 / 0 |
+| **合計** | **7** | retryなし |  | **既知: 1,391 / 71** |
+
+合計7 POSTのうち、usage既知は4件、usage不明は2件、diagnostic requestのusageは未記録です。未記録のdiagnostic usageをunknown usage値や推定値として合計していません。成功したJev/Clef/Clef-flash requestが示すのはこの小さな入力でのadapter応答です。Hosted input全体のcoverage、model judgment accuracy、CLIのMECE全工程は証明しません。
+
+Clef adapterは、この観測に対応するためClef bindingのScore回答だけを限定正規化します。probabilityから計算したweighted scoreとの差が0.0005以下であり、reported scoreがweighted scoreの小数第3位丸めと完全一致する場合だけ、weighted scoreを正規response validationへ渡します。今回の`1.819`対`1.8191`はこの条件に一致しました。Clef-flash、他provider、他の応答検証条件は変更しません。
+
+回帰testは`bun --no-env-file run test`で435 passed、5 skipped、0 failed、計440 tests・29 filesでした。skipはPowerShell/Windows環境が必要なtestです。typecheckとbuildは成功し、Linux ARM64 binaryの`--version`は`noulint 0.1.0`を表示しました。Biome lintの`src/scripts/test`は102 files・0 errorsで、変更58 TypeScript filesのcheckも0 errorsでした（non-blocking warningsとinfosあり）。全tree checkの40 errorsは未変更31 filesのformat/import-order診断で、JSON diagnosticsでは`changedErrorFiles=[]`です。一括修正は行っていません。小規模CLI fixture用の`git init`は実行toolに拒否されて未実施で、回避実行はしていません。
+
+## 2026-10-10 production CLI self-audit
+
+production CLIを次の経路で実行しました。
+
+```sh
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "src/cli/cli.ts" --project --certificate "/tmp/noulint-system-one-self-audit-2026-10-10.json"
+```
+
+結果はexit code `2`です。20 obligationsすべてが`ERROR`となり、全questionsは`generated-not-sent`でした。HTTP requestは0件、usage attempt ledgerは`[]`です。aggregationとcertificateは`not-issued`で、確認時に出力pathのfileはありませんでした。原因はbody limit、input byte budget、state plus longest question budgetを超えたことです。これはproviderからの拒否ではなく、送信前admissionによるfail-closedです。
+
+self-audit時点のlocal planは117 source files、1,263,567 source bytes（約1.3 MB）でした。minimum state plus questionは1,327,569 bytes、request bodyは1,327,640 bytesと計測されました。Jevの上限はstate plus longest question 24,000 bytes、total input 48,000 bytes、body 1,048,576 bytesです。documentation更新でsource inventoryのbyte数は変わるため、記載値はこの実行時点の測定値です。
+
+この結果はcoreが不完全な監査をPASSやcertificateにしなかったことを示します。一方、full Noulint self-auditの完了やsuccess certificate発行は達成していません。Noulint coreのproduction readinessは未承認です。Jev manifest validationは`verified-adapter`ですがcertificate readinessは`pending-evidence`のままで、ClefとClef-flashはexperimental opt-inです。オフラインのcertificate testは、このproduction CLI self-auditとは別の検証です。fixture用`git init`も実行toolに拒否され未実施です。
+
+残る完了条件は、ruleの意味を保ったままglobal ruleに必要なcontextを小さくする正当なcontext/dependency planを定義するか、必要なcontextを受け入れられる十分なconformant bindingを用意することです。暗黙のsource partitioningや予算緩和では回避しません。rootはdocumentation完了後、現行作業ツリーに対する最終コード監査を再実行して確認します。
+
+## 2026-10-11 deterministic context partitions
+
+### Previous assumption
+
+global ruleは全文contextを1 requestで送り、予算を超えたら送信前にERRORにする。暗黙のfallbackで完全性不足を隠さないため、source partitionは行わない。
+
+### Evidence that changed the decision
+
+2026-10-10のproduction CLI self-auditでは、全20 obligationが同じ約1.3 MBのglobal contextを要求しました。Jevのstate+最長question 24,000 bytes、input 48,000 bytes、body 1,048,576 bytesをすべて超え、HTTP 0件・certificateなしで停止しています。直前のrefactorより前のHEAD相当でも同じ超過で、refactorによる回帰ではありません。
+
+コード上の原因は3段階にあります。既定ruleは`requiredSources: ["@target"]`を宣言し、`resolveRuleSources`がそれを全actual sourceへ展開します。`createContextPlan`はその全文を1つのstateに入れます。request planningはquestion batchを分けるだけで、stateを縮小しません。
+
+予算の緩和、sourceの切り詰め、監査対象やquestionの削減、provider変更は、いずれも監査保証を弱めるため採用しません。
+
+### Current decision
+
+- ruleごとに`contextPolicy`を宣言します。既定20 ruleは`source-partitions`です。未指定のcustom ruleは`whole-context`のままです。relation ruleは`source-partitions`を宣言できません。
+- ContextPlanは元のrequired context（full-file chunk）を表し続けます。配送方法は`ContextPartitionPlan`に分けて記録します。全文が収まるときの配送とrequestは従来と同一です。
+- partitionの計画は決定論的です。path順に、file、top-level block、物理行の順で分割単位を細かくします。予算判定だけを、選択bindingのcapability manifestと既存の`assessSystemOneRequestBudget`に委ねます。packing自体はprovider非依存です。
+- sourceごとに、gapとoverlapのない完全被覆を証明します。chunk hash、行範囲、partition stateは、plan作成時にsnapshotから再計算します。change監査ではdiffを全partitionへpinします。
+- 集約`max-over-partitions`は、全partitionの`answered` evaluationが1件ずつ揃った場合だけ最大値を採ります。ERROR、欠落、重複、未知が1件でもあれば、集約もcertificateも作りません。
+- 計画済みrequestに不許可のものがあれば、HTTPは1件も送りません。provider errorの後は残りを送らず、`request-not-sent`として記録します。provider errorを理由に再分割やfallbackはしません。
+- certificateはversion 2です。partition plan、request別の`partitionId`と`responseHash`、`decisivePartitionIds`を含みます。provider readinessはこの変更を理由に変更していません。
+
+### Residual risks and limits
+
+- partition-localな評価では、異なるpartitionにあるコード同士の関係を同じrequestで評価しません。certificateの`evaluationScope: "partition-local"`がこの範囲を明示します。関係の評価が必要なruleは、relation scopeでdependency relationを宣言してください。
+- 最大値による集約では、1つのpartitionで出た誤検知もそのまま結果に残ります。これはmodel judgmentの精度の問題で、監査完全性とは分けて扱います。
+- `--details`の評価はpartitionしません。全文が予算を超えるprojectでは、詳細監査はERRORになります。
+- partition数は登録予算に依存し、request数とusageもそれに比例して増えます。
+
+### 2026-10-11 production CLI self-audit
+
+partition実装後、production CLIを次の経路で実行しました。certificateの出力先はrepository外のsession作業directoryです。
+
+```sh
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "src/cli/cli.ts" --project --certificate "<repository外>/noulint-self-audit-2026-10-11.json"
+```
+
+UTC 07:43:06から07:43:48に実行し、exit code `0`で検証済みcertificateを公開しました。
+
+| 段階 | 結果 |
+| --- | --- |
+| Source | 167 files、1,422,846 bytes。`.env.example`はsensitive、`bun.lock`はgeneratedとして除外を記録 |
+| Rule / Question | 既定20 rule、20 question。全ruleが`source-partitions` |
+| AuditObligation | 20件。全ContextPlanは単一requestではbudget理由で不許可 |
+| ContextPlan / partition | 1つの`source-unit-packing` plan、`partition-local`、103 partition。全sourceをgap・overlapなしで被覆 |
+| Provider evaluation | 103 HTTP POST、全てHTTP 200、retry 0。各requestは20 question。evaluationは2,060件（20 × 103）で全て`answered` |
+| Usage | known usage 103 requests、input 727,720 / output 49,131 tokens、unknown usage 0 |
+| Aggregation | `max-over-partitions`。PASS 9、UNCERTAIN 11、WARN 0、BLOCK 0。最大はF09の0.62。各obligationの`decisivePartitionIds`は1件 |
+| Certificate | version 2、integrity `verified`。plan `mece:ba0650ee67972338a9981f6f1953f5890a4f76bbad291b240f9b6825bab2828e`、planHash `b8e2bf893d722b51ac7242c3d9b3dcd35fafad64cf1afe418e1c5e26546a039c`、snapshotHash `c725f4a8c84c15a3757c6d4ce9318e95912296348428770d38f71db7c76318e4`、certificateHash `31bfbab611d08133e0fc6a29eca393954d767cc8a7d7f6661923ecf4410b004a` |
+
+exit code `0`だけを完了の根拠にはしていません。CLI実装とは別の検証scriptで、公開bundleを次の項目について再検証しました。
+
+- bundle hashとcertificate hash
+- 167 sourceを読み直したbyte長とhash
+- 全chunkのbyte範囲・hash・開始行
+- sourceごとのgap・overlapなしの完全被覆
+- 各partitionで20 obligationを1回ずつ質問していること
+- requestとpartition stateのhashの対応
+- 2,060件のevaluationの組が厳密に揃っていること
+- 最大値による集約と`decisivePartitionIds`
+
+すべて一致しました。
+
+UNCERTAINのdecisive partitionは、主に既存の`source-manifest.ts`、`source.ts`/`source/git.ts`、`scripts/verify-system-one.ts`/`cli.ts`、provider transportでした。これはmodel judgmentであり、監査完全性の欠陥ではありません。判定を変えるためのコード修正はしていません。
+
+certificate bundleは12.7 MBです。内訳はsnapshot manifestが5.8 MB、partition単位のevaluation証跡が3.1 MB、partition planが0.17 MBでした。readinessは`pending-evidence`のままです。この作業だけを理由にJevやNoulint coreのreadinessを変更していません。readinessの昇格は別の判断です。
+
+この記録とREADME・関連文書の結果欄は、self-audit後に追記しました。certificateのsnapshotは、この追記前の作業ツリーに対応します。この不一致への対応は[後続の判断](#2026-10-11-follow-up-partition-limits)を参照してください。
+
+## 2026-10-11 follow-up: partition limits
+
+初回のpartition導入後に残った4つの制約を、次のように扱いました。1と3は利用者が方針を選びました。
+
+### 1. partition間の関係
+
+- 以前の前提: partition間の関係は評価せず、certificateの`partition-local`で範囲を宣言するだけでした。
+- 根拠: 当時のHEAD（`93f2a54`）での計測では、TypeScriptのimport依存568件のうち525件（92%）が別々のpartitionにありました。そのうち178組は、2 fileを合わせると1 partition（約18 KB）に収まりません。
+- 判断（利用者の選択）: import依存でfileをgroupingし、残る分断をcertificateに全件記録します。分断した組を追加評価する案は採りませんでした。request数がおよそ倍になるためです。収まらない組をERRORにすると、このrepositoryのself-auditは成功できなくなります。
+- 結果（計画時の計測）: 570件中462件が分断、partitionは102でした（groupingなしでは103）。依存graphが密で、多くのfileから使われるmoduleがあるため、groupingで減らせる分断は一部です。分断はcertificateとCLI出力で件数と組が分かります。
+
+### 2. `--details`
+
+- 以前の前提: 詳細評価はpartitionしないため、全文が予算を超えるprojectでは詳細監査がERRORになりました。
+- 判断: 詳細質問は親ruleのpolicyを継承し、候補の現在の行範囲をanchorとして持ちます。各質問は、その行を含むpartitionだけで評価します。全partitionで評価するとrequest数がpartition数倍になり、候補と無関係なcontextでの判定が混ざるためです。anchorを含むpartitionがない候補（削除行のみなど）は、安全側として全partitionで評価します。
+
+### 3. readiness
+
+- 以前の前提: full-repository self-auditの証跡がないため、Jevは`verified-adapter`、certificate readinessは`pending-evidence`でした。
+- 根拠: 同日07:43のproduction CLI self-auditが成功し、独立した検証scriptでも確認しました。
+- 判断（利用者の選択）: Jevのvalidationを`self-audited`に昇格しました（certificate readinessは`ready`）。Noulint coreの本番承認は別の判断で、変更していません。Clef/Clef-flashはexperimentalのままです。
+
+### 4. certificateと記録したtreeの不一致
+
+- 以前の前提: self-audit結果を同じtreeのdocumentationへ追記していたため、certificateのsnapshotは記録後のtreeと一致しませんでした。
+- 根拠: tree内の文書が、そのtree自身の監査結果を含むことはできません。追記すると監査対象が変わります。
+- 判断: `scripts/verify-certificate.ts`を追加しました。公開済みbundleを、監査coreに依存しない独立実装で、任意のcheckoutと照合します。変更されたsource fileはpath付きで報告し、`--replan`ではplan hashの再現も確認します。監査結果は、監査したcommitの後の別の変更で記録します。どのtreeに対するcertificateかは、この検証scriptで誰でも確認できます。
+
+## 2026-10-12 Jev self-audit structural improvements
+
+HEAD `4ff1676`のTypeSafe/Jev self-auditでは、PASS 8、UNCERTAIN 12、BLOCK 0でした（106 partition、106 HTTP request、全てHTTP 200）。目的は、Jevの判定を変える操作ではなく、判定が指す設計上の問題を実装で改善することです。threshold、question・criteria、score normalization、aggregation、partition policy、source exclusion、certificate検証は変更していません。Clefはこの作業で一度も呼び出していません。
+
+### 以前の前提
+
+- 個々のUNCERTAINはmodel judgmentであり、監査完全性の欠陥ではありません。この位置づけは変わりません。
+- 最大score partitionの位置だけでは原因を断定できません。
+
+### 根拠
+
+各UNCERTAINについて、最大score partitionのコードを読み、obligationの意味と照合しました。次の仮説は、production planとstate builderで作ったrequestを該当partitionまたはfile単体に送って確認しました。悪化した変更は採用していません。コードで確認できた主な問題は次のとおりです。
+
+- 収集境界（`source.ts`）が`GIT_EXTERNAL_DIFF`を直接読み、snapshotの開閉・file読取・diff provenance・snapshot構築を1関数で扱っていた。
+- TypeSafeとCloudflareのadapterが、HTTP試行・retry・usage attempt記録・失敗分類をほぼ同一の約120行で重複して持っていた。
+- `resolveReviewProvider`が旧来のtop-level optionと`provider` optionを`provider?.x ?? x`で混ぜて解決していた。env resolverもproviderごとに異なる形を返し、利用側が形を判定していた。
+- `provider-registry.ts`が、providerを追加するたびにmodel選択とadapter生成の分岐を変更する構造だった。
+- `buildMecePlan`、`createContextPlan`、`buildSourceManifest`、`validateEvaluationSet`、`createReviewRequest`、`planContextPartitions`、`createMeceCertificate`などが、複数の変換や検証責務を1関数に持っていた。
+- 失敗の識別を失う表現が残っていた。例として、例外messageの文字列照合で失敗種別を戻していた（`unsupported ancestor`）。path状態のデータを例外へ戻し、再びデータへ変換していた。検証以外の例外も`answer-malformed`として再分類していた。`Math.max([])`の`-Infinity`を空判定に使っていた。合計予算の超過時に残りfileを印なしで落としていた。
+- `evaluateReviewDetails`が、`DetailWork`の`failed`と`locations`を複数の段階から更新していた。
+- `aggregateMeceEvaluations`は、計画外の(obligation, partition)組を拒否すると説明しながら、件数しか比べていなかった。partitionごとの記録statusも、確率の分類と一致するか確かめずに写していた。
+- Clefの使用量診断は、締切付きHTTP処理を共通transportと別に重複して実装していた。
+- certificateの独立検証で、checkout内のfileを読めない理由（範囲外、通常fileでない、読取不可）がすべて「missing」として報告されていた。
+
+### 判断
+
+上記をそれぞれ小さな関数、または責務別moduleへ分けました。主な追加moduleは`source/collection-pass.ts`、`providers/system-one/exchange.ts`、`config/environment.ts`、`partition-coverage.ts`、`mece/partition-content.ts`、`mece/partition-dependencies.ts`です。意味の保存は次の方法で確認しました。
+
+- 実repositoryのsnapshot hash・plan hashが、変更前のcodeと一致すること。
+- 合成入力での新旧planとcertificateの差分比較。
+- usage集計、`classify`、`sanitizeUsage`のrandom比較。
+- 改竄したcertificate bundleに対する、新旧独立検証scriptの出力比較。
+
+利用者から見える挙動の変化は次の5点で、いずれもfail-closedを弱めません。
+
+- `collectReviewInput`は環境変数を読みません。complete contextではない詳細collectionで`GIT_EXTERNAL_DIFF`を考慮するには、呼び出し側が`gitExternalDiff`を渡します。`runReview`はcomplete contextで外部diffを無効化するため、影響を受けません。
+- 制限付きsource context（complete contextではない旧経路）で合計予算を使い切った後のfileは、省略せず`truncated: true`として記録します。
+- provider結果の検証で生じた失敗だけを`answer-malformed`とします。検証以外の予期しない例外は`provider-evaluation-failed`として記録します。
+- 集約は、計画外の組と、確率の分類に一致しないpartition statusを、それぞれ明示的なerrorとして拒否します。
+- `scripts/verify-certificate.ts`は、checkout外のpath、通常fileでないpath、読めないfileを、missingと区別して報告します。
+
+### 残る制約
+
+次の3 obligationは、この作業の制約内ではPASSにできないと判断しました。
+
+- F02: `providers/clef/integrity.ts`のrun-local calibration cacheと`disabled`状態が残ります。これは意図された設計です。監査用の変種で、これらを外してもscoreは0.30以下になりませんでした。
+- F05: `scripts/install.ps1`は`$LASTEXITCODE`に依存します。PowerShellの実機検証ができない環境では変更しません。
+- F06: filesystem・Git・HTTPのgatewayは、mtimeによる同一性確認、`mkdtemp`の乱数名、timerを使います。これらはsnapshot変更の検出と競合への耐性のための設計です。決定的なstaging名に変えるとscoreは下がりますが、安全性を弱めるため採りません。
+
+変更後のself-audit結果は、README記載の方針どおり、監査したtreeとは別の変更で記録します。
+
+## 2026-10-12 Clef self-audit structural improvements
+
+Cloudflare Clefのself-audit certificate（81921c5相当のtreeに対するもの）では、PASS 7、UNCERTAIN 13、BLOCK 0でした。上記のJev作業と同じく、目的はClefの判定が指す設計上の問題を実装で改善することです。threshold、question・criteria、評価方針、score normalization、aggregation、partition policy、source exclusion、certificate検証、provider readinessは変更していません。この作業ではJev / TypeSafe APIを一度も呼び出していません。
+
+### 以前の前提
+
+- 個々のUNCERTAINはmodel judgmentであり、監査完全性の欠陥ではありません。この位置づけは変わりません。
+- certificateにはmodelの自然言語の理由がありません。最大score partitionの位置は原因の候補を示すだけで、どの関数が原因かは断定できません。
+
+### 根拠
+
+作業途中のtreeに対するClef self-audit（2026-10-12 10:20 UTC、202 request、既知input 2,324,536 tokens）では、PASS 6、UNCERTAIN 14、BLOCK 0でした。certificateは独立検証を通り、`--replan`でplan hashを再現しました。partitionごとのscoreとコードを照合し、次の問題を確認しました。
+
+- 失敗を例外やsentinelで表す箇所が残っていた。例として、partition被覆の検証、core rangeの検証、packerの分割不能判定（`null`）、usage不明（`undefined`）、checkout読取の欠落（`undefined`）、tsconfigの解析失敗、provider応答の検証。
+- `parseStrictJson`は「失敗はthrowせず返す」と説明しながら、深くネストした入力では`RangeError`を投げていた。呼び出し側2箇所は、これを防御的なtry/catchで吸収していた。
+- 共有するprovider/model catalogが、実行時には変更可能なobjectだった。
+- 実行時の値を暗黙に読む箇所があった。CLIの`main`は既定引数で`process.argv`・`process.cwd()`・`process.env`を読んでいた。installer testのshimは`FIXTURE_*`環境変数を読んでいた。repositoryを監査するtestは実行時のcwdに依存していた。
+- request記録の可変配列を、呼び出し側とwrapperで共有していた。
+- `verify-certificate.ts`、`scripts/build.ts`、`evaluateReviewDetails`、`scripts/install.sh`が、計算と副作用を1つの手続きにまとめていた。
+
+### 判断
+
+上記をそれぞれ、結果を値で返す関数、明示的な引数、または責務別の関数へ分けました。
+
+- `checkPartitionCoverage`、`checkCoreRanges`、`parseDecisionResponse`、`checkClefResponse`は失敗理由を値で返します。従来の`verifyPartitionCoverage`、`validateCoreRanges`、`validateDecisionResponse`、`parseClefResponse`は、その結果を例外に変える境界として残しました。検査の順序とmessageは変えていません。
+- `parseStrictJson`は、parserが最後まで読めない入力（stackを超えるネストなど）も`invalid-json`として返します。呼び出し側のtry/catchは不要になりました。
+- provider/model catalogは、定義時にcloneしてdeep freezeします。
+- Clefの3桁rounding復元は、可変の集計変数をやめて純粋な関数の合成にしました。復元する条件と値は変えていません。
+- request記録は`createReviewRequestRecorder`の内部に閉じ、外部には記録の読取とledgerだけを公開します。
+- CLIの`main`は引数をすべて明示的に受け取ります。process値を読むのはentrypointだけです。
+- installerは、タグ検証、platform判定、artifact選択、取得、digest照合を名前付きの関数に分けました。signal処理とrollbackは変更していません。
+
+意味の保存は次の方法で確認しました。
+
+- 実repositoryのplan hashが、HEADのplanner codeと現在のcodeで一致すること。
+- 書き換えた関数について、HEAD版との差分比較を行ったこと。主な対象はpartition被覆、core range、packing、canonical JSON、usage集計、JSON形状判定、diff解析、provider応答の検証、Clefのrounding復元です。
+- 同じtreeに対する独立検証scriptの出力が、HEAD版と一致すること。
+- installer testがbash（`/bin/sh`）とdashの両方で通ること。
+
+利用者から見える挙動の変化は次の2点で、いずれもfail-closedを弱めません。
+
+- `scripts/verify-certificate.ts`の引数誤りは、捕捉されない例外ではなく、usageを標準エラーへ出して終了コード1を返します。
+- `runReview`の`output`と`fetch`は、報告行の出力先とprovider HTTP transportを明示的に差し替えるoptionです。省略時の挙動は従来どおりです。
+
+### Clefの日次枠
+
+- r2の後に続けて実行した監査は14 requestの後にHTTP 429となり、fail-closedのERRORになりました。その時点までのknown inputは合計2,487,707 tokensです。その後の再試行もHTTP 429でした。
+- 11:28 UTCの単発確認では、HTTP 429・code 4006（daily free allocation）で、`Retry-After`はありませんでした。通常の評価経路はCloudflareのerror codeを記録しないため、他の429のcodeは分かりません。
+- 2026-10-13 00:20 UTCと03:01 UTCの単発確認も、HTTP 429・code 4006でした。公式料金表にある00:00 UTCのリセットは、このaccountでは観測できていません。以前の記録にある00:05 UTCの429とも一致します。リセットの仕組みは未確認です。usage analyticsは、API tokenに権限がないため読めませんでした。
+- r2のrequest単位のusageからの線形近似では、input tokensは約「0.154 × partition bytes + 81 × question数 + 5,142」/requestです。現在のtreeのplan（231 request）では約2.66M tokensと見積もられ、上の観測量を超えます。これは見積もりです。Hosted context ceilingや確定した枠の値ではありません。
+- 枠はaccount単位のprovider制約です。監査coreの完全性やJevのreadinessとは独立しています。枠の不足で監査が途中で止まった場合は、certificateを出さずにERRORになります。
+
+### 残る制約
+
+- `scripts/install.ps1`と、そのtestのPowerShell部分は変更していません。この環境ではPowerShellで検証できないためです。
+- integrity moduleの`assert*`系検証は、例外でfail-closedにする設計を維持しています。呼び出し側が失敗の結果を見落として成功扱いにする危険を避けるためです。
+- aggregationのコードは、規則が不変であることを明確にするため変更していません。score normalization（Clefの3桁rounding復元）は、構造だけを変えました。HEAD版との差分比較で、出力が一致することを確認しています。
+
+変更後のself-audit結果は、README記載の方針どおり、監査したtreeとは別の変更で記録します。

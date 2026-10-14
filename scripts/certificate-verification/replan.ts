@@ -1,0 +1,63 @@
+import { DEFAULT_AUDIT_RULE_IDS } from "../../src/review/audit-rules.ts";
+import type { MeceCertificate } from "../../src/review/mece.ts";
+import {
+    createMecePlan,
+    verifyMeceCertificate,
+} from "../../src/review/mece.ts";
+import { resolveSystemOneBinding } from "../../src/review/providers/system-one/catalog.ts";
+import { collectReviewInput } from "../../src/review/source.ts";
+
+const isDefaultProjectAudit = (certificate: MeceCertificate) =>
+    certificate.snapshotManifest.source === "project" &&
+    certificate.ruleManifest.rules.every(
+        ({ origin }) => origin === "builtin",
+    ) &&
+    certificate.ruleManifest.expectedRuleIds.join() ===
+        DEFAULT_AUDIT_RULE_IDS.join();
+
+/** Whether the current tree reproduces a certificate's plan; only default project audits are re-planned. */
+export type ReplanOutcome = {
+    planId: string;
+    status: "skipped" | "reproduced" | "not-reproduced";
+};
+
+/** Rebuilds a default project audit plan from the current tree and compares it with the certificate. */
+export const replanCertificate = (
+    root: string,
+    certificate: MeceCertificate,
+): ReplanOutcome => {
+    const planId = certificate.planId;
+    const evidence = certificate.evaluations[0]?.evidence;
+    if (!isDefaultProjectAudit(certificate) || evidence === undefined)
+        return { planId, status: "skipped" };
+    const binding = resolveSystemOneBinding(evidence.modelId, {
+        providerId: evidence.providerId,
+    });
+    const plan = createMecePlan(
+        collectReviewInput(root, "project", { completeContext: true }),
+        binding,
+        {
+            experimentalOptIn:
+                binding.capabilities.readiness.eligibility ===
+                "experimental-opt-in",
+        },
+    );
+    return {
+        planId,
+        status:
+            plan.planHash === certificate.planHash &&
+            verifyMeceCertificate(plan, certificate)
+                ? "reproduced"
+                : "not-reproduced",
+    };
+};
+
+const SUMMARIES = {
+    skipped: "skipped (not a default project audit)",
+    reproduced: "planHash reproduced",
+    "not-reproduced": "planHash not reproduced",
+} as const satisfies Record<ReplanOutcome["status"], string>;
+
+/** The report line for one re-plan outcome. */
+export const replanSummary = ({ planId, status }: ReplanOutcome) =>
+    `${planId}: ${SUMMARIES[status]}`;

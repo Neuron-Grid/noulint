@@ -1,12 +1,12 @@
-import { expect, test as bunTest } from "bun:test";
+import { test as bunTest, expect } from "bun:test";
 
 import {
     existsSync,
     mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
     readlinkSync,
-    readdirSync,
     rmSync,
     statSync,
     symlinkSync,
@@ -15,7 +15,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const test = process.platform === "win32" ? bunTest.skip : bunTest;
+/** Host facts this suite reads once; the installer receives only what each run passes it. */
+const HOST = {
+    platform: process.platform,
+    path: process.env["PATH"] ?? "/usr/bin:/bin",
+    bun: process.execPath,
+    temporaryDirectory: tmpdir(),
+};
+
+const test = HOST.platform === "win32" ? bunTest.skip : bunTest;
 const INSTALLER = join(import.meta.dir, "..", "scripts", "install.sh");
 const TAG = "v1.2.3";
 const RELEASE_URL = `https://gitlab.com/neuron-grid/noulint/-/releases/${TAG}/downloads/`;
@@ -29,6 +37,7 @@ type Fixture = {
     assets: string;
     urlLog: string;
     versionLog: string;
+    installerPid: string;
     installDir: string;
     destination: string;
 };
@@ -41,7 +50,9 @@ const writeTool = (path: string, contents: string): void => {
 };
 
 const systemMv = (): string => {
-    const result = Bun.spawnSync(["/bin/sh", "-c", "command -v mv"]);
+    const result = Bun.spawnSync(["/bin/sh", "-c", "command -v mv"], {
+        env: { PATH: HOST.path },
+    });
     const path = new TextDecoder().decode(result.stdout).trim();
     if (result.exitCode !== 0 || !path.startsWith("/")) {
         throw new Error("The signal tests require a system mv executable.");
@@ -49,47 +60,57 @@ const systemMv = (): string => {
     return shellQuote(path);
 };
 
-const withFixture = (run: (fixture: Fixture) => void): void => {
-    const root = mkdtempSync(join(tmpdir(), "noulint-install-test-"));
+const fixturePaths = (root: string): Fixture => {
     const home = join(root, "home with spaces");
-    const tools = join(root, "tools");
-    const assets = join(root, "assets");
     const installDir = join(home, ".local", "bin");
-    const fixture: Fixture = {
+    return {
         root,
         home,
-        tools,
-        assets,
+        tools: join(root, "tools"),
+        assets: join(root, "assets"),
         urlLog: join(root, "urls"),
         versionLog: join(root, "versions"),
+        installerPid: join(root, "installer-pid"),
         installDir,
         destination: join(installDir, "noulint"),
     };
+};
 
-    try {
-        for (const directory of [home, tools, assets]) mkdirSync(directory);
-        writeTool(
-            join(tools, "uname"),
-            '#!/bin/sh\ncase "$1" in -s) printf "%s\\n" "$FIXTURE_OS" ;; -m) printf "%s\\n" "$FIXTURE_ARCH" ;; *) exit 1 ;; esac\n',
-        );
-        writeTool(
-            join(tools, "getconf"),
-            '#!/bin/sh\n[ "$1" = GNU_LIBC_VERSION ] && [ "$FIXTURE_LIBC" != unavailable ] || exit 1\nprintf "%s\\n" "$FIXTURE_LIBC"\n',
-        );
-        writeTool(
-            join(tools, "ldd"),
-            `#!/bin/sh
-[ "$1" = --version ] || exit 1
-case "$FIXTURE_LDD" in
-    glibc) printf 'ldd (GNU libc) 2.39\\n' ;;
-    musl) printf 'musl libc (aarch64)\\n' >&2; exit 1 ;;
-    *) exit 1 ;;
-esac
-`,
-        );
-        writeTool(
-            join(tools, "curl"),
-            `#!/bin/sh
+type InstallOptions = {
+    os?: string;
+    arch?: string;
+    libc?: string;
+    ldd?: string;
+    args?: string[];
+    releaseTag?: string;
+    failDownload?: string;
+    pathIncludesInstall?: boolean;
+    /** Replacement or extra shims, written after the default ones. */
+    tools?: Readonly<Record<string, string>>;
+};
+
+const unameTool = (os: string, arch: string) =>
+    `#!/bin/sh\ncase "$1" in -s) printf "%s\\n" ${shellQuote(os)} ;; -m) printf "%s\\n" ${shellQuote(arch)} ;; *) exit 1 ;; esac\n`;
+
+const getconfTool = (libc: string) =>
+    libc === "unavailable"
+        ? "#!/bin/sh\nexit 1\n"
+        : `#!/bin/sh\n[ "$1" = GNU_LIBC_VERSION ] || exit 1\nprintf "%s\\n" ${shellQuote(libc)}\n`;
+
+const LDD_OUTPUT: Readonly<Record<string, string>> = {
+    glibc: "printf 'ldd (GNU libc) 2.39\\n'",
+    musl: "printf 'musl libc (aarch64)\\n' >&2; exit 1",
+};
+
+const lddTool = (ldd: string) =>
+    `#!/bin/sh\n[ "$1" = --version ] || exit 1\n${LDD_OUTPUT[ldd] ?? "exit 1"}\n`;
+
+/** A curl stand-in that serves only `tag`'s Release assets from the fixture. */
+const curlTool = (
+    fixture: Fixture,
+    tag: string,
+    failDownload: string,
+) => `#!/bin/sh
 set -eu
 url=
 output=
@@ -105,36 +126,78 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ "$proto" = '=https' ] && [ "$proto_redir" = '=https' ] || exit 22
-printf '%s\\n' "$url" >> "$FIXTURE_URL_LOG"
+printf '%s\\n' "$url" >> ${shellQuote(fixture.urlLog)}
 case "$url" in
-    "https://gitlab.com/neuron-grid/noulint/-/releases/$FIXTURE_TAG/downloads/"*) filename=\${url##*/} ;;
+    ${shellQuote(`https://gitlab.com/neuron-grid/noulint/-/releases/${tag}/downloads/`)}*) filename=\${url##*/} ;;
     *) exit 22 ;;
 esac
-[ "$filename" != "$FIXTURE_FAIL_DOWNLOAD" ] || exit 22
-cp "$FIXTURE_ASSETS/$filename" "$output" || exit 22
-`,
-        );
-        const hashTool = join(root, "hash.js");
-        writeFileSync(
-            hashTool,
-            `const filename = process.argv.at(-1);
+[ "$filename" != ${shellQuote(failDownload)} ] || exit 22
+cp ${shellQuote(fixture.assets)}/"$filename" "$output" || exit 22
+`;
+
+const HASH_SCRIPT = `const filename = process.argv.at(-1);
 if (!filename) process.exit(2);
 const bytes = await Bun.file(filename).arrayBuffer();
 const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 console.log(\`\${digest}  \${filename}\`);
-`,
-        );
-        for (const name of ["sha256sum", "shasum"]) {
-            writeTool(
-                join(tools, name),
-                `#!/bin/sh\nexec ${shellQuote(process.execPath)} --no-env-file ${shellQuote(hashTool)} "$@"\n`,
-            );
-        }
+`;
+
+const hashTool = (script: string) =>
+    `#!/bin/sh\nexec ${shellQuote(HOST.bun)} --no-env-file ${shellQuote(script)} "$@"\n`;
+
+/** The shims standing in for system tools on one run, each with that run's values embedded. */
+const fixtureTools = (
+    fixture: Fixture,
+    options: InstallOptions,
+): Readonly<Record<string, string>> => {
+    const hashScript = join(fixture.root, "hash.js");
+    return {
+        uname: unameTool(options.os ?? "Linux", options.arch ?? "x86_64"),
+        getconf: getconfTool(options.libc ?? "glibc 2.39"),
+        ldd: lddTool(options.ldd ?? "unavailable"),
+        curl: curlTool(
+            fixture,
+            options.releaseTag ?? TAG,
+            options.failDownload ?? "",
+        ),
+        sha256sum: hashTool(hashScript),
+        shasum: hashTool(hashScript),
+        ...options.tools,
+    };
+};
+
+const writeFixtureTools = (
+    fixture: Fixture,
+    tools: Readonly<Record<string, string>>,
+): void => {
+    writeFileSync(join(fixture.root, "hash.js"), HASH_SCRIPT);
+    for (const [name, contents] of Object.entries(tools))
+        writeTool(join(fixture.tools, name), contents);
+};
+
+const withFixture = (run: (fixture: Fixture) => void): void => {
+    const fixture = fixturePaths(
+        mkdtempSync(join(HOST.temporaryDirectory, "noulint-install-test-")),
+    );
+    try {
+        for (const directory of [fixture.home, fixture.tools, fixture.assets])
+            mkdirSync(directory);
         run(fixture);
     } finally {
-        rmSync(root, { recursive: true, force: true });
+        rmSync(fixture.root, { recursive: true, force: true });
     }
 };
+
+/** A release executable that logs each `--version` call and then runs `extra`. */
+const releaseExecutable = (
+    fixture: Fixture,
+    version: string,
+    extra: string,
+) => `#!/bin/sh
+[ "$1" = --version ] || exit 2
+printf '%s\\n' "$0" >> ${shellQuote(fixture.versionLog)}
+printf '%s\\n' 'noulint ${version}'
+${extra}`;
 
 const publish = (
     fixture: Fixture,
@@ -142,52 +205,34 @@ const publish = (
     version = TAG.slice(1),
     extra = "",
 ): void => {
-    const contents = `#!/bin/sh
-[ "$1" = --version ] || exit 2
-printf '%s\\n' "$0" >> "$FIXTURE_VERSION_LOG"
-printf '%s\\n' 'noulint ${version}'
-${extra}`;
+    const contents = releaseExecutable(fixture, version, extra);
     writeFileSync(join(fixture.assets, artifact), contents);
-    const digest = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
+    const digest = new Bun.CryptoHasher("sha256")
+        .update(contents)
+        .digest("hex");
     writeFileSync(
         join(fixture.assets, `${artifact}.sha256`),
         `${digest}  ${artifact}\n`,
     );
 };
 
-type InstallOptions = {
-    os?: string;
-    arch?: string;
-    libc?: string;
-    ldd?: string;
-    args?: string[];
-    releaseTag?: string;
-    failDownload?: string;
-    pathIncludesInstall?: boolean;
-};
+/** The installer's complete environment: its home and a shim-first PATH. */
+const installerEnvironment = (fixture: Fixture, options: InstallOptions) => ({
+    HOME: fixture.home,
+    PATH: `${options.pathIncludesInstall ? `${fixture.installDir}:` : ""}${fixture.tools}:${HOST.path}`,
+});
 
 const install = (fixture: Fixture, options: InstallOptions = {}) => {
-    const result = Bun.spawnSync(["/bin/sh", INSTALLER, ...(options.args ?? [TAG])], {
-        cwd: fixture.root,
-        stdout: "pipe",
-        stderr: "pipe",
-        env: {
-            ...process.env,
-            HOME: fixture.home,
-            PATH: `${options.pathIncludesInstall ? `${fixture.installDir}:` : ""}${fixture.tools}:${process.env.PATH ?? "/usr/bin:/bin"}`,
-            FIXTURE_OS: options.os ?? "Linux",
-            FIXTURE_ARCH: options.arch ?? "x86_64",
-            FIXTURE_LIBC: options.libc ?? "glibc 2.39",
-            FIXTURE_LDD: options.ldd ?? "unavailable",
-            FIXTURE_VERSION_LOG: fixture.versionLog,
-            FIXTURE_DESTINATION: fixture.destination,
-            FIXTURE_INSTALLER_PID: join(fixture.root, "installer-pid"),
-            FIXTURE_TAG: options.releaseTag ?? TAG,
-            FIXTURE_ASSETS: fixture.assets,
-            FIXTURE_URL_LOG: fixture.urlLog,
-            FIXTURE_FAIL_DOWNLOAD: options.failDownload ?? "",
+    writeFixtureTools(fixture, fixtureTools(fixture, options));
+    const result = Bun.spawnSync(
+        ["/bin/sh", INSTALLER, ...(options.args ?? [TAG])],
+        {
+            cwd: fixture.root,
+            stdout: "pipe",
+            stderr: "pipe",
+            env: installerEnvironment(fixture, options),
         },
-    });
+    );
     return {
         status: result.exitCode,
         stdout: new TextDecoder().decode(result.stdout),
@@ -215,8 +260,12 @@ for (const { os, arch, artifact } of [
             publish(fixture, artifact);
             const result = install(fixture, { os, arch });
             expect(result.status).toBe(0);
-            expect(result.stdout).toContain(`Installed noulint 1.2.3 at ${fixture.destination}`);
-            expect(result.stdout).toContain(`Add ${fixture.installDir} to PATH`);
+            expect(result.stdout).toContain(
+                `Installed noulint 1.2.3 at ${fixture.destination}`,
+            );
+            expect(result.stdout).toContain(
+                `Add ${fixture.installDir} to PATH`,
+            );
             expect(requestedUrls(fixture)).toEqual([
                 `${RELEASE_URL}${artifact}`,
                 `${RELEASE_URL}${artifact}.sha256`,
@@ -273,17 +322,30 @@ for (const { os, arch, libc, ldd, detected } of [
     { os: "Linux", arch: "armv7l", detected: "glibc 2.39" },
     { os: "FreeBSD", arch: "x86_64", detected: "unknown" },
     { os: "Linux", arch: "aarch64", libc: "musl libc", detected: "musl" },
-    { os: "Linux", arch: "x86_64", libc: "unavailable", ldd: "musl", detected: "musl" },
+    {
+        os: "Linux",
+        arch: "x86_64",
+        libc: "unavailable",
+        ldd: "musl",
+        detected: "musl",
+    },
     { os: "Linux", arch: "x86_64", libc: "unavailable", detected: "unknown" },
 ]) {
     test(`rejects unsupported ${os}/${arch}/${detected} before downloading`, () => {
         withFixture((fixture) => {
-            const result = install(fixture, { os, arch, libc, ldd });
+            const result = install(fixture, {
+                os,
+                arch,
+                ...(libc === undefined ? {} : { libc }),
+                ...(ldd === undefined ? {} : { ldd }),
+            });
             expect(result.status).not.toBe(0);
             expect(result.stderr).toContain(
                 `Unsupported platform: OS=${os}, arch=${arch}, libc=${detected}`,
             );
-            expect(result.stderr).toContain(`README Supported Platforms: ${SUPPORTED_PLATFORMS}`);
+            expect(result.stderr).toContain(
+                `README Supported Platforms: ${SUPPORTED_PLATFORMS}`,
+            );
             expect(requestedUrls(fixture)).toEqual([]);
             expect(existsSync(fixture.installDir)).toBe(false);
         });
@@ -292,8 +354,9 @@ for (const { os, arch, libc, ldd, detected } of [
 
 test("reports unknown OS, arch, and libc when uname fails", () => {
     withFixture((fixture) => {
-        writeTool(join(fixture.tools, "uname"), "#!/bin/sh\nexit 1\n");
-        const result = install(fixture);
+        const result = install(fixture, {
+            tools: { uname: "#!/bin/sh\nexit 1\n" },
+        });
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain(
             "Unsupported platform: OS=unknown, arch=unknown, libc=unknown",
@@ -334,9 +397,11 @@ for (const failure of ["noulint-linux-x64", "noulint-linux-x64.sha256"]) {
             mkdirSync(fixture.installDir, { recursive: true });
             writeFileSync(fixture.destination, "previous installation\n");
             const result = install(fixture, { failDownload: failure });
-            expect(result.status).not.toBe(0);
+            expect(result.status).toBe(1);
             expect(result.stderr).toContain(`Download failed for ${failure}`);
-            expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
+            expect(readFileSync(fixture.destination, "utf8")).toBe(
+                "previous installation\n",
+            );
             expectNoStaging(fixture, ["noulint"]);
         });
     });
@@ -352,7 +417,9 @@ test("a checksum mismatch preserves the previous installation", () => {
         const result = install(fixture);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("SHA-256 mismatch");
-        expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
+        expect(readFileSync(fixture.destination, "utf8")).toBe(
+            "previous installation\n",
+        );
         expectNoStaging(fixture, ["noulint"]);
     });
 });
@@ -367,10 +434,15 @@ for (const checksum of [
     test("rejects a malformed or multiple-entry checksum without installing", () => {
         withFixture((fixture) => {
             publish(fixture, "noulint-linux-x64");
-            writeFileSync(join(fixture.assets, "noulint-linux-x64.sha256"), checksum);
+            writeFileSync(
+                join(fixture.assets, "noulint-linux-x64.sha256"),
+                checksum,
+            );
             const result = install(fixture);
             expect(result.status).not.toBe(0);
-            expect(result.stderr).toContain("Malformed noulint-linux-x64.sha256");
+            expect(result.stderr).toContain(
+                "Malformed noulint-linux-x64.sha256",
+            );
             expectNoStaging(fixture, []);
         });
     });
@@ -389,11 +461,15 @@ test("a failing installed --version atomically restores the previous executable"
         writeFileSync(fixture.destination, previous, { mode: 0o750 });
         const result = install(fixture);
         expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain("Installed noulint-linux-x64 failed --version");
+        expect(result.stderr).toContain(
+            "Installed noulint-linux-x64 failed --version",
+        );
         expect(result.stderr).toContain("previous installation was restored");
         expect(readFileSync(fixture.destination, "utf8")).toBe(previous);
         expect(statSync(fixture.destination).mode & 0o777).toBe(0o750);
-        expect(readFileSync(fixture.versionLog, "utf8").trim().split("\n")).toEqual([
+        expect(
+            readFileSync(fixture.versionLog, "utf8").trim().split("\n"),
+        ).toEqual([
             expect.stringContaining("/.noulint-install."),
             fixture.destination,
         ]);
@@ -432,7 +508,9 @@ test("a mismatched installed --version removes a fresh installation", () => {
         const result = install(fixture);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("new installation was removed");
-        expect(readFileSync(fixture.versionLog, "utf8").trim().split("\n")).toEqual([
+        expect(
+            readFileSync(fixture.versionLog, "utf8").trim().split("\n"),
+        ).toEqual([
             expect.stringContaining("/.noulint-install."),
             fixture.destination,
         ]);
@@ -451,35 +529,45 @@ for (const signal of [
                 publish(fixture, "noulint-linux-x64");
                 if (hadPrevious) {
                     mkdirSync(fixture.installDir, { recursive: true });
-                    writeFileSync(fixture.destination, "previous installation\n", {
-                        mode: 0o750,
-                    });
+                    writeFileSync(
+                        fixture.destination,
+                        "previous installation\n",
+                        {
+                            mode: 0o750,
+                        },
+                    );
                 }
-                writeTool(
-                    join(fixture.tools, "mv"),
-                    `#!/bin/sh
+                const result = install(fixture, {
+                    tools: {
+                        mv: `#!/bin/sh
 ${systemMv()} "$@" || exit $?
-if [ "$1" = -f ] && [ "$3" = "$FIXTURE_DESTINATION" ]; then
+if [ "$1" = -f ] && [ "$3" = ${shellQuote(fixture.destination)} ]; then
     case "$2" in */noulint-linux-x64) kill -${signal.name} "$PPID" ;; esac
 fi
 `,
-                );
-                const result = install(fixture);
+                    },
+                });
                 expect(result.status).toBe(signal.status);
                 expect(result.stdout).not.toContain("Installed noulint");
-                expect(readFileSync(fixture.versionLog, "utf8").trim().split("\n")).toEqual([
-                    expect.stringContaining("/.noulint-install."),
-                ]);
+                expect(
+                    readFileSync(fixture.versionLog, "utf8").trim().split("\n"),
+                ).toEqual([expect.stringContaining("/.noulint-install.")]);
                 if (hadPrevious) {
                     expect(readFileSync(fixture.destination, "utf8")).toBe(
                         "previous installation\n",
                     );
-                    expect(statSync(fixture.destination).mode & 0o777).toBe(0o750);
-                    expect(result.stderr).toContain("previous installation was restored");
+                    expect(statSync(fixture.destination).mode & 0o777).toBe(
+                        0o750,
+                    );
+                    expect(result.stderr).toContain(
+                        "previous installation was restored",
+                    );
                     expectNoStaging(fixture, ["noulint"]);
                 } else {
                     expect(existsSync(fixture.destination)).toBe(false);
-                    expect(result.stderr).toContain("new installation was removed");
+                    expect(result.stderr).toContain(
+                        "new installation was removed",
+                    );
                     expectNoStaging(fixture, []);
                 }
             });
@@ -493,22 +581,24 @@ test("SIGTERM during installed --version restores the previous executable", () =
             fixture,
             "noulint-linux-x64",
             TAG.slice(1),
-            'case "$0" in */noulint) IFS= read -r installer_pid < "$FIXTURE_INSTALLER_PID"; kill -TERM "$installer_pid" ;; esac\n',
+            `case "$0" in */noulint) IFS= read -r installer_pid < ${shellQuote(fixture.installerPid)}; kill -TERM "$installer_pid" ;; esac\n`,
         );
         mkdirSync(fixture.installDir, { recursive: true });
         writeFileSync(fixture.destination, "previous installation\n");
-        writeTool(
-            join(fixture.tools, "mv"),
-            `#!/bin/sh
+        const result = install(fixture, {
+            tools: {
+                mv: `#!/bin/sh
 ${systemMv()} "$@" || exit $?
-if [ "$1" = -f ] && [ "$3" = "$FIXTURE_DESTINATION" ]; then
-    case "$2" in */noulint-linux-x64) printf '%s\\n' "$PPID" > "$FIXTURE_INSTALLER_PID" ;; esac
+if [ "$1" = -f ] && [ "$3" = ${shellQuote(fixture.destination)} ]; then
+    case "$2" in */noulint-linux-x64) printf '%s\\n' "$PPID" > ${shellQuote(fixture.installerPid)} ;; esac
 fi
 `,
-        );
-        const result = install(fixture);
+            },
+        });
         expect(result.status).toBe(143);
-        expect(readFileSync(fixture.versionLog, "utf8").trim().split("\n")).toEqual([
+        expect(
+            readFileSync(fixture.versionLog, "utf8").trim().split("\n"),
+        ).toEqual([
             expect.stringContaining("/.noulint-install."),
             fixture.destination,
         ]);
@@ -525,8 +615,9 @@ test("a failed swap leaves the previous binary and cleans the stage", () => {
         publish(fixture, "noulint-linux-x64");
         mkdirSync(fixture.installDir, { recursive: true });
         writeFileSync(fixture.destination, "previous installation\n");
-        writeTool(join(fixture.tools, "mv"), "#!/bin/sh\nexit 7\n");
-        const result = install(fixture);
+        const result = install(fixture, {
+            tools: { mv: "#!/bin/sh\nexit 7\n" },
+        });
         expect(result.status).toBe(1);
         expect(result.stderr).toContain("Could not install");
         expect(readFileSync(fixture.destination, "utf8")).toBe(
@@ -546,24 +637,31 @@ test("rollback failure retains the previous binary in its stage without hiding t
         );
         mkdirSync(fixture.installDir, { recursive: true });
         writeFileSync(fixture.destination, "previous installation\n");
-        writeTool(
-            join(fixture.tools, "mv"),
-            `#!/bin/sh
+        const result = install(fixture, {
+            tools: {
+                mv: `#!/bin/sh
 case "$2" in */previous-noulint) exit 7 ;; esac
 exec ${systemMv()} "$@"
 `,
-        );
-        const result = install(fixture);
+            },
+        });
         expect(result.status).toBe(1);
-        expect(result.stderr).toContain("Installed noulint-linux-x64 failed --version");
-        expect(result.stderr).toContain("rollback failed; previous executable is retained at");
+        expect(result.stderr).toContain(
+            "Installed noulint-linux-x64 failed --version",
+        );
+        expect(result.stderr).toContain(
+            "rollback failed; previous executable is retained at",
+        );
         const stage = readdirSync(fixture.installDir).find((name) =>
             name.startsWith(".noulint-install."),
         );
         expect(stage).toBeDefined();
-        expect(readFileSync(join(fixture.installDir, stage!, "previous-noulint"), "utf8")).toBe(
-            "previous installation\n",
-        );
+        expect(
+            readFileSync(
+                join(fixture.installDir, stage ?? "", "previous-noulint"),
+                "utf8",
+            ),
+        ).toBe("previous installation\n");
     });
 });
 
@@ -575,7 +673,9 @@ test("a nonzero version smoke test leaves the old executable in place", () => {
         const result = install(fixture);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("failed --version");
-        expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
+        expect(readFileSync(fixture.destination, "utf8")).toBe(
+            "previous installation\n",
+        );
         expectNoStaging(fixture, ["noulint"]);
     });
 });
@@ -588,7 +688,9 @@ test("a mismatched version smoke test leaves the old executable in place", () =>
         const result = install(fixture);
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain("reported version");
-        expect(readFileSync(fixture.destination, "utf8")).toBe("previous installation\n");
+        expect(readFileSync(fixture.destination, "utf8")).toBe(
+            "previous installation\n",
+        );
         expectNoStaging(fixture, ["noulint"]);
     });
 });

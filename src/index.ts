@@ -1,7 +1,11 @@
-export type { ReviewOptions, ReviewSourceName } from "./review.ts";
 export {
     collectGitDiffReviewInput,
     collectProjectReviewInput,
     resolveGitRoot,
     runReview,
-} from "./review.ts";
+} from "@/src/review/review.ts";
+export type { ClefModel, ReviewProvider } from "@/src/type/api/config.ts";
+export type {
+    ReviewOptions,
+    ReviewSourceName,
+} from "@/src/type/review/source.ts";

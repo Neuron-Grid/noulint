@@ -1,36 +1,38 @@
 {
-  "name": "noulint",
-  "version": "0.1.0",
-  "description": "TypeSafe AI semantic design review CLI for Git diffs and project source",
-  "module": "src/index.ts",
-  "type": "module",
-  "private": false,
-  "license": "Apache-2.0",
-  "bin": {
-    "noulint": "./src/cli.ts"
-  },
-  "files": [
-    "src",
-    "README.md"
-  ],
-  "engines": {
-    "bun": ">=1.4.0"
-  },
-  "devDependencies": {
-    "@types/bun": "latest",
-    "typescript": "^7.0.2"
-  },
-  "dependencies": {
-    "@typesafe-ai/sdk": "^0.6.0",
-    "tsx": "^4.23.15"
-  },
-  "scripts": {
-    "review": "bun --no-env-file src/cli.ts",
-    "audit": "bun --no-env-file src/cli.ts --project",
-    "build": "bun --no-env-file scripts/build.ts",
-    "build:release": "bun --no-env-file scripts/build.ts --all",
-    "checksums": "bun --no-env-file scripts/checksums.ts",
-    "test": "bun --no-env-file test",
-    "typecheck": "tsc --noEmit"
-  }
+    "name": "noulint",
+    "version": "0.1.0",
+    "description": "TypeSafe AI semantic design review CLI for Git diffs and project source",
+    "module": "src/index.ts",
+    "type": "module",
+    "private": false,
+    "license": "Apache-2.0",
+    "bin": {
+        "noulint": "./src/cli/cli.ts"
+    },
+    "files": [
+        "src",
+        "README.md",
+        "tsconfig.json"
+    ],
+    "engines": {
+        "bun": ">=1.4.0"
+    },
+    "devDependencies": {
+        "@biomejs/biome": "2.5.14",
+        "@types/bun": "latest",
+        "typescript": "^7.0.2"
+    },
+    "dependencies": {
+        "@typesafe-ai/sdk": "^0.6.0",
+        "tsx": "^4.23.15"
+    },
+    "scripts": {
+        "review": "bun --no-env-file src/cli/cli.ts",
+        "audit": "bun --no-env-file src/cli/cli.ts --project",
+        "build": "bun --no-env-file scripts/build.ts",
+        "build:release": "bun --no-env-file scripts/build.ts --all",
+        "checksums": "bun --no-env-file scripts/checksums.ts",
+        "test": "bun --no-env-file test",
+        "typecheck": "tsc --noEmit"
+    }
 }

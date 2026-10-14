@@ -1,0 +1,245 @@
+import { resolveGitRoot } from "@/src/git/repository.ts";
+import {
+    buildSourceContext,
+    collectReviewableFiles,
+    readWorkingTreeFile,
+} from "@/src/review/files.ts";
+import { isGeneratedPath, isSensitivePath } from "@/src/review/path-policy.ts";
+import {
+    createReviewSourceSnapshot,
+    freezeReviewInput,
+    hashSnapshotValue,
+} from "@/src/review/snapshot.ts";
+import {
+    assertIndexUnchanged,
+    assertSourcesUnchanged,
+    type CollectionPass,
+    closeCollectionPass,
+    openCollectionPass,
+    type SourceStrategy,
+    withoutIgnored,
+} from "@/src/review/source/collection-pass.ts";
+import { snapshotExclusions } from "@/src/review/source/exclusions.ts";
+import {
+    captureGitIndex,
+    collectUnanchoredDiffPaths,
+    indexFileReader,
+} from "@/src/review/source/git.ts";
+import {
+    directoriesFor,
+    identityCaptureFor,
+} from "@/src/review/source/path-states.ts";
+import { sourceStrategies } from "@/src/review/source/strategies.ts";
+import type { SourcePaths } from "@/src/type/git.ts";
+import type {
+    ReviewInput,
+    ReviewInputCollectionOptions,
+    ReviewSourceName,
+} from "@/src/type/review/source.ts";
+
+export { resolveGitRoot } from "@/src/git/repository.ts";
+export { assertReviewSnapshotUnchanged } from "@/src/review/snapshot.ts";
+export type {
+    ReviewFileContext,
+    ReviewInput,
+    ReviewLabels,
+    ReviewSnapshotExclusion,
+    ReviewSourceName,
+    ReviewSourceSnapshot,
+    SkippedReviewFile,
+} from "@/src/type/review/source.ts";
+
+type ReviewableFiles = ReturnType<typeof collectReviewableFiles>;
+
+/** Selects review paths and rejects sensitive diff paths before any content is read. */
+const reviewTargetPaths = (source: ReviewSourceName, paths: SourcePaths) => {
+    const changedPaths = withoutIgnored(paths.changedPaths, paths.ignoredPaths);
+    if (source !== "project" && changedPaths.some(isSensitivePath)) {
+        throw new Error(
+            "Sensitive paths are present in the review diff; no source was sent. Remove them from the diff or explicitly exclude them with Git ignore rules.",
+        );
+    }
+    return {
+        changedPaths,
+        contextPaths: withoutIgnored(paths.contextPaths, paths.ignoredPaths),
+    };
+};
+
+/** Reads context files from the index or working tree, binding identities when required. */
+const readReviewableFiles = (
+    root: string,
+    source: ReviewSourceName,
+    contextPaths: readonly string[],
+    pass: CollectionPass,
+    completeContext: boolean,
+) => {
+    const captureIdentity =
+        completeContext || source === "staged"
+            ? identityCaptureFor(source, pass.index, pass.pathStates)
+            : undefined;
+    return collectReviewableFiles(contextPaths, root, {
+        readFile:
+            source === "staged"
+                ? indexFileReader(pass.index)
+                : readWorkingTreeFile,
+        isGeneratedPath,
+        isSensitivePath,
+        ...(captureIdentity === undefined ? {} : { captureIdentity }),
+    });
+};
+
+/** Records which diff paths cannot be mapped to source lines; complete context uses Git's built-in diff. */
+const locationMetadataFor = (
+    root: string,
+    source: ReviewSourceName,
+    changedPaths: readonly string[],
+    options: ReviewInputCollectionOptions,
+) => {
+    const captureDiffLocations =
+        source !== "project" &&
+        options.details !== undefined &&
+        options.details !== 0;
+    if (!captureDiffLocations) return {};
+    return {
+        unanchoredDiffPaths:
+            options.completeContext === true
+                ? []
+                : collectUnanchoredDiffPaths(
+                      root,
+                      changedPaths,
+                      options.gitExternalDiff,
+                  ),
+    };
+};
+
+/** Builds immutable source evidence from the opening pass and the files it read. */
+const snapshotFor = (
+    input: ReviewInput,
+    pass: CollectionPass,
+    reviewable: ReviewableFiles,
+) =>
+    createReviewSourceSnapshot(input, {
+        expectedSources: pass.inventory.expectedSources,
+        exclusions: snapshotExclusions(
+            input.source,
+            pass.inventory,
+            reviewable,
+            pass.pathStates,
+        ),
+        files: reviewable.files.map((file) => ({
+            path: file.path,
+            contentHash: hashSnapshotValue(file.content),
+            ...(file.identity === undefined ? {} : { identity: file.identity }),
+        })),
+        directories: directoriesFor(
+            input.source,
+            pass.pathStates,
+            pass.rootIdentity,
+        ),
+        ...(pass.index === undefined
+            ? {}
+            : {
+                  indexTreeHash: pass.index.treeHash,
+                  indexFileIdentity: pass.index.fileIdentity,
+              }),
+    });
+
+/** Reads one pass's review target: context files, diff provenance, and the diff text. */
+const observeReviewTarget = (
+    root: string,
+    source: ReviewSourceName,
+    strategy: SourceStrategy,
+    pass: CollectionPass,
+    options: ReviewInputCollectionOptions,
+) => {
+    const completeContext = options.completeContext === true;
+    const { changedPaths, contextPaths } = reviewTargetPaths(
+        source,
+        pass.inventory.paths,
+    );
+    const reviewable = readReviewableFiles(
+        root,
+        source,
+        contextPaths,
+        pass,
+        completeContext,
+    );
+    const locationMetadata = locationMetadataFor(
+        root,
+        source,
+        changedPaths,
+        options,
+    );
+    const diff = strategy.readDiff(
+        root,
+        changedPaths,
+        pass.inventory.paths.ignoredPaths,
+        { strictUtf8: completeContext },
+    );
+    return { changedPaths, reviewable, locationMetadata, diff };
+};
+
+/** Assembles provider-neutral review input from an observed target without further I/O. */
+const reviewInputFrom = (
+    source: ReviewSourceName,
+    strategy: SourceStrategy,
+    observed: ReturnType<typeof observeReviewTarget>,
+    completeContext: boolean,
+): ReviewInput => ({
+    source,
+    labels: strategy.labels,
+    changedPaths: observed.changedPaths,
+    reviewablePaths: observed.reviewable.files.map((file) => file.path),
+    diff: observed.diff,
+    ...observed.locationMetadata,
+    sourceContext: buildSourceContext(
+        observed.reviewable.files,
+        completeContext ? null : strategy.sourceContextLimits,
+        { strictUtf8: completeContext },
+    ),
+    skippedSensitive: observed.reviewable.skippedSensitive,
+    skippedGenerated: observed.reviewable.skippedGenerated,
+    skippedUnsupported: observed.reviewable.skippedUnsupported,
+});
+
+/**
+ * Collects one input snapshot. Complete context brackets every read with a second
+ * pass and attaches immutable source metadata; any observed change is rejected.
+ */
+export const collectReviewInput = (
+    cwd: string,
+    source: ReviewSourceName,
+    options: ReviewInputCollectionOptions = {},
+) => {
+    const root = resolveGitRoot(cwd);
+    const strategy = sourceStrategies[source];
+    const completeContext = options.completeContext === true;
+    const before = openCollectionPass(root, source, strategy, completeContext);
+    const observed = observeReviewTarget(
+        root,
+        source,
+        strategy,
+        before,
+        options,
+    );
+    const input = reviewInputFrom(source, strategy, observed, completeContext);
+    if (!completeContext) {
+        if (before.index !== undefined)
+            assertIndexUnchanged(before.index, captureGitIndex(root));
+        return input;
+    }
+    assertSourcesUnchanged(
+        { pass: before, diff: input.diff },
+        closeCollectionPass(root, source, strategy),
+    );
+    return freezeReviewInput({
+        ...input,
+        snapshot: snapshotFor(input, before, observed.reviewable),
+    });
+};
+
+export const collectGitDiffReviewInput = (cwd: string): ReviewInput =>
+    collectReviewInput(cwd, "diff");
+
+export const collectProjectReviewInput = (cwd: string): ReviewInput =>
+    collectReviewInput(cwd, "project");

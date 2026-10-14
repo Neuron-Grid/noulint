@@ -3,17 +3,18 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import packageMetadata from "../package.json" with { type: "json" };
-import { main } from "../src/cli.ts";
-import { createCliRunner } from "./cli-test-helpers.ts";
+import packageMetadata from "@/package.json" with { type: "json" };
+import { main } from "@/src/cli/cli.ts";
+import type { ReviewOptions } from "@/src/review/review.ts";
 import {
-    runGit,
-    withTemporaryRepository,
-} from "./git-test-helpers.ts";
+    createCliRunner,
+    withoutApiCredentials,
+} from "@/test/cli-test-helpers.ts";
+import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
 const runCli = createCliRunner({
-    environment: process.env,
+    environment: { PATH: process.env["PATH"] ?? "" },
     executable: process.execPath,
     projectRoot: PROJECT_ROOT,
 });
@@ -72,6 +73,7 @@ test("CLI selects diff, staged, project, and working-tree alias modes", async ()
                             receivedSources.push(options.source);
                             return { status: "PASS", exitCode: 0 };
                         },
+                        {},
                     ),
             ),
         ),
@@ -112,23 +114,182 @@ test("help and version succeed without Git, an API key, or .env loading", () => 
     }
 });
 
-test("CLI reads and trims TYPESAFE_API_KEY from the process environment", async () => {
-    let receivedApiKey: string | undefined;
-    const environment = { TYPESAFE_API_KEY: "  test-api-key  " };
-    const outcome = await withTemporaryRepository((cwd) =>
-        main(
-            ["--cwd", cwd],
-            PROJECT_ROOT,
-            async (options) => {
-                receivedApiKey = options.apiKey;
-                return { status: "PASS", exitCode: 0 };
+test("CLI forwards details only when the option was supplied", async () => {
+    const received: Array<{
+        source: ReviewOptions["source"];
+        hasDetails: boolean;
+        details: ReviewOptions["details"];
+    }> = [];
+
+    const outcomes = await withTemporaryRepository((cwd) =>
+        Promise.all(
+            [
+                ["--cwd", cwd],
+                ["--cwd", cwd, "--details", "3"],
+                ["--project", "--cwd", cwd, "--details=all"],
+                ["--staged", "--cwd", cwd, "--details", "0"],
+            ].map((args) =>
+                main(
+                    args,
+                    PROJECT_ROOT,
+                    async (options) => {
+                        received.push({
+                            source: options.source,
+                            hasDetails: Object.hasOwn(options, "details"),
+                            details: options.details,
+                        });
+                        return { status: "PASS", exitCode: 0 };
+                    },
+                    {},
+                ),
+            ),
+        ),
+    );
+    expect(outcomes.map(({ exitCode }) => exitCode)).toEqual([0, 0, 0, 0]);
+
+    expect(received).toEqual([
+        { source: "diff", hasDetails: false, details: undefined },
+        { source: "diff", hasDetails: true, details: 3 },
+        { source: "project", hasDetails: true, details: "all" },
+        { source: "staged", hasDetails: true, details: 0 },
+    ]);
+});
+
+test("CLI selects the key environment variable from the endpoint configuration", async () => {
+    const receivedConfigurations: Array<{
+        apiKey: string | undefined;
+        apiKeyEnvironmentVariable: string | undefined;
+        apiUrl: string | undefined;
+    }> = [];
+    const configurations = [
+        {
+            environment: { TYPESAFE_API_KEY: "  default-api-key  " },
+            expected: {
+                apiKey: "default-api-key",
+                apiKeyEnvironmentVariable: "TYPESAFE_API_KEY",
+                apiUrl: "https://api.typesafe.ai",
             },
-            environment,
+        },
+        {
+            environment: {
+                NOULINT_API_URL: "https://proxy.example/review/",
+                NOULINT_API_KEY: "  custom-api-key  ",
+                TYPESAFE_API_KEY: "must-not-be-used",
+            },
+            expected: {
+                apiKey: "custom-api-key",
+                apiKeyEnvironmentVariable: "NOULINT_API_KEY",
+                apiUrl: "https://proxy.example/review",
+            },
+        },
+        {
+            environment: {
+                NOULINT_API_URL: "https://proxy.example/review",
+                TYPESAFE_API_KEY: "must-not-fall-back",
+            },
+            expected: {
+                apiKey: undefined,
+                apiKeyEnvironmentVariable: "NOULINT_API_KEY",
+                apiUrl: "https://proxy.example/review",
+            },
+        },
+    ];
+
+    const outcomes = await withTemporaryRepository((cwd) =>
+        Promise.all(
+            configurations.map(({ environment }) =>
+                main(
+                    ["--cwd", cwd],
+                    PROJECT_ROOT,
+                    async (options) => {
+                        receivedConfigurations.push({
+                            apiKey: options.apiKey,
+                            apiKeyEnvironmentVariable:
+                                options.apiKeyEnvironmentVariable,
+                            apiUrl: options.apiUrl,
+                        });
+                        return { status: "PASS", exitCode: 0 };
+                    },
+                    environment,
+                ),
+            ),
         ),
     );
 
-    expect(outcome.exitCode).toBe(0);
-    expect(receivedApiKey).toBe("test-api-key");
+    expect(outcomes.map((outcome) => outcome.exitCode)).toEqual([0, 0, 0]);
+    expect(receivedConfigurations).toEqual(
+        configurations.map(({ expected }) => expected),
+    );
+});
+
+test("CLI rejects orphan custom keys and invalid endpoint URLs safely", async () => {
+    const invalidConfigurations = [
+        {
+            environment: {
+                NOULINT_API_KEY: "orphan-key-secret",
+                TYPESAFE_API_KEY: "default-key-secret",
+            },
+            expectedMessage:
+                "Invalid API configuration. NOULINT_API_KEY requires NOULINT_API_URL.",
+            secret: "orphan-key-secret",
+        },
+        {
+            environment: { NOULINT_API_URL: "" },
+            expectedMessage:
+                "Invalid NOULINT_API_URL. Use an absolute HTTPS URL without credentials, query, or fragment.",
+            secret: "",
+        },
+        {
+            environment: {
+                NOULINT_API_URL: "https://user:unsafe-url-secret@proxy.example",
+            },
+            expectedMessage:
+                "Invalid NOULINT_API_URL. Use an absolute HTTPS URL without credentials, query, or fragment.",
+            secret: "unsafe-url-secret",
+        },
+    ];
+    let reviewCalls = 0;
+    const review = async () => {
+        reviewCalls += 1;
+        return { status: "PASS", exitCode: 0 } as const;
+    };
+
+    const outcomes = await withTemporaryRepository((cwd) =>
+        Promise.all(
+            invalidConfigurations.map(({ environment }) =>
+                main(["--cwd", cwd], PROJECT_ROOT, review, environment),
+            ),
+        ),
+    );
+
+    for (const [index, outcome] of outcomes.entries()) {
+        const invalidConfiguration = invalidConfigurations[index];
+        if (invalidConfiguration === undefined) {
+            throw new Error("Missing expected API configuration.");
+        }
+
+        expect(outcome.status).toBe("ERROR");
+        expect(outcome.exitCode).toBe(2);
+        if (outcome.status !== "ERROR") {
+            throw new Error("Expected API configuration to fail.");
+        }
+        expect(outcome.message).toBe(invalidConfiguration.expectedMessage);
+        if (invalidConfiguration.secret) {
+            expect(outcome.message).not.toContain(invalidConfiguration.secret);
+        }
+    }
+    expect(reviewCalls).toBe(0);
+});
+
+test("CLI test runners remove inherited API credentials", () => {
+    expect(
+        withoutApiCredentials({
+            PATH: "/usr/bin",
+            TYPESAFE_API_KEY: "inherited-default-secret",
+            NOULINT_API_URL: "https://inherited.example/",
+            NOULINT_API_KEY: "inherited-custom-secret",
+        }),
+    ).toEqual({ PATH: "/usr/bin" });
 });
 
 test("missing, blank, and .env-only API keys fail a required review safely", () => {
@@ -179,4 +340,3 @@ test("a nonexistent target path is not misreported as missing Git", () => {
         rmSync(parent, { recursive: true, force: true });
     }
 });
-

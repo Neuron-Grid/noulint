@@ -1,0 +1,120 @@
+import {
+    requireProviderCredentials,
+    resolveReviewProvider,
+} from "@/src/config/api-config.ts";
+import type { Fetch, ReviewClientOptions } from "@/src/type/review/request.ts";
+import type {
+    ModelCapabilities,
+    SystemOneModelDefinition,
+    SystemOneModelId,
+    SystemOneProvider,
+    SystemOneProviderId,
+    SystemOneProviderModelBinding,
+} from "@/src/type/review/system-one.ts";
+import { createCloudflareSystemOneProvider } from "./providers/cloudflare-clef.ts";
+import {
+    getModelCapabilities,
+    resolveSystemOneBinding,
+    SYSTEM_ONE_MODEL_DEFINITIONS,
+    SYSTEM_ONE_PROVIDER_DEFINITIONS,
+    SYSTEM_ONE_PROVIDER_MODEL_BINDINGS,
+} from "./providers/system-one/catalog.ts";
+import { createTypeSafeSystemOneProvider } from "./providers/typesafe.ts";
+
+export {
+    getModelCapabilities,
+    resolveSystemOneBinding,
+    SYSTEM_ONE_MODEL_DEFINITIONS,
+    SYSTEM_ONE_PROVIDER_DEFINITIONS,
+    SYSTEM_ONE_PROVIDER_MODEL_BINDINGS,
+};
+
+/** Resolves a registered System One model definition or rejects an unknown model.
+ * @param modelId Canonical model identifier from the registry.
+ */
+export const resolveSystemOneModel = (modelId: string) => {
+    const definition = Object.values(SYSTEM_ONE_MODEL_DEFINITIONS).find(
+        (model) => model.modelId === modelId,
+    );
+    if (definition === undefined)
+        throw new Error("Unsupported System One model.");
+    return definition;
+};
+
+type CredentialedProvider = ReturnType<typeof requireProviderCredentials>;
+type CredentialedProviderOf<Id extends SystemOneProviderId> = Extract<
+    CredentialedProvider,
+    { name: Id }
+>;
+
+/** How one provider's credentialed options select a model and create its adapter. */
+type ProviderAdapter<Id extends SystemOneProviderId> = {
+    modelId: (resolved: CredentialedProviderOf<Id>) => SystemOneModelId;
+    create: (
+        resolved: CredentialedProviderOf<Id>,
+        binding: SystemOneProviderModelBinding,
+        fetch: Fetch | undefined,
+    ) => SystemOneProvider;
+};
+
+/** Registered adapters; adding a provider adds one entry here, not a selection branch. */
+const PROVIDER_ADAPTERS: {
+    [Id in SystemOneProviderId]: ProviderAdapter<Id>;
+} = {
+    typesafe: {
+        modelId: () => "jev",
+        create: (resolved, binding, fetch) =>
+            createTypeSafeSystemOneProvider({
+                apiKey: resolved.apiKey,
+                apiUrl: resolved.apiUrl,
+                binding,
+                ...(fetch === undefined ? {} : { fetch }),
+            }),
+    },
+    cloudflare: {
+        modelId: (resolved) => resolved.model,
+        create: (resolved, binding, fetch) =>
+            createCloudflareSystemOneProvider({
+                accountId: resolved.accountId,
+                apiToken: resolved.apiToken,
+                model: resolved.model,
+                binding,
+                ...(fetch === undefined ? {} : { fetch }),
+            }),
+    },
+};
+
+const selectionWith = <Id extends SystemOneProviderId>(
+    providerId: Id,
+    resolved: CredentialedProviderOf<Id>,
+    fetch: Fetch | undefined,
+) => {
+    const adapter: ProviderAdapter<Id> = PROVIDER_ADAPTERS[providerId];
+    const modelId = adapter.modelId(resolved);
+    const modelDefinition: SystemOneModelDefinition =
+        resolveSystemOneModel(modelId);
+    const binding = resolveSystemOneBinding(modelId, { providerId });
+    const capabilities: ModelCapabilities = binding.capabilities;
+    return {
+        providerId: providerId satisfies SystemOneProviderId,
+        modelId,
+        modelDefinition,
+        binding,
+        capabilities,
+        provider: adapter.create(resolved, binding, fetch),
+    };
+};
+
+/** Resolves credentials, model identity, binding, capability profile, and adapter from review options.
+ * @param options Existing review client credentials and optional fetch transport.
+ */
+export const resolveSystemOneSelection = (options: ReviewClientOptions) => {
+    const resolved = requireProviderCredentials(resolveReviewProvider(options));
+    return selectionWith(resolved.name, resolved, options.fetch);
+};
+
+/** Creates the canonical evaluator for the selected System One provider/model binding.
+ * @param options Existing review client credentials and optional fetch transport.
+ */
+export const createSystemOneProvider = (options: ReviewClientOptions) =>
+    resolveSystemOneSelection(options).provider;

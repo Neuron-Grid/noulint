@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
     existsSync,
+    mkdirSync,
     mkdtempSync,
+    readdirSync,
     readFileSync,
     rmSync,
     writeFileSync,
@@ -9,25 +11,43 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { main as buildMain } from "@/scripts/build.ts";
+import { main as checksumsMain } from "@/scripts/checksums.ts";
 import {
     RELEASE_ARTIFACTS,
     releaseArtifactPath,
-} from "../scripts/release-artifacts.ts";
-import { removeStaleReleaseOutputs } from "../scripts/release-build-filesystem.ts";
+} from "@/scripts/release/artifacts.ts";
 import {
     executeReleaseBuild,
     type ReleaseBuildSpawnRequest,
-} from "../scripts/release-build.ts";
-import { releaseChecksumFilesystem } from "../scripts/release-checksum-filesystem.ts";
+} from "@/scripts/release/build.ts";
+import {
+    releaseBuildFilesystem,
+    removeStaleReleaseOutputs,
+} from "@/scripts/release/build-filesystem.ts";
+import { releaseChecksumFilesystem } from "@/scripts/release/checksum-filesystem.ts";
 import {
     calculateReleaseArtifactChecksums,
     createReleaseChecksumOutputs,
     formatReleaseArtifactChecksum,
-} from "../scripts/release-checksums.ts";
-import { selectRequestedReleaseArtifacts } from "../scripts/release-target-selection.ts";
+    type ReleaseChecksumOutput,
+} from "@/scripts/release/checksums.ts";
+import { selectRequestedReleaseArtifacts } from "@/scripts/release/target-selection.ts";
+
+function withTempDirectory(prefix: string, run: (directory: string) => void) {
+    const directory = mkdtempSync(join(tmpdir(), prefix));
+
+    try {
+        run(directory);
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+}
 
 test("release targets select four supported platforms, including native Linux AArch64", () => {
-    expect(RELEASE_ARTIFACTS.map(({ target, outputName }) => [target, outputName])).toEqual([
+    expect(
+        RELEASE_ARTIFACTS.map(({ target, outputName }) => [target, outputName]),
+    ).toEqual([
         ["bun-darwin-arm64", "noulint-darwin-arm64"],
         ["bun-linux-arm64", "noulint-linux-arm64"],
         ["bun-linux-x64", "noulint-linux-x64"],
@@ -86,7 +106,7 @@ test("Linux AArch64 builds use the existing isolated Bun compile flags", () => {
                 "--no-compile-autoload-bunfig",
                 "--no-compile-autoload-tsconfig",
                 "--no-compile-autoload-package-json",
-                "./src/cli.ts",
+                "./src/cli/cli.ts",
                 "--outfile",
                 "/repo/dist/noulint-linux-arm64",
             ],
@@ -103,10 +123,121 @@ test("Linux AArch64 builds use the existing isolated Bun compile flags", () => {
     ).toThrow("Build failed for bun-linux-arm64 (exit 7).");
 });
 
-test("build cleanup removes stale current and retired outputs but preserves unrelated files", () => {
-    const directory = mkdtempSync(join(tmpdir(), "noulint-release-test-"));
+test("release entrypoints can be imported without process or filesystem effects", () => {
+    withTempDirectory("noulint-release-import-", (cwd) => {
+        const code = ["build.ts", "checksums.ts"]
+            .map(
+                (name) =>
+                    `import ${JSON.stringify(join(import.meta.dir, "..", "scripts", name))};`,
+            )
+            .join("\n");
+        const result = Bun.spawnSync(
+            [process.execPath, "--no-env-file", "-e", code],
+            { cwd, stdout: "pipe", stderr: "pipe" },
+        );
 
-    try {
+        expect(result.exitCode).toBe(0);
+        expect(new TextDecoder().decode(result.stderr)).toBe("");
+        expect(readdirSync(cwd)).toEqual([]);
+    });
+});
+
+test("build entrypoint uses the supplied working directory, host, and runtime", () => {
+    withTempDirectory("noulint-build-entrypoint-", (cwd) => {
+        const requests: ReleaseBuildSpawnRequest[] = [];
+        buildMain({
+            args: [],
+            platform: "linux",
+            arch: "arm64",
+            cwd,
+            runtimePath: "/fixture-bun",
+            filesystem: releaseBuildFilesystem,
+            spawnSync: (request) => {
+                requests.push(request);
+                return { exitCode: 0 };
+            },
+        });
+
+        expect(existsSync(join(cwd, "dist"))).toBe(true);
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.cwd).toBe(cwd);
+        expect(requests[0]?.cmd[0]).toBe("/fixture-bun");
+        expect(requests[0]?.cmd).toContain("--target=bun-linux-arm64");
+        expect(requests[0]?.cmd.slice(-2)).toEqual([
+            "--outfile",
+            join(cwd, "dist", "noulint-linux-arm64"),
+        ]);
+    });
+});
+
+test("build entrypoint rejects invalid targets before creating output files", () => {
+    withTempDirectory("noulint-invalid-build-", (cwd) => {
+        expect(() =>
+            buildMain({
+                args: ["invalid-target"],
+                platform: "linux",
+                arch: "arm64",
+                cwd,
+                runtimePath: "/fixture-bun",
+                filesystem: releaseBuildFilesystem,
+                spawnSync: () => {
+                    throw new Error(
+                        "Invalid builds must not spawn a compiler.",
+                    );
+                },
+            }),
+        ).toThrow("Unknown target: invalid-target.");
+        expect(readdirSync(cwd)).toEqual([]);
+    });
+});
+
+test("checksum entrypoint uses the supplied filesystem and working directory", () => {
+    withTempDirectory("noulint-checksums-inputs-", (cwd) => {
+        const directory = join(cwd, "dist");
+        const file = {
+            artifact: RELEASE_ARTIFACTS[0],
+            path: join(directory, "noulint-darwin-arm64"),
+        };
+        const written: ReleaseChecksumOutput[] = [];
+        checksumsMain(cwd, {
+            discoverArtifactFiles: (requestedDirectory) => {
+                expect(requestedDirectory).toBe(directory);
+                return [file];
+            },
+            readArtifactContents: (files) => {
+                expect(files).toEqual([file]);
+                return [{ ...file, bytes: Buffer.from("abc") }];
+            },
+            writeChecksumOutputs: (outputs) => {
+                written.push(...outputs);
+            },
+        });
+
+        const checksumLine =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  noulint-darwin-arm64\n";
+        expect(written).toEqual([
+            {
+                path: join(directory, "noulint-darwin-arm64.sha256"),
+                contents: checksumLine,
+            },
+            { path: join(directory, "SHA256SUMS"), contents: checksumLine },
+        ]);
+    });
+});
+
+test("checksum entrypoint rejects an empty release directory without writing checksums", () => {
+    withTempDirectory("noulint-empty-checksums-", (cwd) => {
+        const directory = join(cwd, "dist");
+        mkdirSync(directory);
+        expect(() => checksumsMain(cwd, releaseChecksumFilesystem)).toThrow(
+            "No Noulint release artifacts found in dist.",
+        );
+        expect(readdirSync(directory)).toEqual([]);
+    });
+});
+
+test("build cleanup removes stale current and retired outputs but preserves unrelated files", () => {
+    withTempDirectory("noulint-release-test-", (directory) => {
         const names = [
             ...RELEASE_ARTIFACTS.flatMap(({ outputName }) => [
                 outputName,
@@ -125,18 +256,12 @@ test("build cleanup removes stale current and retired outputs but preserves unre
         for (const name of names) {
             expect(existsSync(join(directory, name))).toBe(false);
         }
-        expect(readFileSync(join(directory, "keep.txt"), "utf8")).toBe(
-            "stale",
-        );
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
+        expect(readFileSync(join(directory, "keep.txt"), "utf8")).toBe("stale");
+    });
 });
 
 test("checksums produce four sidecars and a manifest from final artifact bytes", () => {
-    const directory = mkdtempSync(join(tmpdir(), "noulint-release-test-"));
-
-    try {
+    withTempDirectory("noulint-release-test-", (directory) => {
         for (const artifact of RELEASE_ARTIFACTS) {
             writeFileSync(
                 releaseArtifactPath(directory, artifact),
@@ -145,7 +270,8 @@ test("checksums produce four sidecars and a manifest from final artifact bytes",
         }
         writeFileSync(join(directory, "noulint-darwin-x64"), "retired");
 
-        const files = releaseChecksumFilesystem.discoverArtifactFiles(directory);
+        const files =
+            releaseChecksumFilesystem.discoverArtifactFiles(directory);
         expect(files.map(({ artifact }) => artifact.outputName)).toEqual(
             RELEASE_ARTIFACTS.map(({ outputName }) => outputName),
         );
@@ -153,8 +279,9 @@ test("checksums produce four sidecars and a manifest from final artifact bytes",
             releaseChecksumFilesystem.readArtifactContents(files),
         );
         expect(
-            checksums.find(({ artifact }) => artifact.target === "bun-linux-arm64")
-                ?.sha256,
+            checksums.find(
+                ({ artifact }) => artifact.target === "bun-linux-arm64",
+            )?.sha256,
         ).toBe(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
         );
@@ -174,9 +301,37 @@ test("checksums produce four sidecars and a manifest from final artifact bytes",
         expect(existsSync(join(directory, "noulint-darwin-x64.sha256"))).toBe(
             false,
         );
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
+    });
+});
+
+test("checksum entrypoint reads and writes dist under its working directory", () => {
+    withTempDirectory("noulint-checksums-entrypoint-", (cwd) => {
+        const directory = join(cwd, "dist");
+        mkdirSync(directory);
+        writeFileSync(join(directory, "noulint-darwin-arm64"), "abc");
+
+        const result = Bun.spawnSync(
+            [
+                process.execPath,
+                "--no-env-file",
+                join(import.meta.dir, "..", "scripts", "checksums.ts"),
+            ],
+            { cwd, stdout: "pipe", stderr: "pipe" },
+        );
+
+        expect(result.exitCode).toBe(0);
+        const checksumLine =
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  noulint-darwin-arm64\n";
+        expect(
+            readFileSync(
+                join(directory, "noulint-darwin-arm64.sha256"),
+                "utf8",
+            ),
+        ).toBe(checksumLine);
+        expect(readFileSync(join(directory, "SHA256SUMS"), "utf8")).toBe(
+            checksumLine,
+        );
+    });
 });
 
 test("GitLab publishes the four binaries, their checksums, and the manifest", async () => {

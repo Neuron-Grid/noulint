@@ -12,15 +12,29 @@ type RunCliOptions = {
     environment?: NodeJS.ProcessEnv;
 };
 
-const withoutApiKey = (environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
-    const sanitized = { ...environment };
-    delete sanitized.TYPESAFE_API_KEY;
-    return sanitized;
-};
+const API_CREDENTIAL_VARIABLES: ReadonlySet<string> = new Set([
+    "TYPESAFE_API_KEY",
+    "NOULINT_API_URL",
+    "NOULINT_API_KEY",
+    "NOULINT_PROVIDER",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "CLOUDFLARE_API_TOKEN",
+    "NOULINT_CLOUDFLARE_MODEL",
+]);
+
+/** The environment without the variables that select or authenticate a provider. */
+export const withoutApiCredentials = (
+    environment: NodeJS.ProcessEnv,
+): NodeJS.ProcessEnv =>
+    Object.fromEntries(
+        Object.entries(environment).filter(
+            ([name]) => !API_CREDENTIAL_VARIABLES.has(name),
+        ),
+    );
 
 export const createCliRunner = (runtime: CliRuntime) => {
-    const cliPath = join(runtime.projectRoot, "src", "cli.ts");
-    const baseEnvironment = withoutApiKey(runtime.environment);
+    const cliPath = join(runtime.projectRoot, "src", "cli", "cli.ts");
+    const baseEnvironment = withoutApiCredentials(runtime.environment);
 
     return (args: readonly string[], options: RunCliOptions = {}) =>
         spawnSync(runtime.executable, ["--no-env-file", cliPath, ...args], {

@@ -1,6 +1,6 @@
 # Noulint
 
-Noulint is a read-only Git diff and project-source reviewer that uses the TypeSafe AI API and Jev to evaluate Functional Programming and SOLID design questions.
+Noulint is a read-only Git diff and project-source reviewer that uses the TypeSafe AI API and Jev by default to evaluate Functional Programming and SOLID design questions.
 
 A Noul value near `1.0` means stronger evidence of a violation, a value near `0.0` means stronger evidence of no violation, and a value near `0.5` means uncertainty.
 
@@ -22,7 +22,7 @@ Other OSes and CPU architectures, including Windows ARM64, are unsupported. macO
 
 ## Requirements
 
-To perform a review with the standalone executable, you need Git on `PATH` and access to the target Git repository (a local checkout or a reachable `--cwd` directory). Git is not bundled; Noulint does not enforce a minimum Git version. A review that sends content to TypeSafe AI also needs outbound network access to `https://api.typesafe.ai` and a valid `TYPESAFE_API_KEY` process environment variable. `--version` and `--help` need neither Git nor an API key. Bun and Node.js are **not** needed for the standalone executable or the installers.
+To perform a review with the standalone executable, you need Git on `PATH` and access to the target Git repository (a local checkout or a reachable `--cwd` directory). Git is not bundled; Noulint does not enforce a minimum Git version. A review that sends content also needs outbound network access to the configured API endpoint and its API key. The defaults are `https://api.typesafe.ai` and the `TYPESAFE_API_KEY` process environment variable. `--version` and `--help` need neither Git nor an API key. Bun and Node.js are **not** needed for the standalone executable or the installers.
 
 The installers additionally need access to this project's GitLab Release assets over HTTPS (and `curl` plus `shasum` on macOS, or `curl` plus `sha256sum` on Linux). Anonymous downloads require a publicly accessible Release and package assets; a private/restricted GitLab project may require a separate authenticated manual download. The installers do not request credentials.
 
@@ -79,9 +79,11 @@ For manual Windows installation, add `$env:LOCALAPPDATA\Noulint\bin` to your Use
 
 The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper may require separate release-owner signing/notarization and target-device testing before public production distribution; those steps are outside this release pipeline.
 
-## Configure the API key
+## Configure the API endpoint and key
 
-Noulint reads the key only from the `TYPESAFE_API_KEY` process environment variable. It does not accept an API key argument and the standalone build does not auto-load `.env` or `bunfig.toml`. The API endpoint is pinned to `https://api.typesafe.ai` and the model alias to `jev-latest`; environment variables cannot redirect the key or review payload to another endpoint.
+`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. The default binding is TypeSafe with the Jev `jev-latest` alias. Its binding readiness is `self-audited` (certificate readiness `ready`) after a full-repository self-audit against `jev-1.13.0`; `jev-latest` may now resolve to a different version. This is not a statement about Noulint core production approval or model accuracy. Cloudflare Clef and Clef-flash are experimental and require `--experimental-provider`. All selected providers use the same fail-closed audit checks. A complete audit certificate records audit integrity separately from provider readiness and model accuracy.
+
+By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY` and the `jev-latest` model alias. Any reported `jev-*` model is accepted, but every response in one audit must report the same model. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`. The source commands use `bun --no-env-file`; putting credentials in `.env` alone does not configure the CLI.
 
 For a safe temporary zsh input that does not place the key in shell history:
 
@@ -91,11 +93,74 @@ printf '\n'
 export TYPESAFE_API_KEY
 ```
 
-For continued use, provide `TYPESAFE_API_KEY` through an existing secret manager, CI/CD protected variable, or another environment-injection mechanism appropriate to your system. Do not commit the key or put it in command-line arguments.
+For continued use, provide the key through an existing secret manager, CI/CD protected variable, or another environment-injection mechanism appropriate to your system. Do not commit the key or put it in command-line arguments.
+
+With `NOULINT_PROVIDER=typesafe` (or no provider setting), you can choose any trusted endpoint that meets the HTTPS URL requirements and API protocol below. There is no TypeSafe-compatible endpoint allowlist. Explicitly set both of these process environment variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `NOULINT_API_URL` | HTTPS base URL, optionally including a port and a base path. |
+| `NOULINT_API_KEY` | Key for that endpoint. `TYPESAFE_API_KEY` is never used as a fallback when `NOULINT_API_URL` is set. |
+
+A nonempty `NOULINT_API_KEY` without `NOULINT_API_URL` is a configuration error. An explicitly empty or invalid URL is also an error. A missing or blank key is an error only when content needs sending.
+
+The URL must be absolute HTTPS. Credentials in the URL, queries, fragments, whitespace, control characters, backslashes, and invalid ports are rejected. Redirects are not followed, including redirects from the default endpoint. HTTPS IP literals, private-network hosts, valid custom ports, and base paths are allowed; DNS destinations are not restricted. Use only an endpoint you trust to receive both its key and the repository's code. Plain HTTP, including local HTTP development servers, is not supported.
+
+The endpoint must accept a Bearer-authenticated `POST` to `<base URL>/v1/systemone`, with `model`, `state`, and `questions`. Responses must contain exactly the requested answer IDs. Each answer must have `type: "noul"` and a finite `noul` value between 0 and 1, inclusive. The response must also include a model name starting with `jev-` and non-negative safe integers for `usage.input_tokens` and `usage.output_tokens`. Missing or invalid data yields `ERROR` (exit code `2`); Noulint does not fill in answers or metadata.
+
+Trailing slashes on the base URL are removed. Endpoints implementing this protocol need no provider-specific integration. Changing the URL and key does not translate other request or response formats. Programmatic `runReview` callers can still use `apiKey` and `apiUrl` for TypeSafe-compatible connections.
+
+### Cloudflare configuration
+
+Set these process environment variables to select Clef:
+
+| Variable | Meaning |
+| --- | --- |
+| `NOULINT_PROVIDER` | Set to `cloudflare` explicitly. |
+| `CLOUDFLARE_ACCOUNT_ID` | The account's 32-character hexadecimal ID. |
+| `CLOUDFLARE_API_TOKEN` | An API token scoped to that account with Workers AI permissions. |
+| `NOULINT_CLOUDFLARE_MODEL` | `clef` (default) or `clef-flash`; no catalog prefix. |
+
+Do not combine Cloudflare with `NOULINT_API_URL` or `NOULINT_API_KEY`, even if either is empty. An unselected `TYPESAFE_API_KEY` is ignored. TypeSafe ignores the Cloudflare settings. Account IDs and tokens are trimmed; missing or blank values are errors only for a nonempty target. Invalid nonblank IDs and invalid models fail configuration validation even when the target is empty. Help and version bypass configuration validation.
+
+Clef is experimental. Pass `--experimental-provider` to opt in. With the account ID and token already provided through the process environment:
+
+```sh
+NOULINT_PROVIDER=cloudflare noulint --project --experimental-provider
+NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --project --experimental-provider
+```
+
+For every provider, Noulint fixes a source snapshot, rule and question manifests, obligations, and context plans before evaluation. It checks request and response identities, full local byte coverage, evaluation results, aggregation, and certificate integrity. Missing, duplicate, unknown, unsupported, or over-budget states return `ERROR`; Noulint withholds normal verdicts for an incomplete audit. Empty targets still succeed without credentials or HTTP.
+
+Normal reviews send only the planned provider evaluations. They do not send separate calibration probes. Bounded retries are tracked as individual attempts. `--details` adds evaluations and can increase cost and runtime. The registered request and context budgets are local safety limits, not promises about a provider's service limits. Provider usage counters do not prove input coverage or invoice cost. See [provider boundaries and readiness](docs/decision-providers.md).
+
+### Programmatic use
+
+`runReview` takes explicit options and does not read provider settings or credentials from the environment. From a source checkout, select TypeSafe like this:
+
+```ts
+import { runReview } from "./src/index.ts";
+
+const apiKey = process.env["TYPESAFE_API_KEY"];
+if (!apiKey) throw new Error("Set TYPESAFE_API_KEY in the process environment.");
+
+const outcome = await runReview({
+    cwd: process.cwd(),
+    source: "diff",
+    provider: { name: "typesafe", apiKey },
+});
+process.exitCode = outcome.exitCode;
+```
+
+The TypeSafe provider also accepts `apiUrl`. The Cloudflare shape is `{ name: "cloudflare", accountId, apiToken, model: "clef" }`, with the same fail-closed integrity checks and body-size cap as the CLI. `ReviewProvider` and `ClefModel` are named type exports. Legacy top-level `apiKey`, `apiUrl`, and `apiKeyEnvironmentVariable` remain TypeSafe options; combining any of them with `provider` is an error.
+
+Report lines go to the matching console method unless you pass `output`, which receives each `{ channel, message }` line. Provider HTTP requests use the global `fetch` unless you pass `fetch`. Neither option changes the audit, integrity, or certificate checks.
 
 ## Usage
 
-Review the current unstaged tracked changes. The transmitted diff is the UTF-8 text emitted by `git diff`, without filtering or rewriting:
+The following commands use the selected provider. TypeSafe is the default; select Cloudflare as described above.
+
+Review the current unstaged tracked changes, excluding paths matched by Git ignore rules before Git reads their contents. The transmitted diff is the UTF-8 text emitted by Git for the remaining paths:
 
 ```zsh
 noulint
@@ -107,15 +172,28 @@ Review the whole project source:
 noulint --project
 ```
 
-The project review includes tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
+The project review starts with tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Git ignore rules also exclude tracked files, including files added with `git add -f`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
 
-Review staged changes using the exact output of `git diff --cached`:
+Noulint never truncates or silently drops source content. When a rule's complete context fits the selected binding's registered budget, Noulint sends it as one context, unchanged. Question batches may be planned separately, but each batch keeps that full context.
+
+When a built-in rule's complete context exceeds the budget, Noulint plans context partitions from the immutable snapshot before any HTTP request:
+
+- Partitions are deterministic and line-aligned. Files linked by static imports (relative paths and root `tsconfig.json` path aliases) are grouped into one partition when they fit together. If a collected root `tsconfig.json` contains malformed JSONC or invalid path alias settings, planning fails before any provider request. A file that fits one partition is never split. A larger file is split at top-level blocks (an unindented line after a blank line), then at physical lines.
+- Together the partitions cover every source byte exactly once. Gaps, overlaps, unknown sources, and hash mismatches fail planning. In diff modes, every partition also carries the complete diff.
+- Each built-in rule is asked once in every partition. Its result is the highest partition probability, so a violation or an uncertain answer in any partition is kept. A failed, missing, or duplicate partition answer yields `ERROR`, not a lower result.
+- Relationships between code in different partitions are not evaluated together. The certificate lists every detected import dependency and whether both files share a partition, and the CLI prints how many are split.
+
+If one line, or a question with an otherwise empty partition, still exceeds the budget, nothing is sent and the audit returns `ERROR`. Custom rules without `contextPolicy: "source-partitions"` and relation rules always need their complete context in one request. `--details` questions follow their parent rule: in a partitioned context, each candidate is evaluated only in the partitions that hold its lines. A candidate with only deleted lines is evaluated in every partition. If any planned request is inadmissible, Noulint sends no request. After a provider failure, it sends no further request and records the remaining questions as generated but not sent.
+
+Review staged changes using `git diff --cached`, with ignored paths excluded:
 
 ```zsh
 noulint --staged
 ```
 
 `--working-tree` is retained as an alias for the default `git diff` review.
+
+All review modes use the current working tree's Git ignore rules, even when reviewing staged contents. Nested `.gitignore` files, negation rules, `.git/info/exclude`, and configured global excludes follow Git's own semantics. Ignored paths are excluded from both diff text and supplementary source context. When ignored paths must be excluded from a diff, rename/copy detection is disabled to avoid reading them as similarity sources; an allowed rename can appear as a deletion and an addition. Non-UTF-8 file paths cause an error rather than an unreliable ignore match.
 
 Select another repository:
 
@@ -124,6 +202,24 @@ noulint --cwd "/path/to/project"
 noulint --project --cwd "/path/to/project"
 ```
 
+A review target must resolve to a Git working-tree root containing a `.git` directory or file. Subdirectory targets resolve to the enclosing repository root and review that whole repository, not only the subdirectory. Git worktrees with a `.git` file are accepted; non-repositories, bare repositories, and roots without `.git` fail with exit code `2` in every review mode.
+
+Publish a certificate bundle for a complete audit to a new path outside the real Git repository root. Noulint resolves the existing parent directory before checking the destination. The destination must not already exist:
+
+```zsh
+noulint --project --certificate "/tmp/noulint-project-audit.json"
+```
+
+A published bundle can be checked later without an API key:
+
+```zsh
+bun --no-env-file scripts/verify-certificate.ts "/tmp/noulint-project-audit.json" --repo . --replan
+```
+
+The check recomputes the bundle and certificate hashes and re-reads every source file. It verifies chunk hashes, byte coverage, request and partition bindings, evaluation pairs, and the aggregation, without calling the audit core. `--replan` also rebuilds the plan from the current tree and requires the same plan hash. A certificate matches exactly one source tree. Any later change, including a documentation change that records the audit, is reported by path. Record audit results in a separate change after the audited commit.
+
+An incomplete audit does not publish a certificate. A certificate records source and plan hashes, obligations, the original context plans, partition plans, evaluations, aggregation, usage, and provider readiness. Partition plans list each chunk's byte range, line range, and content hash, and prove per-source coverage. They also list detected import dependencies and, for detail questions, the partitions that hold each candidate. Each request records its partition, state hash, and a hash of its validated answers. Each aggregated result names the partitions that produced its maximum. A certificate does not contain source file contents. Noulint links the staged file without overwriting an existing destination, then revalidates the source snapshot. If that check fails, it rolls back only when the destination still has the staged file's device and inode. It leaves a competing replacement untouched and reports rollback errors. The certificate can be briefly visible before revalidation; the identity-check-to-unlink interval can race, and rollback can fail and leave the artifact. If publication succeeds but temporary-file cleanup fails, Noulint keeps the certificate and reports a warning. This is not an atomic publication guarantee.
+
 Display metadata without Git or an API key:
 
 ```zsh
@@ -131,11 +227,60 @@ noulint --help
 noulint --version
 ```
 
-All review modes are read-only with respect to the target repository: Noulint does not stage, reset, commit, checkout, or modify target files. The default diff excludes staged and untracked files, matching `git diff`; use `--staged` for staged changes and `--project` when the complete current project source is required.
+All review modes are read-only with respect to the target repository: Noulint does not stage, reset, commit, checkout, or modify target files. The default diff excludes staged and untracked files, matching `git diff`; use `--staged` for staged changes and `--project` to review the complete collected project source.
 
-To preserve Git's output, diff reviews honor configured Git diff and text-conversion drivers. Run Noulint only with trusted repository and user Git configuration, because those helpers may execute programs. Git command output is buffered up to 32 MiB; larger diffs fail instead of being partially sent.
+Complete-context reviews use Git's built-in diff output and disable external diff and text-conversion drivers. When ignored paths must be excluded, rename detection is disabled so Git does not read those paths for similarity checks. Git command output is buffered up to 32 MiB; larger diffs fail instead of being partially sent.
 
-An API key is required only when reviewable content must be sent to TypeSafe AI. A diff review with no corresponding Git diff, or a project with no reviewable source files, exits successfully without making an API request.
+An API key is required only when reviewable content must be sent to the configured endpoint. A diff review with no remaining Git diff after ignore filtering, or a project with no reviewable source files, exits successfully without making an API request.
+
+### Inspect non-PASS review details
+
+To inspect the question and related location candidates for a normal review judgment, add `--details`. Detail evaluations resend source context, so check the additional data transfer and cost first:
+
+```zsh
+noulint --details 3
+noulint --details=all
+noulint --project --details all
+noulint --staged --details 2
+```
+
+| Option | Behavior |
+| --- | --- |
+| Omitted | Run only the normal review. |
+| `--details N` / `--details=N` | Select up to N normal UNCERTAIN, WARN, or BLOCK judgments. |
+| `--details all` / `--details=all` | Select every non-PASS normal judgment. PASS is excluded. |
+| `--details 0` | Make no extra evaluations and keep the normal output, without details. |
+
+N counts non-PASS rule judgments. Two WARN judgments and one BLOCK judgment are all selected by `--details 3` or `--details all`. Multiple related locations for one judgment still count as one. An unlocated judgment or a failed detail evaluation keeps its selected slot; another judgment does not replace it. N above the non-PASS total selects them all.
+
+Selection uses the original violation probabilities, highest first. Ties keep the existing rule order. N counts each non-PASS rule judgment once. N applies once to the review and does not limit API requests or candidate locations.
+
+N must contain only ASCII digits and represent a non-negative safe integer (up to `9007199254740991`). Only the exact lowercase `all` is accepted. A missing value, a repeated `--details` option, or an invalid value yields exit code `2`. Negative numbers, fractions, exponent notation, empty values, and unsafe integers are invalid.
+
+Example detail output follows. The full question is the one actually used in the normal evaluation, with the correct change or project wording. No reason text is generated.
+
+```text
+DETAIL 1/1
+Original: WARN F01_SHARED_MUTABLE_STATE; p=0.800
+Scope: project
+Question: Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?
+Related candidate: "src/state.ts":1-64 (project source)
+  Local result: UNCERTAIN; p=0.560
+Details: 1 selected / 3 eligible; 2 omitted by count.
+```
+
+`Original` is the normal judgment. `Local result` is an additional evaluation of a location candidate, with a separate probability and status. It does not overwrite the normal judgment. The summary shows selected judgments, the non-PASS total from successful normal reviews (`eligible`), and judgments excluded by the count (`omitted by count`).
+
+Locations come from additional Noul evaluations of candidates built from the saved input snapshot. Noulint does not reread files or Git to locate findings.
+
+- Project candidates contain 64 lines with a 16-line overlap. They are line ranges, not exact function boundaries or confirmed cause lines.
+- Standard unified diffs use change blocks. Normal diffs distinguish the old index from the new working tree; staged diffs distinguish old HEAD from the new index. Deletion-only changes do not get invented new-side locations.
+- Unlocated results are reported explicitly. Binary, combined diffs, and other inputs without a reliable source mapping are reported as unsupported. Partial coverage is also marked.
+- Each selected candidate is evaluated with its planned context. `all` does not guarantee that every location is found or that model judgments are correct.
+
+N does not cap API requests, extra questions, files, locations, or cost. A single judgment can require multiple questions and requests. `all` and larger limits can increase cost and runtime.
+
+Detail questions are planned in batches of at most 16. Each batch retains the full source context required by its obligations and has its own audit evidence. Noulint does not truncate the context to obtain a location. If a batch is unsupported, over budget, or incomplete, the detail audit returns `ERROR`.
 
 ## Results and exit codes
 
@@ -148,28 +293,62 @@ An API key is required only when reviewable content must be sent to TypeSafe AI.
 
 | Exit code | Meaning |
 | ---: | --- |
-| `0` | The command completed without a blocking result. |
-| `1` | At least one question produced a `BLOCK` result. |
-| `2` | Configuration, Git, CLI input, or the TypeSafe API request failed. |
+| `0` | The command completed without a normal `BLOCK` judgment. |
+| `1` | At least one normal judgment was `BLOCK`. |
+| `2` | Configuration, Git, CLI input, API evaluation, audit completeness, or certificate validation failed. |
 
 Only `BLOCK` exits with status `1`. The thresholds are Noulint policy rather than TypeSafe defaults and should be calibrated before use as a hard merge gate.
 
-## Privacy and data sent to TypeSafe AI
+An incomplete audit takes precedence over a model judgment and yields exit code `2`. If the audit completes, any normal BLOCK yields `1`; otherwise the command exits with `0`.
 
-A review sends external service TypeSafe AI the review target and related code content, including:
+A `--details` local BLOCK alone does not produce exit code `1`, and a local PASS does not clear a normal BLOCK. Failed or invalid detail API responses yield `2`. Noulint buffers normal and detail output until the requested audit completes. An incomplete normal review takes precedence over detail errors. Unlocated findings and judgments omitted by count keep the normal exit code. Unsupported detail coverage yields `ERROR`.
+
+## Privacy and data sent to the API
+
+Reviews send the review target and related code to the selected provider: TypeSafe AI (or the configured TypeSafe-compatible endpoint), or Cloudflare at `api.cloudflare.com` for Clef. The payload includes:
 
 - reviewable file paths;
-- in the default mode, the unmodified UTF-8 output of `git diff`;
-- in staged mode, the unmodified UTF-8 output of `git diff --cached`;
-- in project mode, all reviewable tracked and non-ignored source files without the per-file or total source-context truncation used by diff reviews;
-- for diff reviews, related source context up to 128 KiB per file and 512 KiB in total;
+- in diff modes, Git's UTF-8 diff output after excluding ignored paths (unstaged by default, cached with `--staged`);
+- for project mode and diff context, the complete contents of collected source files; Noulint does not truncate source context for any provider. When a context is partitioned, each request carries a line-aligned part, and the partitions together carry every byte;
+- source paths selected for the planned evaluations; the audit snapshot records exclusions locally, but Noulint does not send a separate exclusion list to the provider;
 - the evaluation policy and Functional/SOLID questions.
 
-In other words, the diff and source code or other review target content leave the local machine and are processed by the TypeSafe API. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Noulint.
+The diff and source code leave the local machine and are processed by the configured API. Setting `NOULINT_API_URL` changes where the code and its configured API key are sent. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Noulint.
 
-Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from source-context and project-source collection. Common lockfiles, generated directories, minified files, symlinks, and binary files are also skipped there. The exact Git diff is deliberately not filtered or rewritten, so it can still contain sensitive or generated content changed in a tracked file. This filtering is not a substitute for secret scanning: inspect `git diff` or `git diff --cached` before sending it, and do not place credentials in otherwise reviewable source files.
+Paths matched by Git ignore rules are excluded before source contents or diff text are collected. Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from project and supplementary source context. A non-ignored sensitive path in a diff or staged change causes an error before diff contents are read or sent; Noulint does not silently remove it. Common lockfiles, generated directories, minified files, and binary files are recorded as exclusions in the local audit snapshot. The exclusion list is not sent as a separate provider payload. A required source that is unavailable prevents that obligation from completing. Working-tree symlinks are not followed. Staged context reads index entries, which can include a symlink's link text without following it. Complete-context reviews disable external diff and textconv transformations and strictly decode collected bytes as UTF-8.
 
-The TypeSafe SDK is configured with logging disabled. Noulint does not print the API key, and API failure messages are redacted against the configured key.
+Filename-based sensitive/generated exclusions apply to collected source context. For diff and staged reviews, a non-ignored changed path classified as sensitive fails before diff content is collected. Git-ignored paths are excluded from diff and source collection, including when tracked. These checks use path rules; they do not scan arbitrary file contents for secrets. Credentials in otherwise reviewable files or diff text can still be sent, so inspect `git diff` or `git diff --cached` before running Noulint.
+
+`--details` uses the same endpoint, model, and API key for additional evaluations. Each request uses the complete planned review context. When that context is partitioned, it uses the partitions holding the candidate's lines instead. Questions include candidate paths, line ranges, and code. A non-ignored sensitive changed path still fails before the diff is read. Confirm permission for these extra transmissions and their cost before running details.
+
+Detail output excludes source code, API keys, and request `state`. It does print file paths and line ranges, so check who can read your CI logs. Special characters in paths are escaped.
+
+Noulint does not print API keys or raw provider response bodies. Provider errors are sanitized before they are reported. Request attempts and usage are recorded separately from model judgments.
+
+## Provider integration status
+
+| Provider and model | Current readiness |
+| --- | --- |
+| TypeSafe / Jev `jev-latest` | Default baseline binding. Readiness is `self-audited` (certificate readiness `ready`) after the 2026-10-11 full-repository self-audit against `jev-1.13.0`; `jev-latest` may now resolve to a different version. This is binding readiness; Noulint core production approval is a separate decision. |
+| Cloudflare / Clef | Experimental. Use `--experimental-provider` to opt in. Hosted input coverage is not proven. |
+| Cloudflare / Clef-flash | Experimental. Use `--experimental-provider` to opt in. Hosted input coverage is not proven. |
+
+The provider registry keeps provider, model, and provider/model binding identities separate. Each binding declares its question, request, input, timeout, retry, usage, and readiness capabilities. Its byte budgets include a conservative margin. They are application admission limits, not provider guarantees. Normal reviews do not send calibration probes, and provider-reported usage does not prove that the service saw every input byte.
+
+A limited production-adapter API conformance run is recorded in the [verification evidence](docs/decision-provider-research.md#2026-10-10-production-adapter-api-verification): 7 POSTs with retries disabled, 1,391 known input tokens and 71 known output tokens; usage is unknown for two requests and unrecorded for one diagnostic request. That run established `verified-adapter`; the full self-audit below later promoted Jev to `self-audited`.
+
+The 2026-10-10 production CLI self-audit failed closed with exit code `2`: all 20 obligations returned `ERROR`, their questions were generated but not sent, no HTTP request was made, and no aggregation or certificate was issued. The run exceeded Jev's local byte budgets; it was not a provider response failure. See the [2026-10-10 record](docs/decision-provider-research.md#2026-10-10-production-cli-self-audit).
+
+After deterministic context partitions were added, the 2026-10-11 production CLI self-audit with TypeSafe/Jev completed with exit code `0`:
+
+- The run covered 167 source files (1,422,846 bytes) in 103 partitions.
+- It sent 103 HTTP requests: all HTTP 200, with no retries and no unknown usage.
+- Every one of the 2,060 partition evaluations (20 obligations × 103 partitions) was answered.
+- It published a verified version 2 certificate outside the repository. The model results were 9 PASS, 11 UNCERTAIN, and 0 BLOCK.
+
+A separate script re-verified that certificate's coverage, chunk hashes, request bindings, and aggregation against the source files. Based on this self-audit, Jev's readiness was promoted to `self-audited` (certificate readiness `ready`). Noulint core production approval remains a separate decision. Both Cloudflare models remain experimental. The figures above come from that run; later changes, such as dependency grouping, change the partition count. See the [2026-10-11 record](docs/decision-provider-research.md#2026-10-11-production-cli-self-audit).
+
+The regression test suite passed: 469 passed, 5 platform-dependent tests skipped, 0 failed (474 tests across 42 files). Typecheck and the darwin-arm64 build passed; the binary reported `noulint 0.1.0`. Biome lint of `src`, `scripts`, and `test` reported 0 errors; its warnings and infos are in files this change did not touch. Historical Clef measurements are separate from the current API run. The [maintainer guide](docs/decision-providers.md) describes the current contract.
 
 ## Build standalone executables
 
@@ -216,7 +395,7 @@ bun --no-env-file build \
     --no-compile-autoload-bunfig \
     --no-compile-autoload-tsconfig \
     --no-compile-autoload-package-json \
-    "./src/cli.ts" \
+    "./src/cli/cli.ts" \
     --outfile "./dist/noulint-darwin-arm64"
 ```
 
