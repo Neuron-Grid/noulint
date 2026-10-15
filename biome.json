@@ -47,6 +47,7 @@
         "useImportType": "error"
       },
       "complexity": {
+        "useLiteralKeys": "off",
         "noArguments": "error",
         "noBannedTypes": "error",
         "noExcessiveCognitiveComplexity": {
@@ -75,8 +76,15 @@
     }
   },
   "javascript": {
+    "globals": ["Bun"],
     "formatter": {
       "quoteStyle": "double"
+    }
+  },
+  "json": {
+    "formatter": {
+      "indentStyle": "space",
+      "indentWidth": 2
     }
   },
   "assist": {

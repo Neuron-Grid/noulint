@@ -9,7 +9,7 @@
     "allowJs": false,
     "moduleResolution": "bundler",
     "paths": {
-      "@/*": ["./*"],
+      "@/*": ["./*"]
     },
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
@@ -36,6 +36,6 @@
     "forceConsistentCasingInFileNames": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "skipLibCheck": false,
-  },
+    "skipLibCheck": false
+  }
 }
