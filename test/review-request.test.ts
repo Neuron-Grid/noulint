@@ -48,7 +48,7 @@ const REVIEW_INPUT: ReviewInput = {
     skippedUnsupported: [],
 };
 
-test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
+const runMockedTypeSafeOutcomes = async () => {
     const apiKey = "test-api-key-not-a-secret";
     const authorizationHeaders: string[] = [];
     const requestUrls: string[] = [];
@@ -101,6 +101,29 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
         write,
     );
 
+    return {
+        apiKey,
+        authorizationHeaders,
+        requestUrls,
+        requestModels,
+        output,
+        pass,
+        block,
+        failed,
+    };
+};
+
+test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
+    const {
+        apiKey,
+        authorizationHeaders,
+        requestUrls,
+        requestModels,
+        output,
+        pass,
+        block,
+        failed,
+    } = await runMockedTypeSafeOutcomes();
     expect(pass.exitCode).toBe(0);
     expect(block.exitCode).toBe(1);
     expect(failed.exitCode).toBe(2);

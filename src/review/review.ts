@@ -68,6 +68,37 @@ const emptyTargetNotice = (input: ReviewInput) => {
         : null;
 };
 
+const emptyTargetOutcome = (
+    input: ReviewInput,
+    outputPath: string | undefined,
+    output: ReviewOutput,
+) => {
+    const notice = emptyTargetNotice(input);
+    if (notice === null) return null;
+    output({ channel: "log", message: notice });
+    if (outputPath !== undefined)
+        throw new Error("Empty audit target: no certificate was produced.");
+    return { status: "PASS" as const, exitCode: 0 as const };
+};
+
+const requestForReview = (
+    input: ReviewInput,
+    provider: ReturnType<typeof resolveReviewProvider>,
+    options: Readonly<{
+        details: ReviewOptions["details"];
+        experimentalOptIn: ReviewOptions["experimentalOptIn"];
+        fetch: ReviewOptions["fetch"];
+    }>,
+) => ({
+    input,
+    provider: requireProviderCredentials(provider),
+    ...(options.details === undefined ? {} : { details: options.details }),
+    ...(options.experimentalOptIn === undefined
+        ? {}
+        : { experimentalOptIn: options.experimentalOptIn }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+});
+
 /** Publishes the certificate bundle after the final snapshot check, reporting a cleanup failure. */
 const certificatePublisher =
     (path: string, assertUnchanged: () => void, output: ReviewOutput) =>
@@ -122,26 +153,19 @@ const reviewSnapshot = async (
             collectReviewInput(repositoryRoot, source, collectionOptions),
         );
     assertUnchanged();
-    const notice = emptyTargetNotice(input);
-    if (notice !== null) {
-        output({ channel: "log", message: notice });
-        if (outputPath !== undefined)
-            throw new Error("Empty audit target: no certificate was produced.");
-        return { status: "PASS", exitCode: 0 };
-    }
+    const emptyOutcome = emptyTargetOutcome(input, outputPath, output);
+    if (emptyOutcome !== null) return emptyOutcome;
     if (input.source !== "project" && input.diff.length === 0) {
         throw new Error(
             "Audit snapshot failed: changed paths have no diff content.",
         );
     }
     return runReviewRequest(
-        {
-            input,
-            provider: requireProviderCredentials(provider),
-            ...(details === undefined ? {} : { details }),
-            ...(experimentalOptIn === undefined ? {} : { experimentalOptIn }),
-            ...(fetch === undefined ? {} : { fetch }),
-        },
+        requestForReview(input, provider, {
+            details,
+            experimentalOptIn,
+            fetch,
+        }),
         outputPath === undefined
             ? undefined
             : certificatePublisher(outputPath, assertUnchanged, output),

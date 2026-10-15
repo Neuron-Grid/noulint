@@ -102,7 +102,7 @@ test("subdirectory targets resolve to the existing repository root in every mode
                         );
                         return { status: "PASS", exitCode: 0 };
                     },
-                    {},
+                    { environment: {} },
                 ),
             ),
         );

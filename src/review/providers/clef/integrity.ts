@@ -236,25 +236,41 @@ const checkBelowPlateau = (
     return { kind: "measured", value: undefined };
 };
 
-/**
- * Appends the probe suffix to the actual state and to an empty state. Both
- * increments must exceed the minimum and match within tolerance, below the plateau.
- */
-const measureProbeIncrements = async (
+const repeatedActualUsage = async (
     send: SendDiagnostic,
-    state: string,
-    baselineTokens: number,
-    actualTokens: number,
-    calibration: Calibration,
-): Promise<MeasurementOutcome<UsageObservation[]>> => {
-    const probeOnlySamples = [
-        observe("probe-only-1", await send("probe-only-1", PROBE_SUFFIX)),
-        observe("probe-only-2", await send("probe-only-2", PROBE_SUFFIX)),
-    ];
-    const probeOnlyUsage = stableUsage("probe-only", probeOnlySamples);
-    if (probeOnlyUsage.kind === "inconclusive") return probeOnlyUsage;
+    check: Readonly<{
+        state: string;
+        first: UsageObservation;
+        baselineTokens: number;
+        calibration: Calibration;
+    }>,
+) => {
+    const repeat = observe("actual-2", await send("actual-2", check.state));
+    const samples = [check.first, repeat];
+    const usage = stableUsage("actual", samples);
+    if (usage.kind === "inconclusive") return usage;
+    const plateauCheck = checkBelowPlateau(
+        check.baselineTokens,
+        usage.value.inputTokens,
+        check.calibration,
+    );
+    return plateauCheck.kind === "inconclusive"
+        ? plateauCheck
+        : {
+              kind: "measured" as const,
+              value: { samples, repeat, usage: usage.value },
+          };
+};
+
+/** Sends the two empty-state probes before testing their usage stability. */
+const probeOnlySamples = async (send: SendDiagnostic) => [
+    observe("probe-only-1", await send("probe-only-1", PROBE_SUFFIX)),
+    observe("probe-only-2", await send("probe-only-2", PROBE_SUFFIX)),
+];
+
+const extendedProbeSamples = async (send: SendDiagnostic, state: string) => {
     const extendedState = state + PROBE_SUFFIX;
-    const extendedSamples = [
+    return [
         observe(
             "actual-plus-probe-1",
             await send("actual-plus-probe-1", extendedState),
@@ -264,6 +280,25 @@ const measureProbeIncrements = async (
             await send("actual-plus-probe-2", extendedState),
         ),
     ];
+};
+
+type ProbeComparison = Readonly<{
+    state: string;
+    baselineTokens: number;
+    actualTokens: number;
+    calibration: Calibration;
+}>;
+
+/** Both probe increments must match above the minimum and below the plateau. */
+const measureProbeIncrements = async (
+    send: SendDiagnostic,
+    comparison: ProbeComparison,
+): Promise<MeasurementOutcome<UsageObservation[]>> => {
+    const { state, baselineTokens, actualTokens, calibration } = comparison;
+    const probeSamples = await probeOnlySamples(send);
+    const probeOnlyUsage = stableUsage("probe-only", probeSamples);
+    if (probeOnlyUsage.kind === "inconclusive") return probeOnlyUsage;
+    const extendedSamples = await extendedProbeSamples(send, state);
     const extendedUsage = stableUsage("actual-plus-probe", extendedSamples);
     if (extendedUsage.kind === "inconclusive") return extendedUsage;
     if (
@@ -310,7 +345,7 @@ const measureProbeIncrements = async (
     }
     return {
         kind: "measured",
-        value: [...probeOnlySamples, ...extendedSamples],
+        value: [...probeSamples, ...extendedSamples],
     };
 };
 
@@ -346,6 +381,35 @@ type DiagnosticRunOutcome =
     | { kind: "completed"; result: ClefUsageDiagnosticsResult }
     | { kind: "inconclusive"; message: string };
 
+const completedDiagnostic = (
+    prepared: ClefPreparedInput,
+    actual: ReviewResult,
+    calibration: Calibration,
+    usage: readonly UsageObservation[],
+) => ({
+    kind: "completed" as const,
+    result: {
+        kind: "usage-diagnostic" as const,
+        completeness: "not-proven" as const,
+        observedResult: {
+            model: actual.model,
+            answers: restoreAnswers(actual, prepared),
+        },
+        telemetry: {
+            hashes: {
+                requestHash: prepared.requestHash,
+                sourceHash: prepared.sourceHash,
+                questionSetHash: prepared.questionSetHash,
+            },
+            observedCounterPlateau: {
+                inputTokens: calibration.observedInputTokenPlateau,
+                paddingLength: calibration.plateauPaddingLength,
+            },
+            usage,
+        },
+    },
+});
+
 /** Runs one usage diagnostic; answers come only from the unpadded actual-state response. */
 const runUsageDiagnostic = async (
     prepared: ClefPreparedInput,
@@ -364,26 +428,24 @@ const runUsageDiagnostic = async (
     );
     if (calibration.kind === "inconclusive") return calibration;
     const calibrated = calibration.value;
-    const actualRepeat = observe(
-        "actual-2",
-        await send("actual-2", prepared.state),
-    );
-    const actualSamples = [actualFirst, actualRepeat];
-    const actualUsage = stableUsage("actual", actualSamples);
-    if (actualUsage.kind === "inconclusive") return actualUsage;
-    const belowPlateau = checkBelowPlateau(
-        baseline.inputTokens,
-        actualUsage.value.inputTokens,
-        calibrated.calibration,
-    );
-    if (belowPlateau.kind === "inconclusive") return belowPlateau;
-    const probeMeasurement = await measureProbeIncrements(
-        send,
-        prepared.state,
-        baseline.inputTokens,
-        actualUsage.value.inputTokens,
-        calibrated.calibration,
-    );
+    const actualMeasurement = await repeatedActualUsage(send, {
+        state: prepared.state,
+        first: actualFirst,
+        baselineTokens: baseline.inputTokens,
+        calibration: calibrated.calibration,
+    });
+    if (actualMeasurement.kind === "inconclusive") return actualMeasurement;
+    const {
+        samples: actualSamples,
+        repeat: actualRepeat,
+        usage: actualUsage,
+    } = actualMeasurement.value;
+    const probeMeasurement = await measureProbeIncrements(send, {
+        state: prepared.state,
+        baselineTokens: baseline.inputTokens,
+        actualTokens: actualUsage.inputTokens,
+        calibration: calibrated.calibration,
+    });
     if (probeMeasurement.kind === "inconclusive") return probeMeasurement;
     const finalMeasurement = await confirmStableUsage(
         send,
@@ -392,37 +454,14 @@ const runUsageDiagnostic = async (
         actualSamples,
     );
     if (finalMeasurement.kind === "inconclusive") return finalMeasurement;
-    return {
-        kind: "completed",
-        result: {
-            kind: "usage-diagnostic",
-            completeness: "not-proven",
-            observedResult: {
-                model: actual.model,
-                answers: restoreAnswers(actual, prepared),
-            },
-            telemetry: {
-                hashes: {
-                    requestHash: prepared.requestHash,
-                    sourceHash: prepared.sourceHash,
-                    questionSetHash: prepared.questionSetHash,
-                },
-                observedCounterPlateau: {
-                    inputTokens:
-                        calibrated.calibration.observedInputTokenPlateau,
-                    paddingLength: calibrated.calibration.plateauPaddingLength,
-                },
-                usage: [
-                    actualFirst,
-                    ...baselineSamples,
-                    ...calibrated.usage,
-                    actualRepeat,
-                    ...probeMeasurement.value,
-                    ...finalMeasurement.value,
-                ],
-            },
-        },
-    };
+    return completedDiagnostic(prepared, actual, calibrated.calibration, [
+        actualFirst,
+        ...baselineSamples,
+        ...calibrated.usage,
+        actualRepeat,
+        ...probeMeasurement.value,
+        ...finalMeasurement.value,
+    ]);
 };
 
 /** Re-raises a diagnostic failure with every observation, keeping limit failures distinguishable. */
@@ -457,16 +496,7 @@ export const createClefUsageDiagnosticsEvaluator = (
     const getCalibration = createCalibrationLookup();
     let disabled = false;
 
-    const evaluate = async (input: DecisionInput) => {
-        const preparation: ClefInputPreparation = checkClefInput(input, model);
-        if (!preparation.ok) {
-            return {
-                kind: "invalid-input" as const,
-                completeness: "not-proven" as const,
-                message: preparation.message,
-            };
-        }
-        const prepared = preparation.value;
+    const evaluatePrepared = async (prepared: ClefPreparedInput) => {
         if (disabled) {
             return {
                 kind: "inconclusive" as const,
@@ -502,6 +532,17 @@ export const createClefUsageDiagnosticsEvaluator = (
             }
             throw diagnosticFailure(error, observed());
         }
+    };
+
+    const evaluate = async (input: DecisionInput) => {
+        const preparation: ClefInputPreparation = checkClefInput(input, model);
+        return preparation.ok
+            ? evaluatePrepared(preparation.value)
+            : {
+                  kind: "invalid-input" as const,
+                  completeness: "not-proven" as const,
+                  message: preparation.message,
+              };
     };
     return evaluate;
 };

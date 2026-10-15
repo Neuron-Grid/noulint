@@ -208,26 +208,23 @@ const evaluationsFor = (
     const { planned } = disposition;
     switch (disposition.kind) {
         case "inadmissible":
-            return createFailedMeceEvaluations(
-                plan,
-                planned,
-                planned.reasons.join(", "),
-            );
+            return createFailedMeceEvaluations(plan, planned, {
+                reason: planned.reasons.join(", "),
+            });
         case "not-sent":
-            return createFailedMeceEvaluations(plan, planned, "not sent", [], {
+            return createFailedMeceEvaluations(plan, planned, {
+                reason: "not sent",
                 code: "request-not-sent",
             });
         case "evaluated":
             return disposition.outcome.failed
-                ? createFailedMeceEvaluations(
-                      plan,
-                      planned,
-                      disposition.outcome.error,
-                      disposition.outcome.usage,
-                      disposition.outcome.code === undefined
+                ? createFailedMeceEvaluations(plan, planned, {
+                      reason: disposition.outcome.error,
+                      usage: disposition.outcome.usage,
+                      ...(disposition.outcome.code === undefined
                           ? {}
-                          : { code: disposition.outcome.code },
-                  )
+                          : { code: disposition.outcome.code }),
+                  })
                 : disposition.outcome.evaluations;
     }
 };

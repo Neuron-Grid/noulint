@@ -98,7 +98,7 @@ export const providerCases: readonly ProviderCase[] = [
 
 export const request: SystemOneRequest = {
     state: {
-        source: "export const example = (value: string) => `Δ:${value}`;",
+        source: `export const example = (value: string) => \`Δ:\${value}\`;`,
         language: "typescript",
         metadata: { review: "sample" },
     },

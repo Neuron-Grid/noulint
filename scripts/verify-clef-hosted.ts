@@ -44,6 +44,12 @@ const usageFromResponseBody = (
 };
 
 type Emit = (line: string) => void;
+type HostedDependencies = Readonly<{
+    environment: NodeJS.ProcessEnv;
+    transport: Fetch;
+    now: () => number;
+    output: { log: Emit; error: Emit };
+}>;
 
 type MeteredRequest = { request: number; usage: HostedUsage | undefined };
 
@@ -195,11 +201,9 @@ const runDiagnostics = async (
  */
 const main = async (
     args: readonly string[],
-    environment: NodeJS.ProcessEnv,
-    transport: Fetch,
-    now: () => number,
-    output: { log: Emit; error: Emit },
+    dependencies: HostedDependencies,
 ) => {
+    const { environment, transport, now, output } = dependencies;
     const { model, extra } = parseArguments(args);
     const accountId = environment["CLOUDFLARE_ACCOUNT_ID"];
     const apiToken = environment["CLOUDFLARE_API_TOKEN"];
@@ -233,15 +237,14 @@ const main = async (
 };
 
 if (import.meta.main) {
-    const exitCode = await main(
-        process.argv.slice(2),
-        process.env,
-        (url, init) => fetch(url, init),
-        () => performance.now(),
-        {
+    const exitCode = await main(process.argv.slice(2), {
+        environment: process.env,
+        transport: (url, init) => fetch(url, init),
+        now: () => performance.now(),
+        output: {
             log: (line) => console.log(line),
             error: (line) => console.error(line),
         },
-    );
+    });
     if (exitCode !== 0) process.exitCode = exitCode;
 }

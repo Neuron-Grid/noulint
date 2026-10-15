@@ -10,11 +10,14 @@ import type { SourceManifest } from "./source-manifest.ts";
 /** Expands one non-relation required source: a target wildcard, the obligation's file, or a path. */
 const expandRequiredSource = (
     source: string,
-    rule: AuditRuleDefinition,
-    input: ReviewInput,
-    actualPaths: ReadonlySet<string>,
-    perFilePath: string | undefined,
+    context: {
+        readonly rule: AuditRuleDefinition;
+        readonly input: ReviewInput;
+        readonly actualPaths: ReadonlySet<string>;
+        readonly perFilePath: string | undefined;
+    },
 ): string[] => {
+    const { rule, input, actualPaths, perFilePath } = context;
     if (source === "@target" || source === "@all")
         // Inventory exclusions explain the audit boundary; only explicitly
         // named dependencies may require an excluded source.
@@ -34,13 +37,14 @@ const expandRequiredSource = (
 };
 
 /** Every source the obligation requests, deduplicated in first-requested order. */
-const requestedSourcesFor = (
-    input: ReviewInput,
-    actualPaths: ReadonlySet<string>,
-    rule: AuditRuleDefinition,
-    perFilePath: string | undefined,
-    relation: AuditDependencyRelation | undefined,
-) => {
+const requestedSourcesFor = (context: {
+    readonly input: ReviewInput;
+    readonly actualPaths: ReadonlySet<string>;
+    readonly rule: AuditRuleDefinition;
+    readonly perFilePath: string | undefined;
+    readonly relation: AuditDependencyRelation | undefined;
+}) => {
+    const { input, actualPaths, rule, perFilePath, relation } = context;
     const ruleSources =
         rule.scope === "relation"
             ? [
@@ -50,13 +54,12 @@ const requestedSourcesFor = (
                       : [relation.from, relation.to]),
               ]
             : rule.requiredSources.flatMap((source) =>
-                  expandRequiredSource(
-                      source,
+                  expandRequiredSource(source, {
                       rule,
                       input,
                       actualPaths,
                       perFilePath,
-                  ),
+                  }),
               );
     return [
         ...new Set([
@@ -74,11 +77,14 @@ type ResolvedSource =
 /** Binds a requested source to a snapshot source ID, or records it as an excluded expected source. */
 const resolveSource = (
     source: string,
-    input: ReviewInput,
-    rule: AuditRuleDefinition,
-    expectedPaths: ReadonlySet<string>,
-    actualPaths: ReadonlySet<string>,
+    context: {
+        readonly input: ReviewInput;
+        readonly rule: AuditRuleDefinition;
+        readonly expectedPaths: ReadonlySet<string>;
+        readonly actualPaths: ReadonlySet<string>;
+    },
 ): ResolvedSource => {
+    const { input, rule, expectedPaths, actualPaths } = context;
     if (source === "@diff") {
         if (input.source === "project") {
             throw new Error(
@@ -127,22 +133,25 @@ export const resolveRuleSources = (
     input: ReviewInput,
     sourceManifest: SourceManifest,
     rule: AuditRuleDefinition,
-    perFilePath?: string,
-    relation?: AuditDependencyRelation,
+    options: {
+        readonly perFilePath?: string;
+        readonly relation?: AuditDependencyRelation;
+    } = {},
 ) => {
+    const { perFilePath, relation } = options;
     const actualPaths = new Set(
         sourceManifest.actualSources.map(({ path }) => path),
     );
     const expectedPaths = new Set(sourceManifest.expectedSources);
-    const requested = requestedSourcesFor(
+    const requested = requestedSourcesFor({
         input,
         actualPaths,
         rule,
         perFilePath,
         relation,
-    );
+    });
     const resolved = requested.map((source) =>
-        resolveSource(source, input, rule, expectedPaths, actualPaths),
+        resolveSource(source, { input, rule, expectedPaths, actualPaths }),
     );
     const requiredSources = requested.toSorted(compareStrings);
     const dependencies =

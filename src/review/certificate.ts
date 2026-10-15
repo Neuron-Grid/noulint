@@ -136,6 +136,13 @@ const rollbackLinkedCertificate = (
 };
 
 type Publication = { published: true } | { published: false; error: unknown };
+type StagedCertificatePublication = Readonly<{
+    filesystem: CertificateFilesystem;
+    destination: string;
+    stagingDirectory: string;
+    bytes: string;
+    beforePublish: () => void;
+}>;
 
 /**
  * Stages the bytes, checks the snapshot, links the staged file to the new
@@ -143,12 +150,10 @@ type Publication = { published: true } | { published: false; error: unknown };
  * the link back.
  */
 const linkStagedCertificate = (
-    filesystem: CertificateFilesystem,
-    destination: string,
-    stagingDirectory: string,
-    bytes: string,
-    beforePublish: () => void,
+    publication: StagedCertificatePublication,
 ): Publication => {
+    const { filesystem, destination, stagingDirectory, bytes, beforePublish } =
+        publication;
     const staged = join(stagingDirectory, "certificate.json");
     const linked = attempt(() => {
         filesystem.writeNewSyncedFile(staged, bytes);
@@ -187,13 +192,13 @@ export const publishCertificates = (
     const stagingDirectory = filesystem.makeTemporaryDirectory(
         join(dirname(path), ".noulint-certificate-"),
     );
-    const publication = linkStagedCertificate(
+    const publication = linkStagedCertificate({
         filesystem,
-        path,
+        destination: path,
         stagingDirectory,
         bytes,
         beforePublish,
-    );
+    });
     const cleanup = attempt(() => filesystem.removeDirectory(stagingDirectory));
     if (!publication.published) throw publication.error;
     return cleanup.ok ? "published" : "published-with-cleanup-failure";

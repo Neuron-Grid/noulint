@@ -246,7 +246,6 @@ const assertAnsweredResult = (
         evaluation.questionId !== obligation.questionId ||
         evaluation.status === "ERROR" ||
         evaluation.questionState !== "answered" ||
-        evaluation.probability === undefined ||
         !Number.isFinite(evaluation.probability) ||
         evaluation.probability < 0 ||
         evaluation.probability > 1 ||

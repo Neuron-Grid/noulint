@@ -91,6 +91,17 @@ type RuleContext = Pick<
     "contextPolicy" | "contextAnchors"
 >;
 
+/** Everything delivery planning reads for one immutable review input. */
+type PartitionPlanning = {
+    readonly input: ReviewInput;
+    readonly contents: ReadonlyMap<string, string>;
+    readonly dependencies: readonly SourceDependency[];
+    readonly sourceManifest: SourceManifest;
+    readonly binding: SystemOneProviderModelBinding;
+    readonly detailFocusPolicy: string | undefined;
+    readonly ruleFor: (ruleId: string) => RuleContext;
+};
+
 export type ContextPartitionCoverage = {
     sourceId: string;
     mode: "partitioned" | "pinned";
@@ -184,13 +195,14 @@ export const contextPlanIdentity = (contexts: readonly ContextPlan[]) => {
 
 const wholeContextPlan = (
     contexts: readonly ContextPlan[],
-    policy: AuditContextPolicy,
-    reasons: readonly string[],
-    sourceManifest: SourceManifest,
-    contents: ReadonlyMap<string, string>,
-    dependencies: readonly SourceDependency[],
-    ruleFor: (ruleId: string) => RuleContext,
+    planning: PartitionPlanning,
+    admission: {
+        readonly policy: AuditContextPolicy;
+        readonly reasons: readonly string[];
+    },
 ): PlannedContextPartitions => {
+    const { policy, reasons } = admission;
+    const { sourceManifest, contents, dependencies, ruleFor } = planning;
     const { first, obligationIds, contextPlanIds } =
         contextPlanIdentity(contexts);
     const chunks = sortChunks(
@@ -230,17 +242,20 @@ const wholeContextPlan = (
 };
 
 const sourcePartitionPlan = (
-    input: ReviewInput,
     contexts: readonly ContextPlan[],
     sizing: readonly QuestionEntry[],
     packed: readonly (readonly SourceSlice[])[],
-    sourceManifest: SourceManifest,
-    contents: ReadonlyMap<string, string>,
-    binding: SystemOneProviderModelBinding,
-    detailFocusPolicy: string | undefined,
-    dependencies: readonly SourceDependency[],
-    ruleFor: (ruleId: string) => RuleContext,
+    planning: PartitionPlanning,
 ): PlannedContextPartitions => {
+    const {
+        input,
+        contents,
+        dependencies,
+        sourceManifest,
+        binding,
+        detailFocusPolicy,
+        ruleFor,
+    } = planning;
     const { first, obligationIds, contextPlanIds } =
         contextPlanIdentity(contexts);
     const pinnedSourceIds = first.sourceIds.filter((id) => id === "diff");
@@ -287,17 +302,6 @@ const sourcePartitionPlan = (
         reasons: [],
     });
     return { plan, contexts, states };
-};
-
-/** Everything one group's planning reads, shared by every delivery group of a plan. */
-type PartitionPlanning = {
-    input: ReviewInput;
-    contents: ReadonlyMap<string, string>;
-    dependencies: readonly SourceDependency[];
-    sourceManifest: SourceManifest;
-    binding: SystemOneProviderModelBinding;
-    detailFocusPolicy: string | undefined;
-    ruleFor: (ruleId: string) => RuleContext;
 };
 
 const policyFor = (planning: PartitionPlanning, ruleId: string) =>
@@ -353,16 +357,7 @@ const wholeGroupPlan = (
     planning: PartitionPlanning,
     policy: AuditContextPolicy,
     reasons: readonly string[],
-) =>
-    wholeContextPlan(
-        contexts,
-        policy,
-        reasons,
-        planning.sourceManifest,
-        planning.contents,
-        planning.dependencies,
-        planning.ruleFor,
-    );
+) => wholeContextPlan(contexts, planning, { policy, reasons });
 
 /**
  * Packs the sources of contexts that fit an empty partition into line-aligned
@@ -371,16 +366,20 @@ const wholeGroupPlan = (
  */
 const packedGroupPlan = (
     group: readonly ContextPlan[],
-    feasible: readonly ContextPlan[],
-    planning: PartitionPlanning,
-    policy: AuditContextPolicy,
-    partitionedSources: readonly PartitionSource[],
-    baseState: SystemOneRequest["state"],
+    packing: {
+        readonly feasible: readonly ContextPlan[];
+        readonly planning: PartitionPlanning;
+        readonly policy: AuditContextPolicy;
+        readonly partitionedSources: readonly PartitionSource[];
+        readonly baseState: SystemOneRequest["state"];
+    },
 ) => {
+    const { feasible, planning, policy, partitionedSources, baseState } =
+        packing;
     const { first } = contextPlanIdentity(feasible);
     const sizing = sizingQuestions(feasible, baseState, planning.binding);
     const related = dependenciesWithin(planning.dependencies, first.sourceIds);
-    const packing = packSourcePartitions(
+    const result = packSourcePartitions(
         partitionedSources,
         (slices) =>
             fitsWith(
@@ -394,19 +393,11 @@ const packedGroupPlan = (
             ),
         related.map(({ from, to }) => [`file:${from}`, `file:${to}`]),
     );
-    return packing.status === "packed"
-        ? sourcePartitionPlan(
-              planning.input,
-              feasible,
-              sizing,
-              packing.partitions,
-              planning.sourceManifest,
-              planning.contents,
-              planning.binding,
-              planning.detailFocusPolicy,
-              related,
-              planning.ruleFor,
-          )
+    return result.status === "packed"
+        ? sourcePartitionPlan(feasible, sizing, result.partitions, {
+              ...planning,
+              dependencies: related,
+          })
         : wholeGroupPlan(
               feasible,
               planning,
@@ -471,14 +462,13 @@ const planDeliveryGroup = (
             : []),
         ...(feasible.length > 0
             ? [
-                  packedGroupPlan(
-                      group,
+                  packedGroupPlan(group, {
                       feasible,
                       planning,
                       policy,
                       partitionedSources,
                       baseState,
-                  ),
+                  }),
               ]
             : []),
     ];
@@ -499,18 +489,21 @@ const planDeliveryGroup = (
 export const planContextPartitions = (
     input: ReviewInput,
     contextPlans: readonly ContextPlan[],
-    ruleFor: (ruleId: string) => RuleContext,
-    sourceManifest: SourceManifest,
-    binding: SystemOneProviderModelBinding,
-    options: { detailFocusPolicy?: string } = {},
+    options: {
+        readonly ruleFor: (ruleId: string) => RuleContext;
+        readonly sourceManifest: SourceManifest;
+        readonly binding: SystemOneProviderModelBinding;
+        readonly detailFocusPolicy?: string;
+    },
 ): PlannedContextPartitions[] => {
+    const { ruleFor, sourceManifest, binding, detailFocusPolicy } = options;
     const planning: PartitionPlanning = {
         input,
         contents: sourceContents(input),
         dependencies: extractSourceDependencies(input.sourceContext),
         sourceManifest,
         binding,
-        detailFocusPolicy: options.detailFocusPolicy,
+        detailFocusPolicy,
         ruleFor,
     };
     return deliveryGroups(contextPlans, planning).flatMap((group) =>

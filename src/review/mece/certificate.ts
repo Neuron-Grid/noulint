@@ -266,6 +266,47 @@ const localConformanceFor = (plan: MecePlan) => ({
     localRequestHashBinding: "verified" as const,
 });
 
+const certificateBodyFor = (
+    plan: MecePlan,
+    evaluations: readonly AuditEvaluation[],
+    obligationIds: readonly string[],
+    evidence: {
+        readonly aggregation: ReturnType<typeof aggregationFor>;
+        readonly requests: readonly MeceCertificateRequest[];
+        readonly usage: ReturnType<typeof usageEvidenceFor>;
+    },
+) => ({
+    version: 2 as const,
+    planId: plan.id,
+    planHash: plan.planHash,
+    snapshotHash: plan.snapshotHash,
+    ruleManifestHash: plan.ruleManifestHash,
+    questionManifestHash: plan.questionManifestHash,
+    snapshotManifest: plan.sourceManifest,
+    ruleManifest: plan.ruleManifest,
+    questionDefinitions: plan.questionDefinitions,
+    obligations: plan.obligations,
+    planned: obligationIds,
+    contextPlans: plan.contextPlans.map(contextPlanCertificateRecord),
+    partitionPlans: plan.partitionPlans,
+    evaluated: obligationIds,
+    evaluations: evaluations.map(evaluationPayload),
+    aggregated: obligationIds,
+    aggregation: evidence.aggregation,
+    statuses: completeStatuses(obligationIds),
+    requests: evidence.requests,
+    usage: evidence.usage,
+    integrity: {
+        status: "verified" as const,
+        planHash: plan.planHash,
+        snapshotHash: plan.snapshotHash,
+        ruleManifestHash: plan.ruleManifestHash,
+        questionManifestHash: plan.questionManifestHash,
+    },
+    conformance: localConformanceFor(plan),
+    readiness: readinessFor(plan.binding),
+});
+
 /** Certifies exact plan, context, partition, evaluation, aggregation, and request coverage. */
 export const createMeceCertificate = (
     plan: MecePlan,
@@ -284,37 +325,11 @@ export const createMeceCertificate = (
     );
     const requestEvidence = requestEvidenceFor(plan, answeredEvaluations);
     const usage = usageEvidenceFor(requestEvidence);
-    const body = {
-        version: 2 as const,
-        planId: plan.id,
-        planHash: plan.planHash,
-        snapshotHash: plan.snapshotHash,
-        ruleManifestHash: plan.ruleManifestHash,
-        questionManifestHash: plan.questionManifestHash,
-        snapshotManifest: plan.sourceManifest,
-        ruleManifest: plan.ruleManifest,
-        questionDefinitions: plan.questionDefinitions,
-        obligations: plan.obligations,
-        planned: obligationIds,
-        contextPlans: plan.contextPlans.map(contextPlanCertificateRecord),
-        partitionPlans: plan.partitionPlans,
-        evaluated: obligationIds,
-        evaluations: verifiedEvaluations.map(evaluationPayload),
-        aggregated: obligationIds,
+    const body = certificateBodyFor(plan, verifiedEvaluations, obligationIds, {
         aggregation,
-        statuses: completeStatuses(obligationIds),
         requests: requestEvidence,
         usage,
-        integrity: {
-            status: "verified" as const,
-            planHash: plan.planHash,
-            snapshotHash: plan.snapshotHash,
-            ruleManifestHash: plan.ruleManifestHash,
-            questionManifestHash: plan.questionManifestHash,
-        },
-        conformance: localConformanceFor(plan),
-        readiness: readinessFor(plan.binding),
-    };
+    });
     const certificate = deepFreeze({
         ...body,
         certificateHash: hashJson(body),

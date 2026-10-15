@@ -295,29 +295,26 @@ const preludeMarkers = (prelude: readonly string[]) => {
 };
 
 /** Markers must pair, accompany hunks, and agree with the header paths. */
+const markerPathsMatch = (
+    oldMarker: NonNullable<PatchMarker>,
+    newMarker: NonNullable<PatchMarker>,
+    paths: { oldPath: string; newPath: string },
+) =>
+    (oldMarker.path === null || oldMarker.path === paths.oldPath) &&
+    (newMarker.path === null || newMarker.path === paths.newPath) &&
+    (paths.oldPath === paths.newPath ||
+        (oldMarker.path !== null && newMarker.path !== null));
+
 const markersAreConsistent = (
     markers: ReturnType<typeof preludeMarkers>,
     paths: { oldPath: string; newPath: string },
     hasHunks: boolean,
 ) => {
     const { oldMarker, newMarker, oldMarkerFound, newMarkerFound } = markers;
-    if (
-        oldMarkerFound !== newMarkerFound ||
-        (hasHunks && (!oldMarkerFound || !newMarkerFound)) ||
-        (oldMarkerFound && oldMarker === null) ||
-        (newMarkerFound && newMarker === null)
-    ) {
-        return false;
-    }
-    return (
-        !(oldMarkerFound && newMarkerFound) ||
-        !(
-            (oldMarker?.path !== null && oldMarker?.path !== paths.oldPath) ||
-            (newMarker?.path !== null && newMarker?.path !== paths.newPath) ||
-            (paths.oldPath !== paths.newPath &&
-                (oldMarker?.path === null || newMarker?.path === null))
-        )
-    );
+    if (oldMarkerFound !== newMarkerFound) return false;
+    if (!oldMarkerFound) return !hasHunks;
+    if (oldMarker === null || newMarker === null) return false;
+    return markerPathsMatch(oldMarker, newMarker, paths);
 };
 
 type HunkFold = {
@@ -330,11 +327,11 @@ type HunkFold = {
 /** Adds one hunk's candidates; an invalid or out-of-order hunk is skipped and marks the section unsupported. */
 const foldHunk = (
     fold: HunkFold,
-    header: string,
-    body: readonly string[],
-    oldPath: string | null,
-    newPath: string | null,
+    hunkInput: Readonly<{ header: string; body: readonly string[] }>,
+    paths: Readonly<{ oldPath: string | null; newPath: string | null }>,
 ): HunkFold => {
+    const { header, body } = hunkInput;
+    const { oldPath, newPath } = paths;
     const unsupported = { ...fold, unsupported: true };
     if (withoutCarriageReturn(header).startsWith("@@@")) return unsupported;
     const hunk = parseHunk(header, body, oldPath, newPath);
@@ -403,13 +400,14 @@ export const parseDiffSection = (
         (fold, start, position) =>
             foldHunk(
                 fold,
-                lines[start] ?? "",
-                lines.slice(
-                    start + 1,
-                    hunkStarts[position + 1] ?? lines.length,
-                ),
-                oldPath,
-                newPath,
+                {
+                    header: lines[start] ?? "",
+                    body: lines.slice(
+                        start + 1,
+                        hunkStarts[position + 1] ?? lines.length,
+                    ),
+                },
+                { oldPath, newPath },
             ),
         {
             candidates: [],

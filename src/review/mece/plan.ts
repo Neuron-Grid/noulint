@@ -101,22 +101,29 @@ const obligationRecordsFor = (specs: readonly ObligationSpec[]) =>
 /** Plans each obligation's required sources, question, and capability admission. */
 const contextPlansFor = (
     input: ReviewInput,
-    sourceManifest: ReturnType<typeof buildSourceManifest>,
-    specs: readonly ObligationSpec[],
-    loaded: LoadedRules,
-    binding: SystemOneProviderModelBinding,
-    options: CreateMecePlanOptions,
+    context: {
+        readonly sourceManifest: ReturnType<typeof buildSourceManifest>;
+        readonly specs: readonly ObligationSpec[];
+        readonly loaded: LoadedRules;
+        readonly binding: SystemOneProviderModelBinding;
+        readonly options: CreateMecePlanOptions;
+    },
 ) =>
-    specs
+    context.specs
         .map((obligation) => {
+            const { sourceManifest, loaded, binding, options } = context;
             const sources = resolveRuleSources(
                 input,
                 sourceManifest,
                 obligation.rule,
-                obligation.kind === "file" ? obligation.filePath : undefined,
-                obligation.kind === "relation"
-                    ? obligation.relation
-                    : undefined,
+                {
+                    ...(obligation.kind === "file"
+                        ? { perFilePath: obligation.filePath }
+                        : {}),
+                    ...(obligation.kind === "relation"
+                        ? { relation: obligation.relation }
+                        : {}),
+                },
             );
             const question = loaded.questions[obligation.rule.questionId];
             if (question === undefined)
@@ -216,12 +223,15 @@ type Partition = PartitionPlanning["plan"]["partitions"][number];
 /** One budgeted request for a batch of contexts in one partition, with its admission decision. */
 const plannedRequestFor = (
     planId: string,
-    partitionPlan: PartitionPlanning["plan"],
-    partition: Partition,
-    request: SystemOneRequest,
-    batch: readonly ContextPlan[],
-    binding: SystemOneProviderModelBinding,
+    context: {
+        readonly partitionPlan: PartitionPlanning["plan"];
+        readonly partition: Partition;
+        readonly request: SystemOneRequest;
+        readonly batch: readonly ContextPlan[];
+        readonly binding: SystemOneProviderModelBinding;
+    },
 ) => {
+    const { partitionPlan, partition, request, batch, binding } = context;
     const budget = assessSystemOneRequestBudget(request, binding);
     const reasons = new Set<string>([
         ...budget.reasons,
@@ -274,14 +284,13 @@ const partitionRequestsFor = (
             ),
         );
     return batchContexts(state, asked, binding).map((batch) =>
-        plannedRequestFor(
-            planId,
+        plannedRequestFor(planId, {
             partitionPlan,
             partition,
-            requestForContexts(state, batch),
+            request: requestForContexts(state, batch),
             batch,
             binding,
-        ),
+        }),
     );
 };
 
@@ -298,6 +307,32 @@ const plannedRequestsFor = (
             ),
         )
         .toSorted((left, right) => compareStrings(left.id, right.id));
+
+const partitionPlanningFor = (
+    input: ReviewInput,
+    context: {
+        readonly contextPlans: readonly ContextPlan[];
+        readonly sourceManifest: ReturnType<typeof buildSourceManifest>;
+        readonly rules: LoadedRules["rules"];
+        readonly binding: SystemOneProviderModelBinding;
+        readonly options: CreateMecePlanOptions;
+    },
+) => {
+    const ruleById = new Map(context.rules.map((rule) => [rule.id, rule]));
+    return planContextPartitions(input, context.contextPlans, {
+        ruleFor: (ruleId) => {
+            const rule = ruleById.get(ruleId);
+            if (rule === undefined)
+                throw new Error(`MECE rule ${ruleId} is missing.`);
+            return rule;
+        },
+        sourceManifest: context.sourceManifest,
+        binding: context.binding,
+        ...(context.options.detailFocusPolicy === undefined
+            ? {}
+            : { detailFocusPolicy: context.options.detailFocusPolicy }),
+    });
+};
 
 /**
  * Creates immutable, exact-coverage obligations, context partition plans, and
@@ -321,30 +356,20 @@ export const buildMecePlan = (
     })}`;
     const obligationSpecs = createObligationSpecs(input, loaded.rules);
     const obligations = obligationRecordsFor(obligationSpecs);
-    const contextPlans = contextPlansFor(
-        input,
+    const contextPlans = contextPlansFor(input, {
         sourceManifest,
-        obligationSpecs,
+        specs: obligationSpecs,
         loaded,
         binding,
         options,
-    );
-    const ruleById = new Map(loaded.rules.map((rule) => [rule.id, rule]));
-    const partitionPlanning = planContextPartitions(
-        input,
+    });
+    const partitionPlanning = partitionPlanningFor(input, {
         contextPlans,
-        (ruleId) => {
-            const rule = ruleById.get(ruleId);
-            if (rule === undefined)
-                throw new Error(`MECE rule ${ruleId} is missing.`);
-            return rule;
-        },
         sourceManifest,
+        rules: loaded.rules,
         binding,
-        options.detailFocusPolicy === undefined
-            ? {}
-            : { detailFocusPolicy: options.detailFocusPolicy },
-    );
+        options,
+    });
     const requests = plannedRequestsFor(planId, partitionPlanning, binding);
     const partitionPlans = partitionPlanning
         .map(({ plan: partitionPlan }) => partitionPlan)

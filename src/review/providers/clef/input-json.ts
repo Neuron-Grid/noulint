@@ -58,11 +58,22 @@ const arraySnapshot = (entry: unknown[], ancestors: readonly object[]) => {
 const objectSnapshot = (entry: object, ancestors: readonly object[]) => {
     if (!isPlainRecord(entry)) return notJson("Invalid JSON object.");
     const keys = Reflect.ownKeys(entry);
-    if (keys.some((key) => typeof key !== "string"))
+    const stringKeys = keys.filter(
+        (key): key is string => typeof key === "string",
+    );
+    if (stringKeys.length !== keys.length)
         return notJson("Invalid JSON object key.");
+    return objectProperties(entry, stringKeys, ancestors);
+};
+
+/** Validates descriptors and values after symbol keys have been rejected. */
+const objectProperties = (
+    entry: object,
+    keys: readonly string[],
+    ancestors: readonly object[],
+) => {
     const properties: Array<[string, SystemOneJsonValue]> = [];
     for (const key of keys) {
-        if (typeof key !== "string") return notJson("Invalid JSON object key.");
         const descriptor = Object.getOwnPropertyDescriptor(entry, key);
         if (descriptor === undefined || !descriptor.enumerable)
             return notJson("Invalid JSON object key.");

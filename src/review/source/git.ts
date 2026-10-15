@@ -86,6 +86,31 @@ export const gitIdentityForPath = (index: GitIndexSnapshot, path: string) => {
     } satisfies ReviewFileIdentity;
 };
 
+const readIndexBlob = (
+    entry: GitIndexEntry,
+    cwd: string,
+    identity: ReviewFileIdentity,
+) => {
+    if (entry.mode === "120000") {
+        return { kind: "unsupported", reason: "symbolic-link" } as const;
+    }
+    if (entry.mode !== "100644" && entry.mode !== "100755") {
+        return { kind: "unsupported", reason: "not-regular-file" } as const;
+    }
+    try {
+        return {
+            kind: "content",
+            content: runGit(["cat-file", "blob", entry.objectId], cwd),
+            identity,
+        } as const;
+    } catch (error) {
+        return {
+            kind: "read-error",
+            message: error instanceof Error ? error.message : String(error),
+        } as const;
+    }
+};
+
 const readIndexFile = (
     path: string,
     cwd: string,
@@ -118,24 +143,7 @@ const readIndexFile = (
             message: "Staged source changed while being collected.",
         } as const;
     }
-    if (entry.mode === "120000") {
-        return { kind: "unsupported", reason: "symbolic-link" } as const;
-    }
-    if (entry.mode !== "100644" && entry.mode !== "100755") {
-        return { kind: "unsupported", reason: "not-regular-file" } as const;
-    }
-    try {
-        return {
-            kind: "content",
-            content: runGit(["cat-file", "blob", entry.objectId], cwd),
-            identity,
-        } as const;
-    } catch (error) {
-        return {
-            kind: "read-error",
-            message: error instanceof Error ? error.message : String(error),
-        } as const;
-    }
+    return readIndexBlob(entry, cwd, identity);
 };
 
 export const indexFileReader = (

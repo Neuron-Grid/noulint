@@ -38,7 +38,7 @@ test("installer release-tag pattern matches GitLab CI", () => {
         fileURLToPath(new URL("../.gitlab-ci.yml", import.meta.url)),
         "utf8",
     );
-    const ciPattern = /RELEASE_TAG_PATTERN: '\/\^(.+)\$\/'/.exec(ci)?.[1];
+    const ciPattern = ci.match(/RELEASE_TAG_PATTERN: '\/\^(.+)\$\/'/u)?.[1];
     expect(ciPattern).toBeDefined();
     const source = readFileSync(installer, "utf8");
     expect(source).toContain(`$versionPattern = '\\A${ciPattern}\\z'`);

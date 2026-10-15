@@ -154,9 +154,9 @@ test("a single oversized question fails alone while smaller questions remain adm
     if (oversizedRequest === undefined)
         throw new Error("Expected an inadmissible request.");
     expect(
-        createFailedMeceEvaluations(plan, oversizedRequest, "preflight").map(
-            ({ obligationId }) => obligationId,
-        ),
+        createFailedMeceEvaluations(plan, oversizedRequest, {
+            reason: "preflight",
+        }).map(({ obligationId }) => obligationId),
     ).toEqual([...oversizedRequest.obligationIds]);
 });
 
@@ -171,11 +171,9 @@ test("oversized requests stay planned but are not admitted or certified", () => 
     expect(plan.requests).toHaveLength(1);
     expect(request.admitted).toBe(false);
     expect(request.reasons).toContain("input-byte-budget");
-    const failed = createFailedMeceEvaluations(
-        plan,
-        request,
-        "budget exceeded",
-    );
+    const failed = createFailedMeceEvaluations(plan, request, {
+        reason: "budget exceeded",
+    });
     expect(failed).toHaveLength(1);
     expect(failed[0]?.questionState).toBe("generated-not-sent");
     expect(failed[0]?.status).toBe("ERROR");

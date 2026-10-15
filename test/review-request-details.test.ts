@@ -207,6 +207,25 @@ test("selects highest-probability detail targets while retaining complete projec
     expect(captured.output.all.join("\n")).not.toContain("secondMarker");
 });
 
+const expectNoDetailFailureReport = (
+    captured: ReturnType<typeof recordReport>,
+) => {
+    expect(
+        captured.report.all.some(
+            (line) =>
+                line.startsWith("Original:") ||
+                line.startsWith("Question:") ||
+                line.startsWith("DETAIL "),
+        ),
+    ).toBe(false);
+    expect(captured.report.all.join("\n")).toContain(
+        "Overall total provider usage:",
+    );
+    expect(captured.report.all.join("\n")).not.toContain(
+        "BLOCK     F01_SHARED_MUTABLE_STATE",
+    );
+};
+
 test("a selected detail failure does not refill the limit and hides the raw API error", async () => {
     const input = createInput([
         sourceFile("src/work.ts", "export const workMarker = true;\n"),
@@ -257,21 +276,8 @@ test("a selected detail failure does not refill the limit and hides the raw API 
         "F01_SHARED_MUTABLE_STATE:c1",
         "F02_MUTATION_SCOPE:c1",
     ]);
-    expect(
-        captured.output.all.some(
-            (line) =>
-                line.startsWith("Original:") ||
-                line.startsWith("Question:") ||
-                line.startsWith("DETAIL "),
-        ),
-    ).toBe(false);
-    expect(captured.output.all.join("\n")).toContain(
-        "Overall total provider usage:",
-    );
+    expectNoDetailFailureReport(recorded);
     expect(JSON.stringify(captured).includes(API_KEY)).toBe(false);
-    expect(captured.output.all.join("\n")).not.toContain(
-        "BLOCK     F01_SHARED_MUTABLE_STATE",
-    );
 });
 
 test("an incomplete baseline request makes no detail request and publishes no normal report", async () => {

@@ -28,29 +28,21 @@ const snapshotMetadataHash = (snapshot: ReviewSourceSnapshot) => {
     return hashJson(metadata);
 };
 
-/** Builds immutable, provider-neutral source and exclusion evidence for one collected input. */
-export const createReviewSourceSnapshot = (
-    input: ReviewInput,
-    metadata: {
-        expectedSources: readonly string[];
-        files: readonly {
-            path: string;
-            contentHash: string;
-            identity?: ReviewFileIdentity;
-        }[];
-        exclusions: readonly ReviewSnapshotExclusion[];
-        directories: readonly ReviewDirectoryIdentity[];
-        indexTreeHash?: string;
-        indexFileIdentity?: ReviewFileVersionIdentity;
-    },
-) => {
-    const expectedSources = [...metadata.expectedSources].toSorted(
-        compareStrings,
-    );
-    if (new Set(expectedSources).size !== expectedSources.length) {
-        throw new Error("Source snapshot contains duplicate expected paths.");
-    }
-    const files = metadata.files
+type SourceSnapshotMetadata = Readonly<{
+    expectedSources: readonly string[];
+    files: readonly {
+        path: string;
+        contentHash: string;
+        identity?: ReviewFileIdentity;
+    }[];
+    exclusions: readonly ReviewSnapshotExclusion[];
+    directories: readonly ReviewDirectoryIdentity[];
+    indexTreeHash?: string;
+    indexFileIdentity?: ReviewFileVersionIdentity;
+}>;
+
+const snapshotFiles = (files: SourceSnapshotMetadata["files"]) =>
+    files
         .map((file) => {
             if (file.identity === undefined) {
                 throw new Error(
@@ -60,11 +52,12 @@ export const createReviewSourceSnapshot = (
             return { ...file, identity: file.identity };
         })
         .toSorted((left, right) => compareStrings(left.path, right.path));
-    const exclusions = [...metadata.exclusions].toSorted(
-        (left, right) =>
-            compareStrings(left.path, right.path) ||
-            compareStrings(left.reason, right.reason),
-    );
+
+const assertSourceClassifications = (
+    expectedSources: readonly string[],
+    files: SourceSnapshotMetadata["files"],
+    exclusions: SourceSnapshotMetadata["exclusions"],
+) => {
     const classifications = Map.groupBy(
         [...files, ...exclusions],
         (item) => item.path,
@@ -81,6 +74,26 @@ export const createReviewSourceSnapshot = (
             "Source snapshot has an unclassified or duplicate expected path.",
         );
     }
+};
+
+/** Builds immutable, provider-neutral source and exclusion evidence for one collected input. */
+export const createReviewSourceSnapshot = (
+    input: ReviewInput,
+    metadata: SourceSnapshotMetadata,
+) => {
+    const expectedSources = [...metadata.expectedSources].toSorted(
+        compareStrings,
+    );
+    if (new Set(expectedSources).size !== expectedSources.length) {
+        throw new Error("Source snapshot contains duplicate expected paths.");
+    }
+    const files = snapshotFiles(metadata.files);
+    const exclusions = [...metadata.exclusions].toSorted(
+        (left, right) =>
+            compareStrings(left.path, right.path) ||
+            compareStrings(left.reason, right.reason),
+    );
+    assertSourceClassifications(expectedSources, files, exclusions);
 
     const directories = [
         ...new Map(

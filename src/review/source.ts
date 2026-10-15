@@ -51,6 +51,12 @@ export type {
 
 type ReviewableFiles = ReturnType<typeof collectReviewableFiles>;
 
+type SourceCollectionRequest = Readonly<{
+    root: string;
+    source: ReviewSourceName;
+    options: ReviewInputCollectionOptions;
+}>;
+
 /** Selects review paths and rejects sensitive diff paths before any content is read. */
 const reviewTargetPaths = (source: ReviewSourceName, paths: SourcePaths) => {
     const changedPaths = withoutIgnored(paths.changedPaths, paths.ignoredPaths);
@@ -67,14 +73,13 @@ const reviewTargetPaths = (source: ReviewSourceName, paths: SourcePaths) => {
 
 /** Reads context files from the index or working tree, binding identities when required. */
 const readReviewableFiles = (
-    root: string,
-    source: ReviewSourceName,
+    request: SourceCollectionRequest,
     contextPaths: readonly string[],
     pass: CollectionPass,
-    completeContext: boolean,
 ) => {
+    const { root, source, options } = request;
     const captureIdentity =
-        completeContext || source === "staged"
+        options.completeContext === true || source === "staged"
             ? identityCaptureFor(source, pass.index, pass.pathStates)
             : undefined;
     return collectReviewableFiles(contextPaths, root, {
@@ -146,24 +151,17 @@ const snapshotFor = (
 
 /** Reads one pass's review target: context files, diff provenance, and the diff text. */
 const observeReviewTarget = (
-    root: string,
-    source: ReviewSourceName,
+    request: SourceCollectionRequest,
     strategy: SourceStrategy,
     pass: CollectionPass,
-    options: ReviewInputCollectionOptions,
 ) => {
+    const { root, source, options } = request;
     const completeContext = options.completeContext === true;
     const { changedPaths, contextPaths } = reviewTargetPaths(
         source,
         pass.inventory.paths,
     );
-    const reviewable = readReviewableFiles(
-        root,
-        source,
-        contextPaths,
-        pass,
-        completeContext,
-    );
+    const reviewable = readReviewableFiles(request, contextPaths, pass);
     const locationMetadata = locationMetadataFor(
         root,
         source,
@@ -216,11 +214,9 @@ export const collectReviewInput = (
     const completeContext = options.completeContext === true;
     const before = openCollectionPass(root, source, strategy, completeContext);
     const observed = observeReviewTarget(
-        root,
-        source,
+        { root, source, options },
         strategy,
         before,
-        options,
     );
     const input = reviewInputFrom(source, strategy, observed, completeContext);
     if (!completeContext) {

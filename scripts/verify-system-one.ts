@@ -85,6 +85,12 @@ type CheckReport = {
 };
 
 type Output = { log: (line: string) => void; error: (line: string) => void };
+type VerificationDependencies = Readonly<{
+    environment: NodeJS.ProcessEnv;
+    transport: Fetch;
+    now: () => number;
+    output: Output;
+}>;
 
 type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
@@ -429,11 +435,9 @@ const runVerification = async (
  */
 const main = async (
     args: readonly string[],
-    environment: NodeJS.ProcessEnv,
-    transport: Fetch,
-    now: () => number,
-    output: Output,
+    dependencies: VerificationDependencies,
 ) => {
+    const { environment, transport, now, output } = dependencies;
     const parsed = parseArguments(args);
     const providerId = parsed.modelId === "jev" ? "typesafe" : "cloudflare";
     const configuration = resolveApiConfig({
@@ -470,15 +474,14 @@ const main = async (
 };
 
 if (import.meta.main) {
-    const exitCode = await main(
-        process.argv.slice(2),
-        process.env,
-        globalThis.fetch,
-        Date.now,
-        {
+    const exitCode = await main(process.argv.slice(2), {
+        environment: process.env,
+        transport: globalThis.fetch,
+        now: Date.now,
+        output: {
             log: (line) => console.log(line),
             error: (line) => console.error(line),
         },
-    );
+    });
     if (exitCode !== 0) process.exitCode = exitCode;
 }

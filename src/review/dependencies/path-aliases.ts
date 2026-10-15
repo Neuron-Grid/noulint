@@ -11,44 +11,19 @@ type PathAlias = {
 
 const invalidAliases = (reason: string) => ({ ok: false as const, reason });
 
-/**
- * Reads `compilerOptions.paths` from the snapshot's root `tsconfig.json`.
- * `extends` is not followed. Missing configuration or options means no aliases;
- * present but malformed configuration is returned as an explicit failure.
- * @param tsconfig Root tsconfig text from the immutable snapshot, if collected.
- */
-export const pathAliases = (tsconfig: string | undefined) => {
-    if (tsconfig === undefined) return { ok: true as const, aliases: [] };
-    const configText = tsconfig.startsWith("\uFEFF")
-        ? tsconfig.slice(1)
-        : tsconfig;
-    const parsed = parseStrictJson(withoutJsonComments(configText));
-    if (!parsed.ok) return invalidAliases(parsed.reason);
-    if (!isRecord(parsed.value)) return invalidAliases("invalid-root");
-    const compilerOptions = parsed.value["compilerOptions"];
-    if (compilerOptions === undefined)
-        return { ok: true as const, aliases: [] };
-    if (!isRecord(compilerOptions))
-        return invalidAliases("invalid-compiler-options");
-    const baseUrl = compilerOptions["baseUrl"];
-    if (baseUrl !== undefined && typeof baseUrl !== "string")
-        return invalidAliases("invalid-base-url");
-    const paths = compilerOptions["paths"];
-    if (paths === undefined) return { ok: true as const, aliases: [] };
-    if (!isRecord(paths)) return invalidAliases("invalid-paths");
-    const root = typeof baseUrl === "string" ? baseUrl : ".";
+const isPathTargets = (value: unknown): value is string[] =>
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every(
+        (target) =>
+            typeof target === "string" &&
+            target.indexOf("*", target.indexOf("*") + 1) < 0,
+    );
+
+const normalizePathAliases = (paths: Record<string, unknown>, root: string) => {
     const aliases = Object.entries(paths).map(([pattern, targets]) => {
         const star = pattern.indexOf("*");
-        if (
-            pattern.indexOf("*", star + 1) >= 0 ||
-            !Array.isArray(targets) ||
-            targets.length === 0 ||
-            !targets.every(
-                (target) =>
-                    typeof target === "string" &&
-                    target.indexOf("*", target.indexOf("*") + 1) < 0,
-            )
-        ) {
+        if (pattern.indexOf("*", star + 1) >= 0 || !isPathTargets(targets)) {
             return invalidAliases("invalid-path-alias");
         }
         return {
@@ -74,6 +49,39 @@ export const pathAliases = (tsconfig: string | undefined) => {
                     compareStrings(left.prefix, right.prefix),
             ),
     };
+};
+
+const parseTsconfig = (tsconfig: string) =>
+    parseStrictJson(
+        withoutJsonComments(
+            tsconfig.startsWith("\uFEFF") ? tsconfig.slice(1) : tsconfig,
+        ),
+    );
+
+/**
+ * Reads `compilerOptions.paths` from the snapshot's root `tsconfig.json`.
+ * `extends` is not followed. Missing configuration or options means no aliases;
+ * present but malformed configuration is returned as an explicit failure.
+ * @param tsconfig Root tsconfig text from the immutable snapshot, if collected.
+ */
+export const pathAliases = (tsconfig: string | undefined) => {
+    if (tsconfig === undefined) return { ok: true as const, aliases: [] };
+    const parsed = parseTsconfig(tsconfig);
+    if (!parsed.ok) return invalidAliases(parsed.reason);
+    if (!isRecord(parsed.value)) return invalidAliases("invalid-root");
+    const compilerOptions = parsed.value["compilerOptions"];
+    if (compilerOptions === undefined)
+        return { ok: true as const, aliases: [] };
+    if (!isRecord(compilerOptions))
+        return invalidAliases("invalid-compiler-options");
+    const baseUrl = compilerOptions["baseUrl"];
+    if (baseUrl !== undefined && typeof baseUrl !== "string")
+        return invalidAliases("invalid-base-url");
+    const paths = compilerOptions["paths"];
+    if (paths === undefined) return { ok: true as const, aliases: [] };
+    if (!isRecord(paths)) return invalidAliases("invalid-paths");
+    const root = typeof baseUrl === "string" ? baseUrl : ".";
+    return normalizePathAliases(paths, root);
 };
 
 /** Resolves a module specifier against the configured path aliases. */

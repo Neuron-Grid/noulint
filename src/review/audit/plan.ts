@@ -222,20 +222,21 @@ const diffSnapshotFor = (input: ReviewInput) => {
 /** Each core scope (a project file, or the diff) times each rule scoped to it. */
 const obligationsFor = (
     source: ReviewInput["source"],
-    files: readonly FileSnapshot[],
-    diff: DiffSnapshot | undefined,
-    rules: readonly { id: string }[],
-    ruleScopes: Readonly<Record<string, readonly string[]>>,
+    scopes: { files: readonly FileSnapshot[]; diff: DiffSnapshot | undefined },
+    rules: {
+        manifest: readonly { id: string }[];
+        byRule: Readonly<Record<string, readonly string[]>>;
+    },
 ) => {
     const obligationScopes =
         source === "project"
-            ? files.map(({ scopeId, path }) => ({ scopeId, key: path }))
-            : diff === undefined
+            ? scopes.files.map(({ scopeId, path }) => ({ scopeId, key: path }))
+            : scopes.diff === undefined
               ? []
-              : [{ scopeId: diff.scopeId, key: "diff" }];
+              : [{ scopeId: scopes.diff.scopeId, key: "diff" }];
     return obligationScopes.flatMap(({ scopeId, key }) =>
-        rules
-            .filter(({ id }) => ruleScopes[id]?.includes(key))
+        rules.manifest
+            .filter(({ id }) => rules.byRule[id]?.includes(key))
             .map(
                 ({ id: ruleId }) =>
                     ({
@@ -278,10 +279,8 @@ export const createAuditPlan = (
     const ruleManifestHash = hashJson(rules);
     const obligations = obligationsFor(
         snapshotInput.source,
-        files,
-        diff,
-        rules,
-        ruleScopesByQuestion,
+        { files, diff },
+        { manifest: rules, byRule: ruleScopesByQuestion },
     );
     const auditPlanHash = hashJson({
         snapshotHash,
@@ -318,58 +317,58 @@ const sameOptionalPaths = (
     right: string[] | undefined,
 ) => canonicalJson(left) === canonicalJson(right);
 
-/**
- * Returns every fixed obligation for a request's exact project-file subset or full diff scope.
- * Source, context, and question changes are rejected instead of silently changing the plan.
- */
-export const obligationsForInput = (
-    plan: AuditPlan,
-    current: ReviewInput,
-    questions: Record<string, NoulQuestion>,
-) => {
-    if (
-        current.source !== plan.input.source ||
-        canonicalJson(current.labels) !== canonicalJson(plan.input.labels) ||
-        current.diff !== plan.input.diff ||
-        canonicalJson(current.skippedSensitive) !==
-            canonicalJson(plan.input.skippedSensitive) ||
-        canonicalJson(current.skippedGenerated) !==
-            canonicalJson(plan.input.skippedGenerated) ||
-        canonicalJson(current.skippedUnsupported) !==
-            canonicalJson(plan.input.skippedUnsupported) ||
-        !sameOptionalPaths(
+const assertPlanMetadata = (plan: AuditPlan, current: ReviewInput) => {
+    const metadataMatches =
+        current.source === plan.input.source &&
+        canonicalJson(current.labels) === canonicalJson(plan.input.labels) &&
+        current.diff === plan.input.diff &&
+        canonicalJson(current.skippedSensitive) ===
+            canonicalJson(plan.input.skippedSensitive) &&
+        canonicalJson(current.skippedGenerated) ===
+            canonicalJson(plan.input.skippedGenerated) &&
+        canonicalJson(current.skippedUnsupported) ===
+            canonicalJson(plan.input.skippedUnsupported) &&
+        sameOptionalPaths(
             current.unanchoredDiffPaths,
             plan.input.unanchoredDiffPaths,
-        )
-    ) {
+        );
+    if (!metadataMatches) {
         fail(
             "request-scope",
             "request metadata differs from the immutable snapshot.",
         );
     }
+};
 
+const assertQuestionCompatibility = (
+    plan: AuditPlan,
+    current: ReviewInput,
+    questions: Record<string, NoulQuestion>,
+) => {
     const requestedRules = buildRuleManifest(current.source, questions);
-    if (
-        hashJson(requestedRules) !== plan.ruleManifestHash ||
-        canonicalJson(requestedRules) !== canonicalJson(plan.rules)
-    ) {
+    const questionsMatch =
+        hashJson(requestedRules) === plan.ruleManifestHash &&
+        canonicalJson(requestedRules) === canonicalJson(plan.rules);
+    if (!questionsMatch) {
         fail(
             "rule-manifest",
             "the request question set differs from the fixed manifest.",
         );
     }
+};
 
+const assertSourceSubset = (plan: AuditPlan, current: ReviewInput) => {
     const expectedFiles = new Map(
         plan.input.sourceContext.map((file) => [file.path, file]),
     );
     const seenPaths = new Set<string>();
     for (const file of current.sourceContext) {
         const expected = expectedFiles.get(file.path);
-        if (
+        const isUnexpected =
             expected === undefined ||
             seenPaths.has(file.path) ||
-            !sameSourceFile(expected, file)
-        ) {
+            !sameSourceFile(expected, file);
+        if (isUnexpected) {
             fail(
                 "request-scope",
                 "request source is not an exact snapshot subset.",
@@ -377,7 +376,9 @@ export const obligationsForInput = (
         }
         seenPaths.add(file.path);
     }
+};
 
+const assertScopeCompatibility = (plan: AuditPlan, current: ReviewInput) => {
     const currentPaths = current.sourceContext.map((file) => file.path);
     if (!sameStringSet(current.reviewablePaths, currentPaths)) {
         fail(
@@ -392,26 +393,48 @@ export const obligationsForInput = (
                 "project requests require at least one source file.",
             );
         }
-    } else {
-        const originalPaths = plan.input.sourceContext.map((file) => file.path);
-        if (
-            current.sourceContext.length !== plan.input.sourceContext.length ||
-            canonicalJson(currentPaths) !== canonicalJson(originalPaths) ||
-            canonicalJson(current.changedPaths) !==
-                canonicalJson(plan.input.changedPaths)
-        ) {
-            fail(
-                "request-scope",
-                "change requests must retain the full immutable context.",
-            );
-        }
+        return;
     }
+    const originalPaths = plan.input.sourceContext.map((file) => file.path);
+    const fullContextMatches =
+        current.sourceContext.length === plan.input.sourceContext.length &&
+        canonicalJson(currentPaths) === canonicalJson(originalPaths) &&
+        canonicalJson(current.changedPaths) ===
+            canonicalJson(plan.input.changedPaths);
+    if (!fullContextMatches) {
+        fail(
+            "request-scope",
+            "change requests must retain the full immutable context.",
+        );
+    }
+};
 
+const obligationIdsForCurrentScope = (
+    plan: AuditPlan,
+    current: ReviewInput,
+) => {
+    const paths = current.sourceContext.map((file) => file.path);
     const scopeIds =
         current.source === "project"
-            ? new Set(currentPaths.map((path) => `file:${hash(path)}`))
+            ? new Set(paths.map((path) => `file:${hash(path)}`))
             : new Set(["diff"]);
     return plan.obligations
         .filter((obligation) => scopeIds.has(obligation.scopeId))
         .map(({ id }) => id);
+};
+
+/**
+ * Returns every fixed obligation for a request's exact project-file subset or full diff scope.
+ * Source, context, and question changes are rejected instead of silently changing the plan.
+ */
+export const obligationsForInput = (
+    plan: AuditPlan,
+    current: ReviewInput,
+    questions: Record<string, NoulQuestion>,
+) => {
+    assertPlanMetadata(plan, current);
+    assertQuestionCompatibility(plan, current, questions);
+    assertSourceSubset(plan, current);
+    assertScopeCompatibility(plan, current);
+    return obligationIdsForCurrentScope(plan, current);
 };

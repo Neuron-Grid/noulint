@@ -58,6 +58,28 @@ const withSnapshot = (input: ReviewInput): ReviewInput => ({
     }),
 });
 
+const candidatePath = (instructions: string) => {
+    for (const match of instructions.matchAll(
+        /"([^"]+)" \(project, lines \d+-\d+\)/gu,
+    )) {
+        return match[1];
+    }
+    return undefined;
+};
+
+const partitionScore = (body: RequestPayload, id: string) => {
+    const question = body.questions[id];
+    const path =
+        question === undefined
+            ? undefined
+            : candidatePath(question.instructions);
+    if (id.includes(":c")) return path === "src/c.ts" ? 0.95 : 0.1;
+    return id === "F01_SHARED_MUTABLE_STATE" &&
+        body.state.review_paths.includes("src/c.ts")
+        ? 0.95
+        : 0.1;
+};
+
 const run = async (
     input: ReviewInput,
     respondTo: (body: RequestPayload, index: number) => Response,
@@ -96,10 +118,21 @@ test("an oversized project is evaluated partition by partition and certified onc
         ),
     );
 
+    expectPartitionedProjectRequests(result);
+    expectPartitionedCertificate(result);
+});
+
+const expectPartitionedProjectRequests = (
+    result: Awaited<ReturnType<typeof run>>,
+) => {
     expect(result.outcome).toEqual({ status: "BLOCK", exitCode: 1 });
     expect(result.requests).toHaveLength(3);
     expect(
-        result.requests.map(({ state }) => state.review_paths).toSorted(),
+        result.requests
+            .map(({ state }) => state.review_paths)
+            .toSorted((left, right) =>
+                left.join("\0").localeCompare(right.join("\0")),
+            ),
     ).toEqual([
         ["src/a.ts", "src/b.ts"],
         ["src/c.ts", "src/d.ts"],
@@ -112,6 +145,11 @@ test("an oversized project is evaluated partition by partition and certified onc
                 Object.keys(questions).length === 20,
         ),
     ).toBe(true);
+};
+
+const expectPartitionedCertificate = (
+    result: Awaited<ReturnType<typeof run>>,
+) => {
     expect(result.published).toHaveLength(1);
     const certificate = result.published[0]?.[0];
     if (certificate === undefined) throw new Error("Expected a certificate.");
@@ -142,7 +180,7 @@ test("an oversized project is evaluated partition by partition and certified onc
         ),
     ).toBe(true);
     expect(result.lines).toContain("BLOCK     F01_SHARED_MUTABLE_STATE: 0.950");
-});
+};
 
 test("a failed partition request fails closed and stops sending later partitions", async () => {
     const result = await run(multiFileProject(), (body, index) =>
@@ -179,23 +217,9 @@ test("a failed partition request fails closed and stops sending later partitions
 });
 
 test("details on a partitioned project evaluate each candidate in a partition holding it", async () => {
-    const candidatePath = (instructions: string) =>
-        /"([^"]+)" \(project, lines \d+-\d+\)/u.exec(instructions)?.[1];
     const result = await run(
         withSnapshot(multiFileProject()),
-        (body) =>
-            respond(body, (id) => {
-                const question = body.questions[id];
-                const path =
-                    question === undefined
-                        ? undefined
-                        : candidatePath(question.instructions);
-                if (id.includes(":c")) return path === "src/c.ts" ? 0.95 : 0.1;
-                return id === "F01_SHARED_MUTABLE_STATE" &&
-                    body.state.review_paths.includes("src/c.ts")
-                    ? 0.95
-                    : 0.1;
-            }),
+        (body) => respond(body, (id) => partitionScore(body, id)),
         1,
     );
     const detailRequests = result.requests.filter((request) =>

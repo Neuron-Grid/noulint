@@ -58,6 +58,42 @@ const typeSafeFetchFor =
         });
     };
 
+type LegacyRequest = { url: string; authorization: string | null };
+
+const expectLegacyReviewOutcomes = (
+    outcomes: Awaited<ReturnType<typeof runReview>>[],
+    requests: LegacyRequest[],
+) => {
+    expect(outcomes.slice(0, 2)).toEqual([
+        { status: "PASS", exitCode: 0 },
+        { status: "PASS", exitCode: 0 },
+    ]);
+    expect(outcomes[2]).toMatchObject({
+        status: "ERROR",
+        exitCode: 2,
+        message:
+            "Audit incomplete: 20 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
+    });
+    const incomplete = outcomes[2];
+    if (incomplete?.status !== "ERROR")
+        throw new Error("Expected an incomplete MECE audit.");
+    expect(incomplete.auditFailure?.certificate).toBe("not-issued");
+    expect(requests).toEqual([
+        {
+            url: "https://api.typesafe.ai/v1/systemone",
+            authorization: "Bearer legacy-default-key",
+        },
+        {
+            url: "https://proxy.example/review/v1/systemone",
+            authorization: "Bearer legacy-custom-key",
+        },
+        {
+            url: "https://api.typesafe.ai/v1/systemone",
+            authorization: "Bearer legacy-default-key",
+        },
+    ]);
+};
+
 test("public API legacy options keep TypeSafe routing and reject incomplete responses", async () => {
     const requests: Array<{ url: string; authorization: string | null }> = [];
     const responses = [
@@ -107,34 +143,7 @@ test("public API legacy options keep TypeSafe routing and reject incomplete resp
             }),
         ),
     ];
-    expect(outcomes.slice(0, 2)).toEqual([
-        { status: "PASS", exitCode: 0 },
-        { status: "PASS", exitCode: 0 },
-    ]);
-    expect(outcomes[2]).toMatchObject({
-        status: "ERROR",
-        exitCode: 2,
-        message:
-            "Audit incomplete: 20 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
-    });
-    const incomplete = outcomes[2];
-    if (!incomplete || incomplete.status !== "ERROR")
-        throw new Error("Expected an incomplete MECE audit.");
-    expect(incomplete.auditFailure?.certificate).toBe("not-issued");
-    expect(requests).toEqual([
-        {
-            url: "https://api.typesafe.ai/v1/systemone",
-            authorization: "Bearer legacy-default-key",
-        },
-        {
-            url: "https://proxy.example/review/v1/systemone",
-            authorization: "Bearer legacy-custom-key",
-        },
-        {
-            url: "https://api.typesafe.ai/v1/systemone",
-            authorization: "Bearer legacy-default-key",
-        },
-    ]);
+    expectLegacyReviewOutcomes(outcomes, requests);
 });
 
 test("programmatic detail limits are validated before input collection", async () => {

@@ -99,18 +99,19 @@ const validateQuestion = (question: unknown) =>
     isQuestionType(question["type"]) &&
     QUESTION_SHAPES[question["type"]](question);
 
-const assertRequestShape = (request: SystemOneRequest) => {
+const assertRequestShape = (request: unknown) => {
     if (!isRecord(request) || !exactKeys(request, ["state", "questions"])) {
         throw new Error("Invalid System One request shape.");
     }
+    const state = request["state"];
     const stateIsSupported =
-        typeof request.state === "string" ||
-        (typeof request.state === "object" && request.state !== null);
+        typeof state === "string" ||
+        (typeof state === "object" && state !== null);
     if (
         !stateIsSupported ||
-        !isJsonValue(request.state) ||
-        !isRecord(request.questions) ||
-        Object.keys(request.questions).length === 0
+        !isJsonValue(state) ||
+        !isRecord(request["questions"]) ||
+        Object.keys(request["questions"]).length === 0
     ) {
         throw new Error(
             "System One request requires JSON state and at least one question.",

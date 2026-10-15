@@ -26,16 +26,14 @@ type ItemParser<T> = (text: string, start: number) => Parsed<T>;
 const invalid = () => new StrictJsonFailure("invalid-json");
 
 const skipWhitespace = (text: string, start: number) => {
-    const whitespace = /[\t\n\r ]*/y;
-    whitespace.lastIndex = start;
-    return whitespace.exec(text) === null ? start : whitespace.lastIndex;
+    const nextContent = text.slice(start).search(/[^\t\n\r ]/u);
+    return nextContent === -1 ? text.length : start + nextContent;
 };
 
 /** Parses a string token; JSON.parse decodes escapes and rejects raw control characters. */
 const parseString = (text: string, start: number): Parsed<string> => {
-    const token = /"(?:[^"\\]|\\[\s\S])*"/y;
-    token.lastIndex = start;
-    const match = token.exec(text);
+    const token = /^"(?:[^"\\]|\\[\s\S])*"/u;
+    const match = text.slice(start).match(token);
     if (match === null) throw invalid();
     const value: unknown = (() => {
         try {
@@ -45,17 +43,16 @@ const parseString = (text: string, start: number): Parsed<string> => {
         }
     })();
     if (typeof value !== "string") throw invalid();
-    return { value, end: token.lastIndex };
+    return { value, end: start + match[0].length };
 };
 
 const parseNumber = (text: string, start: number): Parsed<number> => {
-    const token = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
-    token.lastIndex = start;
-    const match = token.exec(text);
+    const token = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/u;
+    const match = text.slice(start).match(token);
     if (match === null) throw invalid();
     const value = Number(match[0]);
     if (!Number.isFinite(value)) throw invalid();
-    return { value, end: token.lastIndex };
+    return { value, end: start + match[0].length };
 };
 
 const LITERALS = [

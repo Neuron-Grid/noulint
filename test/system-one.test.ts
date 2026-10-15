@@ -97,6 +97,118 @@ const scoreRoundingResponse = (
     );
 };
 
+const invalidConfidenceAnswersFor = (
+    wireAnswers: Record<string, SystemOneAnswer>,
+    choiceId: string,
+) =>
+    JSON.stringify(
+        Object.fromEntries(
+            Object.entries(wireAnswers).map(([id, answer]) => [
+                id,
+                id === choiceId
+                    ? {
+                          type: "choice",
+                          choice: "accept",
+                          probabilities: { accept: 0.8, reject: 0.2 },
+                          confidence: 1.1,
+                      }
+                    : answer,
+            ]),
+        ),
+    );
+
+const changedScoreAnswersFor = (
+    wireAnswers: Record<string, SystemOneAnswer>,
+    scoreId: string,
+    change: (
+        answer: Extract<SystemOneAnswer, { type: "score" }>,
+    ) => Extract<SystemOneAnswer, { type: "score" }>,
+) =>
+    JSON.stringify(
+        Object.fromEntries(
+            Object.entries(wireAnswers).map(([id, answer]) => [
+                id,
+                id === scoreId && answer.type === "score"
+                    ? change(answer)
+                    : answer,
+            ]),
+        ),
+    );
+
+const wrapAnswers = (
+    providerCase: (typeof providerCases)[number],
+    rawAnswers: string,
+) => wrapResponse(providerCase, makeRawResult(providerCase, rawAnswers));
+
+const wrapRawResult = (
+    providerCase: (typeof providerCases)[number],
+    result: string,
+) => wrapResponse(providerCase, result);
+
+const malformedNumericAndDuplicateResponsesFor = (
+    providerCase: (typeof providerCases)[number],
+) => [
+    wrapRawResult(
+        providerCase,
+        makeRawResult(providerCase).replace('"noul":0.91', '"noul":1e999'),
+    ),
+    wrapRawResult(
+        providerCase,
+        makeRawResult(providerCase).replace(
+            '"noul":0.91',
+            '"noul":0.4,"noul":0.5',
+        ),
+    ),
+];
+
+const malformedResponsesFor = (
+    providerCase: (typeof providerCases)[number],
+): string[] => {
+    const wireAnswers = answersForWire(providerCase);
+    const firstAnswer = Object.entries(wireAnswers)[0];
+    if (firstAnswer === undefined)
+        throw new Error("Missing System One answer fixture.");
+    const missingAnswers = JSON.stringify(Object.fromEntries([firstAnswer]));
+    const unknownAnswers = JSON.stringify({
+        ...wireAnswers,
+        unexpected: { type: "noul", noul: 0.2 },
+    });
+    const choiceId =
+        providerCase.providerId === "typesafe" ? "choice:behavior" : "q1";
+    const invalidConfidence = invalidConfidenceAnswersFor(
+        wireAnswers,
+        choiceId,
+    );
+    const scoreId =
+        providerCase.providerId === "typesafe" ? "score:quality" : "q2";
+    const invalidScoreLegend = changedScoreAnswersFor(
+        wireAnswers,
+        scoreId,
+        (answer) => ({
+            ...answer,
+            legend: { ...answer.legend, "1": "not submitted" },
+        }),
+    );
+    const invalidWeightedScore = changedScoreAnswersFor(
+        wireAnswers,
+        scoreId,
+        (answer) => ({ ...answer, score: 1.25 }),
+    );
+    return [
+        wrapAnswers(providerCase, missingAnswers),
+        wrapAnswers(providerCase, unknownAnswers),
+        wrapAnswers(providerCase, invalidConfidence),
+        wrapAnswers(providerCase, invalidScoreLegend),
+        wrapAnswers(providerCase, invalidWeightedScore),
+        wrapRawResult(
+            providerCase,
+            makeRawResult(providerCase, JSON.stringify(answers), "wrong-model"),
+        ),
+        ...malformedNumericAndDuplicateResponsesFor(providerCase),
+        "{malformed",
+    ];
+};
+
 for (const providerCase of providerCases) {
     if (providerCase.providerId === "cloudflare") {
         test(`${providerCase.name} ${providerCase.modelId === "clef" ? "normalizes" : "does not inherit"} the three-decimal score normalization`, async () => {
@@ -206,106 +318,7 @@ for (const providerCase of providerCases) {
     });
 
     test(`${providerCase.name} rejects malformed, duplicate-key and incomplete responses`, async () => {
-        const wireAnswers = answersForWire(providerCase);
-        const firstAnswer = Object.entries(wireAnswers)[0];
-        if (firstAnswer === undefined)
-            throw new Error("Missing System One answer fixture.");
-        const missingAnswers = JSON.stringify(
-            Object.fromEntries([firstAnswer]),
-        );
-        const unknownAnswers = JSON.stringify({
-            ...wireAnswers,
-            unexpected: { type: "noul", noul: 0.2 },
-        });
-        const choiceId =
-            providerCase.providerId === "typesafe" ? "choice:behavior" : "q1";
-        const invalidAnswers = Object.fromEntries(
-            Object.entries(wireAnswers).map(([id, answer]) => [
-                id,
-                id === choiceId
-                    ? {
-                          type: "choice",
-                          choice: "accept",
-                          probabilities: { accept: 0.8, reject: 0.2 },
-                          confidence: 1.1,
-                      }
-                    : answer,
-            ]),
-        );
-        const invalidConfidence = JSON.stringify(invalidAnswers);
-        const scoreId =
-            providerCase.providerId === "typesafe" ? "score:quality" : "q2";
-        const withChangedScore = (
-            change: (
-                answer: Extract<SystemOneAnswer, { type: "score" }>,
-            ) => Extract<SystemOneAnswer, { type: "score" }>,
-        ) => {
-            const entries: Array<[string, SystemOneAnswer]> = [];
-            for (const [id, answer] of Object.entries(wireAnswers)) {
-                entries.push([
-                    id,
-                    id === scoreId && answer.type === "score"
-                        ? change(answer)
-                        : answer,
-                ]);
-            }
-            return JSON.stringify(Object.fromEntries(entries));
-        };
-        const invalidScoreLegend = withChangedScore((answer) => ({
-            ...answer,
-            legend: { ...answer.legend, "1": "not submitted" },
-        }));
-        const invalidWeightedScore = withChangedScore((answer) => ({
-            ...answer,
-            score: 1.25,
-        }));
-        const badResponses = [
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, missingAnswers),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, unknownAnswers),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, invalidConfidence),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, invalidScoreLegend),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, invalidWeightedScore),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(
-                    providerCase,
-                    JSON.stringify(answers),
-                    "wrong-model",
-                ),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase).replace(
-                    '"noul":0.91',
-                    '"noul":1e999',
-                ),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase).replace(
-                    '"noul":0.91',
-                    '"noul":0.4,"noul":0.5',
-                ),
-            ),
-            "{malformed",
-        ];
-
-        for (const body of badResponses) {
+        for (const body of malformedResponsesFor(providerCase)) {
             const transport = captureFetch(() => new Response(body));
             const provider = providerCase.createProvider(transport.fetch);
             await expect(
@@ -404,7 +417,9 @@ for (const providerCase of providerCases) {
         const evaluation = provider.evaluate(mutableRequest, mutableContext);
 
         mutableRequest.state = "mutated after call";
-        const choiceQuestion = mutableRequest.questions["choice:behavior"];
+        const choiceQuestion = Object.values(mutableRequest.questions).find(
+            ({ type }) => type === "choice",
+        );
         if (choiceQuestion === undefined)
             throw new Error("Missing choice question fixture.");
         choiceQuestion.instructions = "mutated after call";

@@ -21,6 +21,11 @@ const cliError = (message: string): ReviewOutcome => ({
     message,
 });
 
+type CliRuntime = Readonly<{
+    environment: NodeJS.ProcessEnv;
+    output?: ReviewOutput;
+}>;
+
 /**
  * Runs one CLI invocation from explicit process inputs; only the entrypoint
  * below reads `process.argv`, `process.cwd()`, and `process.env`.
@@ -29,9 +34,9 @@ export const main = async (
     args: readonly string[],
     processCwd: string,
     review: typeof runReview,
-    environment: NodeJS.ProcessEnv,
-    output: ReviewOutput = writeToConsole,
+    runtime: CliRuntime,
 ): Promise<ReviewOutcome> => {
+    const { environment, output = writeToConsole } = runtime;
     const parsed = parseCliOptions(args, processCwd);
 
     if (!parsed.ok) {
@@ -104,13 +109,10 @@ const reportOutcome = (outcome: ReviewOutcome, output: ReviewOutput) => {
 
 if (import.meta.main) {
     process.exitCode = reportOutcome(
-        await main(
-            process.argv.slice(2),
-            process.cwd(),
-            runReview,
-            process.env,
-            writeToConsole,
-        ),
+        await main(process.argv.slice(2), process.cwd(), runReview, {
+            environment: process.env,
+            output: writeToConsole,
+        }),
         writeToConsole,
     );
 }

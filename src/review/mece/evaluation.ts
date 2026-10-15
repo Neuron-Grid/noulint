@@ -251,17 +251,20 @@ export type ProviderResultEvaluation =
     | { status: "answer-malformed"; issue: string };
 
 const answeredEvaluation = (
-    plannedRequest: MecePlannedRequest,
-    result: SystemOneResult,
-    hashes: ReturnType<typeof hashSystemOneRequest>,
-    partition: ReturnType<typeof plannedPartition>,
-    usage: ReturnType<typeof sanitizeUsage>,
+    context: {
+        readonly plannedRequest: MecePlannedRequest;
+        readonly result: SystemOneResult;
+        readonly hashes: ReturnType<typeof hashSystemOneRequest>;
+        readonly partition: ReturnType<typeof plannedPartition>;
+        readonly usage: ReturnType<typeof sanitizeUsage>;
+    },
     {
         obligation,
         contextPlan,
         questionDefinition,
     }: ReturnType<typeof plannedQuestionPlans>[number],
 ): AuditEvaluation => {
+    const { plannedRequest, result, hashes, partition, usage } = context;
     const answer: SystemOneAnswer | undefined =
         result.answers[obligation.questionId];
     if (answer === undefined || answer.type !== "noul") {
@@ -320,11 +323,7 @@ export const evaluateProviderResult = (
         evaluations: deepFreeze(
             questions.map((question) =>
                 answeredEvaluation(
-                    plannedRequest,
-                    result,
-                    hashes,
-                    partition,
-                    usage,
+                    { plannedRequest, result, hashes, partition, usage },
                     question,
                 ),
             ),
@@ -383,16 +382,19 @@ const failureCodeFor = (
 export const createFailedMeceEvaluations = (
     plan: MecePlan,
     plannedRequest: MecePlannedRequest,
-    reason: unknown,
-    usage: readonly SystemOneUsageAttempt[] = [],
-    options: { code?: MeceFailureCode } = {},
+    failure: {
+        readonly reason: unknown;
+        readonly usage?: readonly SystemOneUsageAttempt[];
+        readonly code?: MeceFailureCode;
+    },
 ) => {
+    const { reason, usage = [], code: requestedCode } = failure;
     assertPlannedRequest(plan, plannedRequest);
     const questionPlans = plannedQuestionPlans(plan, plannedRequest);
     const partition = plannedPartition(plan, plannedRequest);
     const usages = sanitizeUsage(usage);
-    assertFailureStage(plannedRequest, usages, options.code);
-    const code = failureCodeFor(plannedRequest, reason, options.code);
+    assertFailureStage(plannedRequest, usages, requestedCode);
+    const code = failureCodeFor(plannedRequest, reason, requestedCode);
     const reasonCodes = plannedRequest.admitted
         ? [code]
         : plannedRequest.reasons;

@@ -296,6 +296,20 @@ const evaluationUsageMatches = (
     usage.evaluation.input_tokens === result.input_tokens &&
     usage.evaluation.output_tokens === result.output_tokens;
 
+const combinedEvidenceUsage = (
+    evidence: readonly NonNullable<ReviewResult["evidence"]>[],
+) => {
+    let combined: ReviewUsageBreakdown = emptyReviewUsageBreakdown();
+    for (const item of evidence) {
+        const validated = reviewUsageForEvidenceResult(item);
+        if (validated.kind === "invalid") return validated;
+        const next = addReviewUsageBreakdownsResult(combined, validated.value);
+        if (next.kind === "invalid") return next;
+        combined = next.value;
+    }
+    return valid(combined);
+};
+
 /** The usage a result adopts: its request evidence, else its breakdown, else its reported usage. */
 const adoptedUsageFor = (result: ReviewResult) => {
     const requestEvidence = result.requestEvidence?.map(
@@ -306,20 +320,7 @@ const adoptedUsageFor = (result: ReviewResult) => {
         : result.evidence === undefined
           ? []
           : [result.evidence];
-    if (evidence.length > 0) {
-        let combined: ReviewUsageBreakdown = emptyReviewUsageBreakdown();
-        for (const item of evidence) {
-            const validated = reviewUsageForEvidenceResult(item);
-            if (validated.kind === "invalid") return validated;
-            const next = addReviewUsageBreakdownsResult(
-                combined,
-                validated.value,
-            );
-            if (next.kind === "invalid") return next;
-            combined = next.value;
-        }
-        return valid(combined);
-    }
+    if (evidence.length > 0) return combinedEvidenceUsage(evidence);
     const usage = result.usageBreakdown ?? {
         evaluation: {
             requests: 1,

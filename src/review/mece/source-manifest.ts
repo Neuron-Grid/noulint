@@ -274,6 +274,46 @@ const diffEvidenceFor = (input: ReviewInput) =>
               contentHash: hash(input.diff),
           };
 
+const assertManifestClassification = (context: {
+    readonly input: ReviewInput;
+    readonly snapshot: ManifestSnapshot | null;
+    readonly actualSources: readonly ActualSource[];
+    readonly exclusions: readonly ManifestExclusion[];
+    readonly expectedSources: readonly string[];
+    readonly changedPaths: readonly string[];
+}) => {
+    const {
+        input,
+        snapshot,
+        actualSources,
+        exclusions,
+        expectedSources,
+        changedPaths,
+    } = context;
+    if (snapshot === null) {
+        assertClassifiedExactlyOnce(
+            expectedSources,
+            changedPaths,
+            [
+                ...actualSources.map(({ path }) => path),
+                ...exclusions.map(({ path }) => path),
+            ],
+            "MECE expected sources are not classified exactly once.",
+        );
+        return;
+    }
+    assertSnapshotMatchesInput(input, snapshot, actualSources);
+    assertClassifiedExactlyOnce(
+        expectedSources,
+        changedPaths,
+        [
+            ...snapshot.files.map(({ path }) => path),
+            ...snapshot.exclusions.map(({ path }) => path),
+        ],
+        "MECE snapshot expected sources are not classified exactly once.",
+    );
+};
+
 /**
  * Builds the source manifest that binds one review input: collected files,
  * exclusions, changed paths, and the attached snapshot when one exists. Every
@@ -292,31 +332,19 @@ export const buildSourceManifest = (input: ReviewInput) => {
         changedPaths,
         actualSources,
     );
-    const excludedPaths = exclusions.map(({ path }) => path);
     const expectedSources = expectedSourcesFor(snapshot, [
         ...changedPaths,
         ...actualPaths,
-        ...excludedPaths,
+        ...exclusions.map(({ path }) => path),
     ]);
-    if (snapshot === null) {
-        assertClassifiedExactlyOnce(
-            expectedSources,
-            changedPaths,
-            [...actualPaths, ...excludedPaths],
-            "MECE expected sources are not classified exactly once.",
-        );
-    } else {
-        assertSnapshotMatchesInput(input, snapshot, actualSources);
-        assertClassifiedExactlyOnce(
-            expectedSources,
-            changedPaths,
-            [
-                ...snapshot.files.map(({ path }) => path),
-                ...snapshot.exclusions.map(({ path }) => path),
-            ],
-            "MECE snapshot expected sources are not classified exactly once.",
-        );
-    }
+    assertManifestClassification({
+        input,
+        snapshot,
+        actualSources,
+        exclusions,
+        expectedSources,
+        changedPaths,
+    });
 
     const diff = diffEvidenceFor(input);
     const manifestBody = {

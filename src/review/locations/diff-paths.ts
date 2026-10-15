@@ -7,69 +7,73 @@ const utf8Decoder = new TextDecoder("utf-8", {
 export const withoutCarriageReturn = (line: string) =>
     line.endsWith("\r") ? line.slice(0, -1) : line;
 
+const pathEscapes: Readonly<Record<string, number>> = {
+    a: 7,
+    b: 8,
+    t: 9,
+    n: 10,
+    v: 11,
+    f: 12,
+    r: 13,
+    '"': 34,
+    "\\": 92,
+};
+
+const readPathEscape = (text: string, index: number) => {
+    const escaped = text[index + 1];
+    if (escaped === undefined) return null;
+    const escapedByte = pathEscapes[escaped];
+    if (escapedByte !== undefined)
+        return { bytes: [escapedByte], end: index + 2 };
+
+    let octal = "";
+    while (octal.length < 3) {
+        const digit = text[index + 1 + octal.length];
+        if (digit === undefined || digit < "0" || digit > "7") break;
+        octal += digit;
+    }
+    if (octal.length === 0) return null;
+    const octalByte = Number.parseInt(octal, 8);
+    return octalByte > 255
+        ? null
+        : { bytes: [octalByte], end: index + 1 + octal.length };
+};
+
+const readPathLiteral = (text: string, index: number) => {
+    const codePoint = text.codePointAt(index);
+    if (
+        codePoint === undefined ||
+        (codePoint >= 0xd800 && codePoint <= 0xdfff)
+    ) {
+        return null;
+    }
+    const literal = String.fromCodePoint(codePoint);
+    return { bytes: utf8Encoder.encode(literal), end: index + literal.length };
+};
+
+const decodePathBytes = (bytes: readonly number[], end: number) => {
+    try {
+        const value = utf8Decoder.decode(new Uint8Array(bytes));
+        return value.includes("\0") ? null : { value, end };
+    } catch {
+        return null;
+    }
+};
+
 const readQuotedPath = (text: string, start: number) => {
     if (text[start] !== '"') return null;
-
     const bytes: number[] = [];
     let index = start + 1;
 
     while (index < text.length) {
-        const character = text[index];
-        if (character === '"') {
-            try {
-                const value = utf8Decoder.decode(new Uint8Array(bytes));
-                return value.includes("\0") ? null : { value, end: index + 1 };
-            } catch {
-                return null;
-            }
-        }
-
-        if (character === "\\") {
-            const escaped = text[index + 1];
-            if (escaped === undefined) return null;
-
-            const escapes: Record<string, number> = {
-                a: 7,
-                b: 8,
-                t: 9,
-                n: 10,
-                v: 11,
-                f: 12,
-                r: 13,
-                '"': 34,
-                "\\": 92,
-            };
-            const escapedByte = escapes[escaped];
-            if (escapedByte !== undefined) {
-                bytes.push(escapedByte);
-                index += 2;
-                continue;
-            }
-
-            let octal = "";
-            while (octal.length < 3) {
-                const digit = text[index + 1 + octal.length];
-                if (digit === undefined || digit < "0" || digit > "7") break;
-                octal += digit;
-            }
-            if (octal.length === 0) return null;
-            const octalByte = Number.parseInt(octal, 8);
-            if (octalByte > 255) return null;
-            bytes.push(octalByte);
-            index += 1 + octal.length;
-            continue;
-        }
-
-        const codePoint = text.codePointAt(index);
-        if (
-            codePoint === undefined ||
-            (codePoint >= 0xd800 && codePoint <= 0xdfff)
-        ) {
-            return null;
-        }
-        const literal = String.fromCodePoint(codePoint);
-        bytes.push(...utf8Encoder.encode(literal));
-        index += literal.length;
+        if (text[index] === '"') return decodePathBytes(bytes, index + 1);
+        const token =
+            text[index] === "\\"
+                ? readPathEscape(text, index)
+                : readPathLiteral(text, index);
+        if (token === null) return null;
+        bytes.push(...token.bytes);
+        index = token.end;
     }
 
     return null;

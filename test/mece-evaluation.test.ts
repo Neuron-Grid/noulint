@@ -20,6 +20,171 @@ import {
     firstRequest,
 } from "@/test/mece-test-helpers.ts";
 
+const expectEvaluationSetFailures = (
+    plan: ReturnType<typeof createMecePlan>,
+    evaluations: ReturnType<typeof createMeceEvaluation>,
+    notSent: ReturnType<typeof createFailedMeceEvaluations>,
+    sentWithoutAnswer: ReturnType<typeof createFailedMeceEvaluations>,
+) => {
+    const firstEvaluation = evaluations[0];
+    if (firstEvaluation === undefined)
+        throw new Error("Expected an evaluation.");
+    expect(notSent[0]?.questionState).toBe("generated-not-sent");
+    expect(sentWithoutAnswer[0]?.questionState).toBe("sent-unanswered");
+    expect(() => createMeceCertificate(plan, [])).toThrow();
+    expect(() => createMeceCertificate(plan, notSent)).toThrow();
+    expect(() => createMeceCertificate(plan, sentWithoutAnswer)).toThrow();
+    expect(() =>
+        createMeceCertificate(plan, [...evaluations, firstEvaluation]),
+    ).toThrow();
+    expect(() =>
+        createMeceCertificate(
+            plan,
+            evaluations.map((evaluation) => ({
+                ...evaluation,
+                obligationId: "unknown-obligation",
+            })),
+        ),
+    ).toThrow();
+    expect(() =>
+        createMeceCertificate(
+            plan,
+            evaluations.map((evaluation) => ({
+                ...evaluation,
+                contextPlanId: "unknown-context-plan",
+            })),
+        ),
+    ).toThrow();
+    expect(() =>
+        createMeceCertificate(
+            plan,
+            evaluations.map((evaluation) => ({
+                ...evaluation,
+                requestId: "unknown-request",
+            })),
+        ),
+    ).toThrow();
+};
+
+type MeceCertificateBody = Omit<
+    ReturnType<typeof createMeceCertificate>,
+    "certificateHash"
+>;
+
+const expectAggregationAndPlanTamperingRejected = (
+    plan: ReturnType<typeof createMecePlan>,
+    body: MeceCertificateBody,
+) => {
+    const tamperedBody = {
+        ...body,
+        aggregation: {
+            ...body.aggregation,
+            results: body.aggregation.results.map((result) => ({
+                ...result,
+                probability: 0.9,
+            })),
+        },
+    };
+    expect(
+        verifyMeceCertificate(plan, {
+            ...tamperedBody,
+            certificateHash: hashJson(tamperedBody),
+        }),
+    ).toBe(false);
+    const tamperedSetBody = {
+        ...body,
+        planned: [...body.planned, "unknown-obligation"],
+    };
+    expect(
+        verifyMeceCertificate(plan, {
+            ...tamperedSetBody,
+            certificateHash: hashJson(tamperedSetBody),
+        }),
+    ).toBe(false);
+};
+
+const expectSourceAndChunkTamperingRejected = (
+    plan: ReturnType<typeof createMecePlan>,
+    body: MeceCertificateBody,
+) => {
+    const tamperedSourceBody = {
+        ...body,
+        snapshotManifest: {
+            ...body.snapshotManifest,
+            actualSources: body.snapshotManifest.actualSources.map(
+                (source) => ({
+                    ...source,
+                    contentHash:
+                        source.path === "src/a.ts"
+                            ? hash("forged source")
+                            : source.contentHash,
+                }),
+            ),
+        },
+    };
+    expect(
+        verifyMeceCertificate(plan, {
+            ...tamperedSourceBody,
+            certificateHash: hashJson(tamperedSourceBody),
+        }),
+    ).toBe(false);
+    const tamperedChunksBody = {
+        ...body,
+        contextPlans: body.contextPlans.map((contextPlan) => ({
+            ...contextPlan,
+            includedChunks: contextPlan.includedChunks.map((chunk, index) => ({
+                ...chunk,
+                contentHash:
+                    index === 0 ? hash("forged chunk") : chunk.contentHash,
+            })),
+        })),
+    };
+    expect(
+        verifyMeceCertificate(plan, {
+            ...tamperedChunksBody,
+            certificateHash: hashJson(tamperedChunksBody),
+        }),
+    ).toBe(false);
+};
+
+const expectReadinessTamperingRejected = (
+    plan: ReturnType<typeof createMecePlan>,
+    body: MeceCertificateBody,
+) => {
+    const tamperedConformanceBody = {
+        ...body,
+        conformance: {
+            ...body.conformance,
+            provider: {
+                ...body.conformance.provider,
+                mode: "diagnostic-only" as const,
+            },
+        },
+    };
+    expect(
+        verifyMeceCertificate(plan, {
+            ...tamperedConformanceBody,
+            certificateHash: hashJson(tamperedConformanceBody),
+        }),
+    ).toBe(false);
+    const tamperedReadinessBody = {
+        ...body,
+        readiness: {
+            ...body.readiness,
+            status:
+                body.readiness.status === "ready"
+                    ? ("pending-evidence" as const)
+                    : ("ready" as const),
+        },
+    };
+    expect(
+        verifyMeceCertificate(plan, {
+            ...tamperedReadinessBody,
+            certificateHash: hashJson(tamperedReadinessBody),
+        }),
+    ).toBe(false);
+};
+
 test("verified adapters are not reported ready without self-audit evidence", () => {
     const verifiedAdapterBinding = {
         ...binding,
@@ -63,12 +228,10 @@ test("malformed-answer failures retain sanitized error codes and per-request usa
         ...attempt,
         usage: { unit: "PRIVATE_SOURCE_MARKER", input: 20, output: 2 },
     }));
-    const failed = createFailedMeceEvaluations(
-        plan,
-        request,
-        validationFailure,
-        providerUsage,
-    );
+    const failed = createFailedMeceEvaluations(plan, request, {
+        reason: validationFailure,
+        usage: providerUsage,
+    });
     const report = createMeceFailureReport(plan, failed);
 
     expect(failed[0]?.questionState).toBe("answer-malformed");
@@ -121,11 +284,9 @@ test("a malformed provider result is returned as data with its first failed chec
 test("failure reports replace provider error text with safe diagnostics", () => {
     const plan = createMecePlan(createInput(), binding, customOptions());
     const request = firstRequest(plan);
-    const failed = createFailedMeceEvaluations(
-        plan,
-        request,
-        new Error("PRIVATE_SOURCE_MARKER from provider response"),
-        [
+    const failed = createFailedMeceEvaluations(plan, request, {
+        reason: new Error("PRIVATE_SOURCE_MARKER from provider response"),
+        usage: [
             {
                 phase: "evaluation",
                 attempt: 1,
@@ -135,7 +296,7 @@ test("failure reports replace provider error text with safe diagnostics", () => 
                 usage: { unit: "unknown" },
             },
         ],
-    );
+    });
     const report = createMeceFailureReport(plan, failed);
 
     expect(failed[0]?.questionState).toBe("sent-unanswered");
@@ -207,20 +368,14 @@ test("evaluation sets reject missing, duplicate, and unknown obligations", () =>
         request,
         createResult(plan, request),
     );
-    const notSent = createFailedMeceEvaluations(
-        plan,
-        request,
-        "preflight failure",
-        [],
-        {
-            code: "request-not-sent",
-        },
-    );
-    const sentWithoutAnswer = createFailedMeceEvaluations(
-        plan,
-        request,
-        "connection lost",
-        [
+    const notSent = createFailedMeceEvaluations(plan, request, {
+        reason: "preflight failure",
+        usage: [],
+        code: "request-not-sent",
+    });
+    const sentWithoutAnswer = createFailedMeceEvaluations(plan, request, {
+        reason: "connection lost",
+        usage: [
             {
                 phase: "evaluation",
                 attempt: 1,
@@ -230,47 +385,9 @@ test("evaluation sets reject missing, duplicate, and unknown obligations", () =>
                 usage: { unit: "unknown" },
             },
         ],
-    );
+    });
 
-    const firstEvaluation = evaluations[0];
-    if (firstEvaluation === undefined)
-        throw new Error("Expected an evaluation.");
-
-    expect(notSent[0]?.questionState).toBe("generated-not-sent");
-    expect(sentWithoutAnswer[0]?.questionState).toBe("sent-unanswered");
-    expect(() => createMeceCertificate(plan, [])).toThrow();
-    expect(() => createMeceCertificate(plan, notSent)).toThrow();
-    expect(() => createMeceCertificate(plan, sentWithoutAnswer)).toThrow();
-    expect(() =>
-        createMeceCertificate(plan, [...evaluations, firstEvaluation]),
-    ).toThrow();
-    expect(() =>
-        createMeceCertificate(
-            plan,
-            evaluations.map((evaluation) => ({
-                ...evaluation,
-                obligationId: "unknown-obligation",
-            })),
-        ),
-    ).toThrow();
-    expect(() =>
-        createMeceCertificate(
-            plan,
-            evaluations.map((evaluation) => ({
-                ...evaluation,
-                contextPlanId: "unknown-context-plan",
-            })),
-        ),
-    ).toThrow();
-    expect(() =>
-        createMeceCertificate(
-            plan,
-            evaluations.map((evaluation) => ({
-                ...evaluation,
-                requestId: "unknown-request",
-            })),
-        ),
-    ).toThrow();
+    expectEvaluationSetFailures(plan, evaluations, notSent, sentWithoutAnswer);
 });
 
 test("certificate binds its aggregation and verifies tampering beyond the certificate hash", () => {
@@ -285,108 +402,15 @@ test("certificate binds its aggregation and verifies tampering beyond the certif
 
     expect(verifyMeceCertificate(plan, certificate)).toBe(true);
     const { certificateHash: _certificateHash, ...body } = certificate;
-    const tamperedBody = {
-        ...body,
-        aggregation: {
-            ...body.aggregation,
-            results: body.aggregation.results.map((result) => ({
-                ...result,
-                probability: 0.9,
-            })),
-        },
-    };
-    const tampered = {
-        ...tamperedBody,
-        certificateHash: hashJson(tamperedBody),
-    };
-
-    expect(verifyMeceCertificate(plan, tampered)).toBe(false);
-    const tamperedSetBody = {
-        ...body,
-        planned: [...body.planned, "unknown-obligation"],
-    };
-    expect(
-        verifyMeceCertificate(plan, {
-            ...tamperedSetBody,
-            certificateHash: hashJson(tamperedSetBody),
-        }),
-    ).toBe(false);
+    expectAggregationAndPlanTamperingRejected(plan, body);
     expect(
         verifyMeceCertificate(plan, {
             ...certificate,
             certificateHash: "0".repeat(64),
         }),
     ).toBe(false);
-    const tamperedSourceBody = {
-        ...body,
-        snapshotManifest: {
-            ...body.snapshotManifest,
-            actualSources: body.snapshotManifest.actualSources.map(
-                (source) => ({
-                    ...source,
-                    contentHash:
-                        source.path === "src/a.ts"
-                            ? hash("forged source")
-                            : source.contentHash,
-                }),
-            ),
-        },
-    };
-    expect(
-        verifyMeceCertificate(plan, {
-            ...tamperedSourceBody,
-            certificateHash: hashJson(tamperedSourceBody),
-        }),
-    ).toBe(false);
-    const tamperedChunksBody = {
-        ...body,
-        contextPlans: body.contextPlans.map((contextPlan) => ({
-            ...contextPlan,
-            includedChunks: contextPlan.includedChunks.map((chunk, index) => ({
-                ...chunk,
-                contentHash:
-                    index === 0 ? hash("forged chunk") : chunk.contentHash,
-            })),
-        })),
-    };
-    expect(
-        verifyMeceCertificate(plan, {
-            ...tamperedChunksBody,
-            certificateHash: hashJson(tamperedChunksBody),
-        }),
-    ).toBe(false);
-    const tamperedConformanceBody = {
-        ...body,
-        conformance: {
-            ...body.conformance,
-            provider: {
-                ...body.conformance.provider,
-                mode: "diagnostic-only" as const,
-            },
-        },
-    };
-    expect(
-        verifyMeceCertificate(plan, {
-            ...tamperedConformanceBody,
-            certificateHash: hashJson(tamperedConformanceBody),
-        }),
-    ).toBe(false);
-    const tamperedReadinessBody = {
-        ...body,
-        readiness: {
-            ...body.readiness,
-            status:
-                body.readiness.status === "ready"
-                    ? ("pending-evidence" as const)
-                    : ("ready" as const),
-        },
-    };
-    expect(
-        verifyMeceCertificate(plan, {
-            ...tamperedReadinessBody,
-            certificateHash: hashJson(tamperedReadinessBody),
-        }),
-    ).toBe(false);
+    expectSourceAndChunkTamperingRejected(plan, body);
+    expectReadinessTamperingRejected(plan, body);
     expect(JSON.stringify(certificate)).not.toContain("export const value = 1");
     expect(JSON.stringify(certificate)).not.toContain(
         "Does this code satisfy the test rule?",

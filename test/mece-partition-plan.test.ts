@@ -332,7 +332,7 @@ test("an unsplittable line fails closed before HTTP with an explicit reason", ()
     );
     expect(plan.requests.every(({ admitted }) => !admitted)).toBe(true);
     const failed = plan.requests.flatMap((request) =>
-        createFailedMeceEvaluations(plan, request, "not admitted"),
+        createFailedMeceEvaluations(plan, request, { reason: "not admitted" }),
     );
     expect(
         failed.every(
@@ -487,11 +487,9 @@ test("a failed, missing, or duplicate partition evaluation blocks aggregation", 
     const answered = evaluateAll(plan);
     const failedPartition = [
         ...answered.filter(({ requestId }) => requestId !== secondRequest.id),
-        ...createFailedMeceEvaluations(
-            plan,
-            secondRequest,
-            new Error("timeout"),
-        ),
+        ...createFailedMeceEvaluations(plan, secondRequest, {
+            reason: new Error("timeout"),
+        }),
     ];
 
     expect(() => createMeceCertificate(plan, failedPartition)).toThrow();
@@ -519,18 +517,11 @@ test("a failed, missing, or duplicate partition evaluation blocks aggregation", 
     ).toThrow();
 });
 
-test("the certificate alone proves full source coverage for each partition plan", () => {
-    const input = multiFileProject();
-    const plan = createMecePlan(input, binding);
-    const certificate = createMeceCertificate(plan, evaluateAll(plan));
+const expectPartitionCoverage = (
+    certificate: ReturnType<typeof createMeceCertificate>,
+    contents: ReadonlyMap<string, string>,
+) => {
     const manifest = certificate.snapshotManifest;
-    const contents = new Map(
-        input.sourceContext.map(({ path, content }) => [
-            `file:${path}`,
-            content,
-        ]),
-    );
-
     for (const partitionPlan of certificate.partitionPlans) {
         const coverage = verifyPartitionCoverage(
             manifest.actualSources.map(({ id, byteLength, contentHash }) => ({
@@ -571,6 +562,12 @@ test("the certificate alone proves full source coverage for each partition plan"
             ).toEqual([...partitionPlan.obligationIds].toSorted());
         }
     }
+};
+
+const expectCertificateBindingsAndTamperingRejected = (
+    plan: Plan,
+    certificate: ReturnType<typeof createMeceCertificate>,
+) => {
     expect(
         certificate.partitionPlans
             .flatMap(({ contextPlanIds }) => contextPlanIds)
@@ -610,4 +607,18 @@ test("the certificate alone proves full source coverage for each partition plan"
             certificateHash: hashJson(forgedAggregationBody),
         }),
     ).toBe(false);
+};
+
+test("the certificate alone proves full source coverage for each partition plan", () => {
+    const input = multiFileProject();
+    const plan = createMecePlan(input, binding);
+    const certificate = createMeceCertificate(plan, evaluateAll(plan));
+    const contents = new Map(
+        input.sourceContext.map(({ path, content }) => [
+            `file:${path}`,
+            content,
+        ]),
+    );
+    expectPartitionCoverage(certificate, contents);
+    expectCertificateBindingsAndTamperingRejected(plan, certificate);
 });

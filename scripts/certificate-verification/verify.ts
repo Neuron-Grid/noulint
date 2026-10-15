@@ -140,20 +140,24 @@ const verifySources = (
 };
 
 /** A chunk must be a known, well-formed range whose bytes and first line match its source. */
-const chunkIssues = (
-    certificate: MeceCertificate,
-    label: string,
-    plan: ContextPartitionPlan,
-    chunk: Chunk,
-    bytesById: ReadonlyMap<string, Uint8Array>,
-) => {
+type ChunkVerificationContext = Readonly<{
+    certificate: MeceCertificate;
+    label: string;
+    plan: ContextPartitionPlan;
+    bytesById: ReadonlyMap<string, Uint8Array>;
+}>;
+
+const chunkRangeIssues = (label: string, chunk: Chunk) =>
+    chunk.byteLength === chunk.endByte - chunk.startByte &&
+    chunk.id === `${chunk.sourceId}:${chunk.startByte}-${chunk.endByte}`
+        ? []
+        : [`${label} chunk ${chunk.id} has an invalid range`];
+
+const chunkIssues = (chunk: Chunk, context: ChunkVerificationContext) => {
+    const { certificate, label, plan, bytesById } = context;
     if (!plan.coverage.some(({ sourceId }) => sourceId === chunk.sourceId))
         return [`${label} has an unknown chunk ${chunk.id}`];
-    const rangeIssues =
-        chunk.byteLength !== chunk.endByte - chunk.startByte ||
-        chunk.id !== `${chunk.sourceId}:${chunk.startByte}-${chunk.endByte}`
-            ? [`${label} chunk ${chunk.id} has an invalid range`]
-            : [];
+    const rangeIssues = chunkRangeIssues(label, chunk);
     const bytes = bytesById.get(chunk.sourceId);
     if (bytes === undefined) {
         const wholeDiff =
@@ -259,6 +263,7 @@ const verifyPartitionPlan = (
 ) => {
     const label = `partition plan ${plan.id}`;
     const { id, ...body } = plan;
+    const chunkContext = { certificate, label, plan, bytesById };
     return [
         ...(id === `partition-plan:${digest(body)}`
             ? []
@@ -268,7 +273,7 @@ const verifyPartitionPlan = (
                 ? []
                 : [`${label} partition ${index} is out of order`]),
             ...partition.chunks.flatMap((chunk) =>
-                chunkIssues(certificate, label, plan, chunk, bytesById),
+                chunkIssues(chunk, chunkContext),
             ),
         ]),
         ...plan.coverage.flatMap((covered) =>

@@ -38,6 +38,88 @@ type RequestPayload = {
     questions: Record<string, NoulQuestion>;
 };
 
+const questionFor = (payload: RequestPayload, id: string) => {
+    const question = Object.entries(payload.questions).find(
+        ([questionId]) => questionId === id,
+    )?.[1];
+    if (question === undefined) throw new Error(`Missing question ${id}.`);
+    return question;
+};
+
+const createCapabilityTestInput = (): ReviewInput => ({
+    source: "project",
+    labels,
+    diff: "",
+    changedPaths: ["file.ts"],
+    reviewablePaths: ["file.ts"],
+    sourceContext: [
+        {
+            path: "file.ts",
+            content: "export const n = 1;\n",
+            truncated: false,
+        },
+    ],
+    skippedSensitive: [],
+    skippedGenerated: [],
+    skippedUnsupported: [],
+});
+
+const createCapabilityQuestions = () =>
+    Object.fromEntries(
+        Array.from({ length: 65 }, (_, index) => [
+            `rule-${index}`,
+            {
+                type: "noul" as const,
+                instructions: "Does the code violate the rule?",
+            },
+        ]),
+    );
+
+const createCapabilityBatchRequest = (
+    scenario: { status: number; code: number },
+    known: Array<{ inputTokens: number; outputTokens: number }>,
+    questionBatchSizes: number[],
+) =>
+    createReviewRequest({
+        provider: {
+            name: "cloudflare",
+            accountId: "0123456789abcdef0123456789abcdef",
+            apiToken: "batch-usage-fixture-token",
+        },
+        experimentalOptIn: true,
+        fetch: async (_url, init) => {
+            const body: {
+                model: string;
+                questions: Record<string, NoulQuestion>;
+            } = JSON.parse(String(init?.body));
+            const questionIds = Object.keys(body.questions);
+            questionBatchSizes.push(questionIds.length);
+            if (questionBatchSizes.length === 2) {
+                return Response.json(
+                    { errors: [{ code: scenario.code }] },
+                    { status: scenario.status },
+                );
+            }
+            const inputTokens = 100 + JSON.stringify(body.questions).length;
+            known.push({ inputTokens, outputTokens: 1 });
+            return Response.json({
+                success: true,
+                errors: [],
+                messages: [],
+                result: {
+                    model: body.model,
+                    answers: Object.fromEntries(
+                        questionIds.map((id) => [
+                            id,
+                            { type: "noul", noul: 0.25 },
+                        ]),
+                    ),
+                    usage: { input_tokens: inputTokens, output_tokens: 1 },
+                },
+            });
+        },
+    });
+
 for (const scenario of [
     { status: 413, code: 5021 },
     { status: 413, code: 3006 },
@@ -46,69 +128,13 @@ for (const scenario of [
     test(`failed second CLEF capability batch preserves first-batch usage (${scenario.status}/${scenario.code})`, async () => {
         const known: Array<{ inputTokens: number; outputTokens: number }> = [];
         const questionBatchSizes: number[] = [];
-        const request = createReviewRequest({
-            provider: {
-                name: "cloudflare",
-                accountId: "0123456789abcdef0123456789abcdef",
-                apiToken: "batch-usage-fixture-token",
-            },
-            experimentalOptIn: true,
-            fetch: async (_url, init) => {
-                const body: {
-                    model: string;
-                    questions: Record<string, NoulQuestion>;
-                } = JSON.parse(String(init?.body));
-                const questionIds = Object.keys(body.questions);
-                questionBatchSizes.push(questionIds.length);
-                if (questionBatchSizes.length === 2) {
-                    return Response.json(
-                        { errors: [{ code: scenario.code }] },
-                        { status: scenario.status },
-                    );
-                }
-                const inputTokens = 100 + JSON.stringify(body.questions).length;
-                const answers = Object.fromEntries(
-                    questionIds.map((id) => [id, { type: "noul", noul: 0.25 }]),
-                );
-                known.push({ inputTokens, outputTokens: 1 });
-                return Response.json({
-                    success: true,
-                    errors: [],
-                    messages: [],
-                    result: {
-                        model: body.model,
-                        answers,
-                        usage: { input_tokens: inputTokens, output_tokens: 1 },
-                    },
-                });
-            },
-        });
-        const input: ReviewInput = {
-            source: "project",
-            labels,
-            diff: "",
-            changedPaths: ["file.ts"],
-            reviewablePaths: ["file.ts"],
-            sourceContext: [
-                {
-                    path: "file.ts",
-                    content: "export const n = 1;\n",
-                    truncated: false,
-                },
-            ],
-            skippedSensitive: [],
-            skippedGenerated: [],
-            skippedUnsupported: [],
-        };
-        const questions = Object.fromEntries(
-            Array.from({ length: 65 }, (_, index) => [
-                `rule-${index}`,
-                {
-                    type: "noul" as const,
-                    instructions: "Does the code violate the rule?",
-                },
-            ]),
+        const request = createCapabilityBatchRequest(
+            scenario,
+            known,
+            questionBatchSizes,
         );
+        const input = createCapabilityTestInput();
+        const questions = createCapabilityQuestions();
         let failure: unknown;
         try {
             await request(
@@ -171,25 +197,7 @@ const sharedPolicy = [
     "Do not classify a composition root as an S02 violation unless it directly implements unrelated domain behaviors with independent reasons to change; delegating technical stages is not such a violation.",
 ];
 
-test("baseline payloads stay unchanged and detail overrides retain full source context", async () => {
-    const requests: RequestPayload[] = [];
-    const quiet: ReviewOutput = () => {};
-    const fetch = async (
-        _input: string,
-        init?: RequestInit,
-    ): Promise<Response> => {
-        const request: RequestPayload = JSON.parse(String(init?.body));
-        requests.push(request);
-        return Response.json(
-            requests.length === 3
-                ? {
-                      ...response,
-                      answers: { DETAIL_OVERRIDE: { type: "noul", noul: 0.2 } },
-                  }
-                : response,
-        );
-    };
-    const diff = "diff --git a/file.ts b/file.ts\n@@ -1 +1 @@\n-old\n+new\n";
+const createPayloadInputs = (diff: string) => {
     const diffInput: ReviewInput = {
         source: "diff",
         labels,
@@ -217,24 +225,31 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
         skippedGenerated: [],
         skippedUnsupported: [],
     };
+    return { diffInput, projectInput };
+};
 
-    expect(
-        await runReviewRequest(
-            { input: diffInput, apiKey: "test-api-key", fetch },
-            undefined,
-            undefined,
-            quiet,
-        ),
-    ).toEqual({ status: "PASS", exitCode: 0 });
-    expect(
-        await runReviewRequest(
-            { input: projectInput, apiKey: "test-api-key", fetch },
-            undefined,
-            undefined,
-            quiet,
-        ),
-    ).toEqual({ status: "PASS", exitCode: 0 });
+const createPayloadFetch =
+    (requests: RequestPayload[]) =>
+    async (_input: string, init?: RequestInit): Promise<Response> => {
+        const request: RequestPayload = JSON.parse(String(init?.body));
+        requests.push(request);
+        return Response.json(
+            requests.length === 3
+                ? {
+                      ...response,
+                      answers: { DETAIL_OVERRIDE: { type: "noul", noul: 0.2 } },
+                  }
+                : response,
+        );
+    };
 
+const runPayloadScenario = async () => {
+    const requests: RequestPayload[] = [];
+    const quiet: ReviewOutput = () => {};
+    const fetch = createPayloadFetch(requests);
+    const diff = "diff --git a/file.ts b/file.ts\n@@ -1 +1 @@\n-old\n+new\n";
+    const { diffInput, projectInput } = createPayloadInputs(diff);
+    const request = createReviewRequest({ apiKey: "test-api-key", fetch });
     const detailQuestion = {
         DETAIL_OVERRIDE: {
             type: "noul",
@@ -242,42 +257,45 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
         } satisfies NoulQuestion,
     };
     const focusPolicy = "Detail focus: inspect only the named candidate.";
-    const request = createReviewRequest({
-        apiKey: "test-api-key",
-        fetch,
-    });
+    const diffOutcome = await runReviewRequest(
+        { input: diffInput, apiKey: "test-api-key", fetch },
+        undefined,
+        undefined,
+        quiet,
+    );
+    const projectOutcome = await runReviewRequest(
+        { input: projectInput, apiKey: "test-api-key", fetch },
+        undefined,
+        undefined,
+        quiet,
+    );
     const detailResult = await request(
         projectInput,
         { partitioned: false },
-        {
-            questionOverride: detailQuestion,
-            detailFocusPolicy: focusPolicy,
-        },
+        { questionOverride: detailQuestion, detailFocusPolicy: focusPolicy },
     );
+    return {
+        requests,
+        quiet,
+        fetch,
+        diff,
+        diffInput,
+        projectInput,
+        detailQuestion,
+        focusPolicy,
+        detailResult,
+        diffOutcome,
+        projectOutcome,
+    };
+};
 
-    expect(detailResult).toMatchObject({
-        answers: { DETAIL_OVERRIDE: { noul: 0.2 } },
-        model: "jev-1.13.0",
-        usage: { input_tokens: 1, output_tokens: 1 },
-        usageBreakdown: {
-            evaluation: { requests: 1, input_tokens: 1, output_tokens: 1 },
-            integrity: { requests: 0, input_tokens: 0, output_tokens: 0 },
-        },
-    });
-    expect(detailResult.certificate?.integrity.status).toBe("verified");
-
-    const diffRequest = requests[0];
-    const projectRequest = requests[1];
-    const detailRequest = requests[2];
-    expect(diffRequest).toBeDefined();
-    expect(projectRequest).toBeDefined();
-    expect(detailRequest).toBeDefined();
-    if (!diffRequest || !projectRequest || !detailRequest) {
-        throw new Error("Expected all three review requests to be captured.");
-    }
-
-    expect(diffRequest.model).toBe("jev-latest");
-    expect(diffRequest.state).toEqual({
+const expectDiffPayload = (
+    payload: RequestPayload,
+    input: ReviewInput,
+    diff: string,
+) => {
+    expect(payload.model).toBe("jev-latest");
+    expect(payload.state).toEqual({
         task: "Review only the supplied git diff code change against the supplied Functional and SOLID design questions.",
         evaluation_policy: [
             "Evaluate the supplied CHANGE, not the repository in general.",
@@ -289,19 +307,19 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
         review_source: "diff",
         review_paths: ["file.ts"],
         git_diff: diff,
-        source_context: diffInput.sourceContext,
+        source_context: input.sourceContext,
     });
-    expect(diffRequest.questions).toEqual(QUESTIONS);
-    expect(
-        diffRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions,
-    ).toBe(
+    expect(payload.questions).toEqual(QUESTIONS);
+    expect(questionFor(payload, "F01_SHARED_MUTABLE_STATE").instructions).toBe(
         "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
     );
-    expect(diffRequest.state).not.toHaveProperty("review_scope");
-    expect(diffRequest.state).not.toHaveProperty("project_source");
+    expect(payload.state).not.toHaveProperty("review_scope");
+    expect(payload.state).not.toHaveProperty("project_source");
+};
 
-    expect(projectRequest.model).toBe("jev-latest");
-    expect(projectRequest.state).toEqual({
+const expectProjectPayload = (payload: RequestPayload, input: ReviewInput) => {
+    expect(payload.model).toBe("jev-latest");
+    expect(payload.state).toEqual({
         task: "Review the supplied project source against the supplied Functional and SOLID design questions.",
         evaluation_policy: [
             "Evaluate the supplied PROJECT SOURCE as a whole.",
@@ -312,26 +330,64 @@ test("baseline payloads stay unchanged and detail overrides retain full source c
         ],
         review_source: "project",
         review_paths: ["file.ts", "other.ts"],
-        project_source: projectInput.sourceContext,
+        project_source: input.sourceContext,
     });
-    expect(projectRequest.questions).toEqual(PROJECT_QUESTIONS);
-    expect(
-        projectRequest.questions["F01_SHARED_MUTABLE_STATE"]?.instructions,
-    ).toBe(
+    expect(payload.questions).toEqual(PROJECT_QUESTIONS);
+    expect(questionFor(payload, "F01_SHARED_MUTABLE_STATE").instructions).toBe(
         "Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
     );
-    expect(projectRequest.state).not.toHaveProperty("git_diff");
-    expect(projectRequest.state).not.toHaveProperty("source_context");
+    expect(payload.state).not.toHaveProperty("git_diff");
+    expect(payload.state).not.toHaveProperty("source_context");
+};
 
-    expect(detailRequest.questions).toEqual(detailQuestion);
-    expect(detailRequest.state.review_source).toBe("project");
-    expect(detailRequest.state.review_paths).toEqual(["file.ts", "other.ts"]);
-    expect(detailRequest.state.project_source).toEqual(
-        projectInput.sourceContext,
-    );
-    expect(detailRequest.state.evaluation_policy).toContain(focusPolicy);
-    expect(detailRequest.state.evaluation_policy).toContain(
+const expectDetailPayload = (
+    payload: RequestPayload,
+    input: ReviewInput,
+    question: Record<string, NoulQuestion>,
+    focusPolicy: string,
+) => {
+    expect(payload.questions).toEqual(question);
+    expect(payload.state.review_source).toBe("project");
+    expect(payload.state.review_paths).toEqual(["file.ts", "other.ts"]);
+    expect(payload.state.project_source).toEqual(input.sourceContext);
+    expect(payload.state.evaluation_policy).toContain(focusPolicy);
+    expect(payload.state.evaluation_policy).toContain(
         "Evaluate only the location candidate named in each detail question; use the supplied project source as full context, not as additional candidate locations.",
     );
-    expect(JSON.stringify(requests)).not.toContain("the staged change");
+};
+
+test("baseline payloads stay unchanged and detail overrides retain full source context", async () => {
+    const scenario = await runPayloadScenario();
+    const [diffRequest, projectRequest, detailRequest] = scenario.requests;
+    expect(scenario.diffOutcome).toEqual({ status: "PASS", exitCode: 0 });
+    expect(scenario.projectOutcome).toEqual({ status: "PASS", exitCode: 0 });
+    expect(scenario.detailResult).toMatchObject({
+        answers: { DETAIL_OVERRIDE: { noul: 0.2 } },
+        model: "jev-1.13.0",
+        usage: { input_tokens: 1, output_tokens: 1 },
+        usageBreakdown: {
+            evaluation: { requests: 1, input_tokens: 1, output_tokens: 1 },
+            integrity: { requests: 0, input_tokens: 0, output_tokens: 0 },
+        },
+    });
+    expect(scenario.detailResult.certificate?.integrity.status).toBe(
+        "verified",
+    );
+    expect(diffRequest).toBeDefined();
+    expect(projectRequest).toBeDefined();
+    expect(detailRequest).toBeDefined();
+    if (!diffRequest || !projectRequest || !detailRequest) {
+        throw new Error("Expected all three review requests to be captured.");
+    }
+    expectDiffPayload(diffRequest, scenario.diffInput, scenario.diff);
+    expectProjectPayload(projectRequest, scenario.projectInput);
+    expectDetailPayload(
+        detailRequest,
+        scenario.projectInput,
+        scenario.detailQuestion,
+        scenario.focusPolicy,
+    );
+    expect(JSON.stringify(scenario.requests)).not.toContain(
+        "the staged change",
+    );
 });

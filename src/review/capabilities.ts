@@ -54,6 +54,44 @@ const measureSystemOneRequest = (
     }
 };
 
+const requestBudgetReasons = (
+    request: SystemOneRequest,
+    capabilities: SystemOneProviderModelBinding["capabilities"],
+    inputByteLimit: number,
+    measurement: Extract<
+        ReturnType<typeof measureSystemOneRequest>,
+        { kind: "measured" }
+    >,
+) => {
+    const questions = Object.values(request.questions);
+    const exceeded = [
+        [
+            "question-count",
+            capabilities.maxQuestions !== null &&
+                questions.length > capabilities.maxQuestions,
+        ],
+        [
+            "unsupported-question-type",
+            questions.some(
+                (question) =>
+                    !capabilities.supportedQuestionTypes.includes(
+                        question.type,
+                    ),
+            ),
+        ],
+        ["input-byte-budget", measurement.inputBytes > inputByteLimit],
+        ["body-limit", measurement.requestBytes > capabilities.maxBodyBytes],
+        [
+            "state-plus-longest-question-budget",
+            capabilities.maxStatePlusLongestQuestionTokens !== undefined &&
+                measurement.statePlusLongestQuestionBytes >
+                    capabilities.maxStatePlusLongestQuestionTokens -
+                        (capabilities.stateQuestionSafetyMarginTokens ?? 0),
+        ],
+    ] as const;
+    return exceeded.flatMap(([reason, applies]) => (applies ? [reason] : []));
+};
+
 /** Estimates UTF-8 byte upper bounds for admission checks; it does not prove input coverage.
  * @param request Canonical request to assess.
  * @param binding Selected provider/model binding, including wire selectors and capability limits.
@@ -82,34 +120,11 @@ export const assessSystemOneRequestBudget = (
         capabilities.contextWindowTokens -
             capabilities.contextSafetyMarginTokens,
     );
-    const questions = Object.values(request.questions);
-    const exceeded = [
-        [
-            "question-count",
-            capabilities.maxQuestions !== null &&
-                questions.length > capabilities.maxQuestions,
-        ],
-        [
-            "unsupported-question-type",
-            questions.some(
-                (question) =>
-                    !capabilities.supportedQuestionTypes.includes(
-                        question.type,
-                    ),
-            ),
-        ],
-        ["input-byte-budget", inputBytes > inputByteLimit],
-        ["body-limit", requestBytes > capabilities.maxBodyBytes],
-        [
-            "state-plus-longest-question-budget",
-            capabilities.maxStatePlusLongestQuestionTokens !== undefined &&
-                statePlusLongestQuestionBytes >
-                    capabilities.maxStatePlusLongestQuestionTokens -
-                        (capabilities.stateQuestionSafetyMarginTokens ?? 0),
-        ],
-    ] as const;
-    const reasons = exceeded.flatMap(([reason, applies]) =>
-        applies ? [reason] : [],
+    const reasons = requestBudgetReasons(
+        request,
+        capabilities,
+        inputByteLimit,
+        measurement,
     );
 
     return {

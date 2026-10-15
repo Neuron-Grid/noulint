@@ -146,28 +146,34 @@ const scopedInputFor = (
 });
 
 /** Builds the single-question request whose state carries exactly the selected sources. */
-const contextRequestFor = (
-    input: ReviewInput,
-    selectedSources: readonly ContextPlanSource[],
-    values: ContextPlanValues,
-    relations: AuditDependencyRelation[],
-    detailFocusPolicy: string | undefined,
-): SystemOneRequest => {
-    const selectedPaths = selectedSources.flatMap((source) =>
+const contextRequestFor = (context: {
+    input: ReviewInput;
+    selectedSources: readonly ContextPlanSource[];
+    values: ContextPlanValues;
+    relations: AuditDependencyRelation[];
+    detailFocusPolicy: string | undefined;
+}): SystemOneRequest => {
+    const selectedPaths = context.selectedSources.flatMap((source) =>
         source.path === null ? [] : [source.path],
     );
-    const scope: ReviewRequestScope = { partitioned: values.partitioned };
+    const scope: ReviewRequestScope = {
+        partitioned: context.values.partitioned,
+    };
     const state = buildReviewState(
-        scopedInputFor(input, selectedPaths),
+        scopedInputFor(context.input, selectedPaths),
         scope,
-        detailFocusPolicy,
+        context.detailFocusPolicy,
     );
     return {
         state:
-            relations.length === 0
+            context.relations.length === 0
                 ? state
-                : { ...state, dependency_relations: relations },
-        questions: { [values.questionId]: structuredClone(values.question) },
+                : { ...state, dependency_relations: context.relations },
+        questions: {
+            [context.values.questionId]: structuredClone(
+                context.values.question,
+            ),
+        },
     };
 };
 
@@ -215,6 +221,33 @@ const byteCoverageFor = (
     };
 };
 
+const contextPlanIdentity = (
+    values: ContextPlanValues,
+    context: {
+        relations: readonly AuditDependencyRelation[];
+        includedChunks: readonly ContextPlanChunk[];
+        hashes: ReturnType<typeof hashSystemOneRequest>;
+        binding: SystemOneProviderModelBinding;
+    },
+) => ({
+    obligationId: values.obligationId,
+    ruleId: values.ruleId,
+    questionId: values.questionId,
+    scopeId: values.scopeId,
+    requiredSources: [...values.requiredSources].toSorted(),
+    sourceIds: [...values.sourceIds].toSorted(),
+    missingSources: [...values.missingSources].toSorted(),
+    dependencyRelations: context.relations,
+    includedChunks: context.includedChunks,
+    stateHash: context.hashes.state,
+    questionHash: context.hashes.questions,
+    binding: {
+        providerId: context.binding.providerId,
+        modelId: context.binding.modelId,
+        capabilityVersion: context.binding.capabilities.capabilityVersion,
+    },
+});
+
 /** Builds one full-byte, provider-neutral context plan for a single obligation. */
 export const createContextPlan = (
     input: ReviewInput,
@@ -226,13 +259,13 @@ export const createContextPlan = (
     const relations = values.dependencyRelations
         .map((relation) => ({ ...relation }))
         .toSorted((left, right) => compareStrings(left.id, right.id));
-    const request = contextRequestFor(
+    const request = contextRequestFor({
         input,
         selectedSources,
         values,
         relations,
-        options.detailFocusPolicy,
-    );
+        detailFocusPolicy: options.detailFocusPolicy,
+    });
     const includedChunks = wholeSourceChunks(selectedSources);
     const byteCoverage = byteCoverageFor(
         selectedSources,
@@ -240,24 +273,12 @@ export const createContextPlan = (
         values.missingSources,
     );
     const hashes = hashSystemOneRequest(request, binding.modelId);
-    const planIdentity = {
-        obligationId: values.obligationId,
-        ruleId: values.ruleId,
-        questionId: values.questionId,
-        scopeId: values.scopeId,
-        requiredSources: [...values.requiredSources].toSorted(),
-        sourceIds: [...values.sourceIds].toSorted(),
-        missingSources: [...values.missingSources].toSorted(),
-        dependencyRelations: relations,
+    const planIdentity = contextPlanIdentity(values, {
+        relations,
         includedChunks,
-        stateHash: hashes.state,
-        questionHash: hashes.questions,
-        binding: {
-            providerId: binding.providerId,
-            modelId: binding.modelId,
-            capabilityVersion: binding.capabilities.capabilityVersion,
-        },
-    };
+        hashes,
+        binding,
+    });
     const capability = filterSystemOneCapability(
         {
             request,

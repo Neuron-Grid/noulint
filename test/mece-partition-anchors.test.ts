@@ -43,6 +43,26 @@ const anchoredPlan = () =>
         detailFocusPolicy: DETAIL_POLICY,
     });
 
+const expectForgedAssignmentsRejected = (
+    plan: ReturnType<typeof anchoredPlan>,
+    certificate: ReturnType<typeof createMeceCertificate>,
+) => {
+    const { certificateHash: _hash, ...body } = certificate;
+    const forgedBody = {
+        ...body,
+        partitionPlans: body.partitionPlans.map((recorded) => ({
+            ...recorded,
+            assignments: recorded.assignments.slice(1),
+        })),
+    };
+    expect(
+        verifyMeceCertificate(plan, {
+            ...forgedBody,
+            certificateHash: hashJson(forgedBody),
+        }),
+    ).toBe(false);
+};
+
 test("anchored detail questions are asked only in partitions holding their lines", () => {
     const plan = anchoredPlan();
     const partitionPlan = plan.partitionPlans[0];
@@ -94,20 +114,7 @@ test("anchored detail questions are asked only in partitions holding their lines
     ).toEqual([1, 2, 3, 3]);
     expect(verifyMeceCertificate(plan, certificate)).toBe(true);
 
-    const { certificateHash: _hash, ...body } = certificate;
-    const forgedBody = {
-        ...body,
-        partitionPlans: body.partitionPlans.map((recorded) => ({
-            ...recorded,
-            assignments: recorded.assignments.slice(1),
-        })),
-    };
-    expect(
-        verifyMeceCertificate(plan, {
-            ...forgedBody,
-            certificateHash: hashJson(forgedBody),
-        }),
-    ).toBe(false);
+    expectForgedAssignmentsRejected(plan, certificate);
 });
 
 test("questions without a built-in parent keep the whole-context contract", () => {

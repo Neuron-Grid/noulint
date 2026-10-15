@@ -171,6 +171,66 @@ const sliceFromChunk = (
     };
 };
 
+const assertDependenciesMatch = (
+    partitionPlan: ContextPartitionPlan,
+    dependencies: ReturnType<typeof extractSourceDependencies>,
+) => {
+    const expectedDependencies = dependenciesWithin(
+        dependencies,
+        partitionPlan.coverage.map(({ sourceId }) => sourceId),
+    );
+    if (
+        hashJson(
+            partitionPlan.dependencies.edges.map(({ from, to }) => ({
+                from,
+                to,
+            })),
+        ) !== hashJson(expectedDependencies)
+    ) {
+        throw new Error(
+            `MECE partition plan ${partitionPlan.id} does not record the snapshot's dependencies.`,
+        );
+    }
+};
+
+const assertPartitionChunks = (context: {
+    readonly plan: ContextPartitionPlan;
+    readonly input: ReviewInput;
+    readonly binding: SystemOneProviderModelBinding;
+    readonly contents: ReadonlyMap<string, string>;
+    readonly detailFocusPolicy: string | undefined;
+}) => {
+    const { plan, input, binding, contents, detailFocusPolicy } = context;
+    for (const partition of plan.partitions) {
+        const slices = partition.chunks.map((chunk) => {
+            const slice = sliceFromChunk(contents, chunk);
+            const source = contentOf(contents, chunk.sourceId);
+            const span = lineSpan(source, chunk.startByte, chunk.endByte);
+            if (
+                hash(slice.content) !== chunk.contentHash ||
+                span.startLine !== chunk.startLine ||
+                span.endLine !== chunk.endLine
+            ) {
+                throw new Error(
+                    `MECE partition chunk ${chunk.id} does not match the snapshot content.`,
+                );
+            }
+            return slice;
+        });
+        if (plan.method !== "source-unit-packing") continue;
+        const state = buildPartitionState(
+            input,
+            slices.filter(({ sourceId }) => sourceId !== "diff"),
+            detailFocusPolicy,
+        );
+        if (stateHashFor(state, binding) !== partition.stateHash) {
+            throw new Error(
+                `MECE partition ${partition.id} state does not match its chunks.`,
+            );
+        }
+    }
+};
+
 export const stateHashFor = (
     state: SystemOneRequest["state"],
     binding: SystemOneProviderModelBinding,
@@ -193,49 +253,13 @@ export const assertPartitionContent = (
     const contents = sourceContents(input);
     const dependencies = extractSourceDependencies(input.sourceContext);
     for (const partitionPlan of partitionPlans) {
-        const expectedDependencies = dependenciesWithin(
-            dependencies,
-            partitionPlan.coverage.map(({ sourceId }) => sourceId),
-        );
-        if (
-            hashJson(
-                partitionPlan.dependencies.edges.map(({ from, to }) => ({
-                    from,
-                    to,
-                })),
-            ) !== hashJson(expectedDependencies)
-        ) {
-            throw new Error(
-                `MECE partition plan ${partitionPlan.id} does not record the snapshot's dependencies.`,
-            );
-        }
-        for (const partition of partitionPlan.partitions) {
-            const slices = partition.chunks.map((chunk) => {
-                const slice = sliceFromChunk(contents, chunk);
-                const source = contentOf(contents, chunk.sourceId);
-                const span = lineSpan(source, chunk.startByte, chunk.endByte);
-                if (
-                    hash(slice.content) !== chunk.contentHash ||
-                    span.startLine !== chunk.startLine ||
-                    span.endLine !== chunk.endLine
-                ) {
-                    throw new Error(
-                        `MECE partition chunk ${chunk.id} does not match the snapshot content.`,
-                    );
-                }
-                return slice;
-            });
-            if (partitionPlan.method !== "source-unit-packing") continue;
-            const state = buildPartitionState(
-                input,
-                slices.filter(({ sourceId }) => sourceId !== "diff"),
-                detailFocusPolicy,
-            );
-            if (stateHashFor(state, binding) !== partition.stateHash) {
-                throw new Error(
-                    `MECE partition ${partition.id} state does not match its chunks.`,
-                );
-            }
-        }
+        assertDependenciesMatch(partitionPlan, dependencies);
+        assertPartitionChunks({
+            plan: partitionPlan,
+            input,
+            binding,
+            contents,
+            detailFocusPolicy,
+        });
     }
 };

@@ -139,7 +139,15 @@ const questionText = (request: RequestPayload, id: string) => {
     return question.instructions;
 };
 
-test("detail answers map by question ID and keep original review status separate", async () => {
+const questionFor = (request: RequestPayload, id: string) => {
+    const question = Object.entries(request.questions).find(
+        ([questionId]) => questionId === id,
+    )?.[1];
+    if (question === undefined) throw new Error(`Missing question ${id}.`);
+    return question;
+};
+
+const createTwoCandidateDetailRun = async () => {
     const diff = [
         "diff --git a/src/change.ts b/src/change.ts",
         "index 1111111..2222222 100644",
@@ -196,12 +204,26 @@ test("detail answers map by question ID and keep original review status separate
         throw new Error("Expected one detail request and result.");
     }
 
+    return {
+        diff,
+        input,
+        selection,
+        requestPayload,
+        results,
+    };
+};
+
+const expectTwoCandidateRequest = (
+    input: ReviewInput,
+    diff: string,
+    requestPayload: RequestPayload,
+) => {
     expect(Object.keys(requestPayload.questions)).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
         "F01_SHARED_MUTABLE_STATE:c2",
     ]);
     expect(
-        requestPayload.questions["F01_SHARED_MUTABLE_STATE:c1"]?.criteria,
+        questionFor(requestPayload, "F01_SHARED_MUTABLE_STATE:c1").criteria,
     ).toEqual({
         true: "This candidate shows that the supplied change introduced or materially worsened the original violation at the stated location.",
         false: "This candidate does not show that the supplied change introduced or materially worsened the original violation at the stated location.",
@@ -240,7 +262,15 @@ test("detail answers map by question ID and keep original review status separate
     expect(
         questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c2"),
     ).toContain("-old final\n+new final");
+};
 
+const expectTwoCandidateResults = (
+    result: NonNullable<
+        Awaited<
+            ReturnType<typeof createTwoCandidateDetailRun>
+        >["results"][number]
+    >,
+) => {
     expect(result.question).toBe(
         "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
     );
@@ -292,9 +322,18 @@ test("detail answers map by question ID and keep original review status separate
             status: "BLOCK",
         },
     ]);
+};
 
-    const output: string[] = [];
-    printReviewDetails(results, selection, ({ message }) =>
+const expectPrintedTwoCandidateResults = (
+    result: NonNullable<
+        Awaited<
+            ReturnType<typeof createTwoCandidateDetailRun>
+        >["results"][number]
+    >,
+    output: string[],
+    selection: ReturnType<typeof selectDetailTargets>,
+) => {
+    printReviewDetails([result], selection, ({ message }) =>
         output.push(message),
     );
     expect(output).toContain(
@@ -306,7 +345,51 @@ test("detail answers map by question ID and keep original review status separate
     expect(output).toContain("  Local result: BLOCK; p=0.940");
     expect(output).not.toContain("const contextOnly = true;");
     expect(result.target.row.status).toBe("WARN");
+};
+
+test("detail answers map by question ID and keep original review status separate", async () => {
+    const run = await createTwoCandidateDetailRun();
+    const result = run.results[0];
+    if (result === undefined) throw new Error("Expected a detail result.");
+    const output: string[] = [];
+    expectTwoCandidateRequest(run.input, run.diff, run.requestPayload);
+    expectTwoCandidateResults(result);
+    expectPrintedTwoCandidateResults(result, output, run.selection);
 });
+
+const expectQuestionBatchRequests = (
+    requests: readonly RequestPayload[],
+    input: ReviewInput,
+    content: string,
+) => {
+    expect(
+        requests.map(({ questions }) => Object.keys(questions).length),
+    ).toEqual([16, 16, 16, 3]);
+    for (const payload of requests) {
+        expect(payload.state.project_source).toEqual(input.sourceContext);
+        expect(payload.state.project_source?.[0]?.content).toBe(content);
+        expect(payload.state.evaluation_policy).toContain(DETAIL_FOCUS_POLICY);
+    }
+};
+
+const expectQuestionBatchResults = (
+    results: Awaited<ReturnType<typeof evaluateReviewDetails>>,
+) => {
+    expect(results.map(({ target }) => target.row.rule)).toEqual([
+        "F01_SHARED_MUTABLE_STATE",
+        "F02_MUTATION_SCOPE",
+        "F03_EFFECT_SEPARATION",
+    ]);
+    expect(results.map(({ status }) => status)).toEqual([
+        "error",
+        "located",
+        "error",
+    ]);
+    expect(results.map(({ locations }) => locations.length)).toEqual([
+        1, 17, 14,
+    ]);
+    expect(results[0]?.locations[0]?.candidate.id).toBe("c17");
+};
 
 test("keeps the planned 16-question batches and never retries an oversized batch", async () => {
     const content = Array.from(
@@ -351,28 +434,8 @@ test("keeps the planned 16-question batches and never retries an oversized batch
         "F02_MUTATION_SCOPE",
         "F03_EFFECT_SEPARATION",
     ]);
-    expect(
-        requests.map(({ questions }) => Object.keys(questions).length),
-    ).toEqual([16, 16, 16, 3]);
-    for (const payload of requests) {
-        expect(payload.state.project_source).toEqual(input.sourceContext);
-        expect(payload.state.project_source?.[0]?.content).toBe(content);
-        expect(payload.state.evaluation_policy).toContain(DETAIL_FOCUS_POLICY);
-    }
-    expect(results.map(({ target }) => target.row.rule)).toEqual([
-        "F01_SHARED_MUTABLE_STATE",
-        "F02_MUTATION_SCOPE",
-        "F03_EFFECT_SEPARATION",
-    ]);
-    expect(results.map(({ status }) => status)).toEqual([
-        "error",
-        "located",
-        "error",
-    ]);
-    expect(results.map(({ locations }) => locations.length)).toEqual([
-        1, 17, 14,
-    ]);
-    expect(results[0]?.locations[0]?.candidate.id).toBe("c17");
+    expectQuestionBatchRequests(requests, input, content);
+    expectQuestionBatchResults(results);
 
     const output: string[] = [];
     printReviewDetails(results, selection, ({ message }) =>
@@ -531,6 +594,47 @@ test("duplicate generated question IDs are errors and are not associated", async
     expect(results.map(({ locations }) => locations)).toEqual([[], []]);
 });
 
+const expectMissingCandidateOutcomes = (
+    requestPayload: RequestPayload,
+    results: Awaited<ReturnType<typeof evaluateReviewDetails>>,
+    selection: ReturnType<typeof selectDetailTargets>,
+) => {
+    expect(requestPayload.state.review_source).toBe("project");
+    expect(
+        questionFor(requestPayload, "F01_SHARED_MUTABLE_STATE:c1").criteria,
+    ).toEqual({
+        true: "This candidate contains concrete evidence of the original violation at the stated location.",
+        false: "This candidate does not contain concrete evidence of the original violation at the stated location.",
+    });
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain(
+        "Original review question:\nDoes the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
+    );
+    expect(
+        results.map(({ status, unsupported }) => [status, unsupported]),
+    ).toEqual([
+        ["unlocated", false],
+        ["unsupported", true],
+        ["unlocated", false],
+    ]);
+    expect(results[0]?.locations[0]?.probability).toBe(0.2);
+    expect(results[0]?.locations[0]?.status).toBe("PASS");
+    const output: string[] = [];
+    printReviewDetails(results, selection, ({ message }) =>
+        output.push(message),
+    );
+    expect(output).not.toContain(
+        "Warning: Relationships across partitions are omitted.",
+    );
+    expect(output).toContain(
+        "Location status: unsupported input; no related location was identified.",
+    );
+    expect(output.join("\n")).not.toContain(
+        'const projectOnly = "do not print";',
+    );
+};
+
 test("PASS and missing candidates remain unlocated or unsupported", async () => {
     const completeInput = createInput("project", [
         {
@@ -573,39 +677,5 @@ test("PASS and missing candidates remain unlocated or unsupported", async () => 
     if (!requestPayload) {
         throw new Error("Expected a request for the complete project source.");
     }
-    expect(requestPayload.state.review_source).toBe("project");
-    expect(
-        requestPayload.questions["F01_SHARED_MUTABLE_STATE:c1"]?.criteria,
-    ).toEqual({
-        true: "This candidate contains concrete evidence of the original violation at the stated location.",
-        false: "This candidate does not contain concrete evidence of the original violation at the stated location.",
-    });
-    expect(
-        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
-    ).toContain(
-        "Original review question:\nDoes the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
-    );
-    expect(
-        results.map(({ status, unsupported }) => [status, unsupported]),
-    ).toEqual([
-        ["unlocated", false],
-        ["unsupported", true],
-        ["unlocated", false],
-    ]);
-    expect(results[0]?.locations[0]?.probability).toBe(0.2);
-    expect(results[0]?.locations[0]?.status).toBe("PASS");
-
-    const output: string[] = [];
-    printReviewDetails(results, selection, ({ message }) =>
-        output.push(message),
-    );
-    expect(output).not.toContain(
-        "Warning: Relationships across partitions are omitted.",
-    );
-    expect(output).toContain(
-        "Location status: unsupported input; no related location was identified.",
-    );
-    expect(output.join("\n")).not.toContain(
-        'const projectOnly = "do not print";',
-    );
+    expectMissingCandidateOutcomes(requestPayload, results, selection);
 });

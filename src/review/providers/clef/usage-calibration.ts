@@ -133,6 +133,72 @@ const isClippedGrowth = (
             (previous.growth * step) / previous.step -
                 PROBE_INCREMENT_TOLERANCE);
 
+const calibratedSearch = (
+    baselineTokens: number,
+    sample: UsageObservation,
+    paddingLength: number,
+    usage: readonly UsageObservation[],
+): SearchOutcome => ({
+    kind: "calibrated",
+    run: {
+        calibration: {
+            baselineTokens,
+            observedInputTokenPlateau: sample.inputTokens,
+            plateauPaddingLength: paddingLength,
+        },
+        usage: [...usage],
+    },
+});
+
+type PlateauProgress = Readonly<{
+    search: PlateauSearch;
+    sample: UsageObservation;
+    step: number;
+    growth: number;
+    refineBoundary: boolean;
+    plateauRun: number;
+    foundPlateau: boolean;
+    growthTokens: readonly number[];
+    usage: readonly UsageObservation[];
+}>;
+
+const continuePlateauSearch = (progress: PlateauProgress): SearchOutcome => {
+    const { search, sample, step, growth, refineBoundary } = progress;
+    const foundPlateau = progress.foundPlateau;
+    const next = nextCalibrationPadding(
+        search.paddingLength,
+        refineBoundary
+            ? Math.min(search.paddingLength, PLATEAU_PADDING_STEP)
+            : search.paddingLength,
+    );
+    if (next === undefined) {
+        return {
+            kind: "stopped",
+            message: foundPlateau
+                ? "Cloudflare CLEF usage plateau had fewer than two distinct unsaturated growth steps; the diagnostic is inconclusive."
+                : "Cloudflare CLEF usage plateau was not observed within the diagnostic request and body limits.",
+        };
+    }
+    return {
+        kind: "searching",
+        search: {
+            paddingLength: next.length,
+            previous: {
+                tokens: sample.inputTokens,
+                paddingLength: search.paddingLength,
+                step,
+                growth,
+                probeTokens: sample.inputTokens,
+            },
+            refineBoundary,
+            plateauRun: progress.plateauRun,
+            foundPlateau,
+            growthTokens: progress.growthTokens,
+            usage: progress.usage,
+        },
+    };
+};
+
 /**
  * Advances the search by one observed sample: a confirmed plateau with two
  * unsaturated growth steps is calibrated; otherwise the next padding is chosen.
@@ -168,50 +234,19 @@ const advancePlateauSearch = (
         (tokens) => tokens < sample.inputTokens,
     ).length;
     if (plateauReached && unsaturatedGrowthSteps >= 2) {
-        return {
-            kind: "calibrated",
-            run: {
-                calibration: {
-                    baselineTokens,
-                    observedInputTokenPlateau: sample.inputTokens,
-                    plateauPaddingLength: paddingLength,
-                },
-                usage,
-            },
-        };
+        return calibratedSearch(baselineTokens, sample, paddingLength, usage);
     }
-    const foundPlateau = search.foundPlateau || plateauReached;
-    const next = nextCalibrationPadding(
-        paddingLength,
-        refineBoundary
-            ? Math.min(paddingLength, PLATEAU_PADDING_STEP)
-            : paddingLength,
-    );
-    if (next === undefined)
-        return {
-            kind: "stopped",
-            message: foundPlateau
-                ? "Cloudflare CLEF usage plateau had fewer than two distinct unsaturated growth steps; the diagnostic is inconclusive."
-                : "Cloudflare CLEF usage plateau was not observed within the diagnostic request and body limits.",
-        };
-    return {
-        kind: "searching",
-        search: {
-            paddingLength: next.length,
-            previous: {
-                tokens: sample.inputTokens,
-                paddingLength,
-                step,
-                growth,
-                probeTokens: sample.inputTokens,
-            },
-            refineBoundary,
-            plateauRun,
-            foundPlateau,
-            growthTokens,
-            usage,
-        },
-    };
+    return continuePlateauSearch({
+        search,
+        sample,
+        step,
+        growth,
+        refineBoundary,
+        plateauRun,
+        foundPlateau: search.foundPlateau || plateauReached,
+        growthTokens,
+        usage,
+    });
 };
 
 const calibrateUsagePlateau = async (

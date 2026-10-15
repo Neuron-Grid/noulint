@@ -233,29 +233,40 @@ const totalRequestUsage = (requests: readonly AuditRequestEvidence[]) => {
     }
 };
 
+type CertificateEvidence = Readonly<{
+    evaluated: readonly string[];
+    aggregated: readonly string[];
+    requests: readonly AuditRequestEvidence[];
+    aggregatedResults: readonly AuditAggregatedResult[];
+}>;
+
 const prepareCertificateData = (
     plan: AuditPlan,
-    evaluated: readonly string[],
-    aggregated: readonly string[],
-    requests: readonly AuditRequestEvidence[],
-    aggregatedResults: readonly AuditAggregatedResult[],
+    evidence: CertificateEvidence,
 ) => {
     const coverageCheck = firstFailedCheck([
         () =>
-            validateExactObligations(plan.obligations, evaluated, "evaluation"),
+            validateExactObligations(
+                plan.obligations,
+                evidence.evaluated,
+                "evaluation",
+            ),
         () =>
             validateExactObligations(
                 plan.obligations,
-                aggregated,
+                evidence.aggregated,
                 "aggregation",
             ),
     ]);
     if (!coverageCheck.ok) return coverageCheck;
 
-    const resultRecords = validateAggregatedResults(plan, aggregatedResults);
+    const resultRecords = validateAggregatedResults(
+        plan,
+        evidence.aggregatedResults,
+    );
     if (!resultRecords.ok) return resultRecords;
 
-    const verifiedRequests = copyAndValidateEvidence(requests);
+    const verifiedRequests = copyAndValidateEvidence(evidence.requests);
     if (!verifiedRequests.ok) return verifiedRequests;
 
     const requestCoverageCheck = validateExactObligations(
@@ -281,25 +292,18 @@ const prepareCertificateData = (
 /**
  * Certifies exact evaluation, aggregation, and request-evidence coverage for every obligation.
  * Aggregated probabilities must be finite, within `[0, 1]`, and match their classified statuses.
+ * @param plan Immutable audit plan to certify.
+ * @param evidence Evaluation, aggregation, and request evidence for the plan.
  */
 export const createAuditCertificate = (
     plan: AuditPlan,
-    evaluated: readonly string[],
-    aggregated: readonly string[],
-    requests: readonly AuditRequestEvidence[],
-    aggregatedResults: readonly AuditAggregatedResult[],
+    evidence: CertificateEvidence,
 ) => {
-    const prepared = prepareCertificateData(
-        plan,
-        evaluated,
-        aggregated,
-        requests,
-        aggregatedResults,
-    );
+    const prepared = prepareCertificateData(plan, evidence);
     assertCheck(prepared);
     const { resultRecords, verifiedRequests, usageBreakdown } = prepared.value;
-    const evaluatedIds = [...evaluated].sort(compareStrings);
-    const aggregatedIds = [...aggregated].sort(compareStrings);
+    const evaluatedIds = [...evidence.evaluated].sort(compareStrings);
+    const aggregatedIds = [...evidence.aggregated].sort(compareStrings);
     const statuses = plan.obligations
         .map(({ id }) => ({
             id,

@@ -49,42 +49,89 @@ const createFileIdentity = (
     ancestors: [rootDirectory],
 });
 
+type ProjectInputOptions = Readonly<{
+    truncated?: boolean;
+    pathPrefix?: string;
+    firstContent?: string;
+    includeUnreadable?: boolean;
+    safeExclusions?: readonly ReviewSnapshotExclusion[];
+}>;
+
+const createSourceContext = (
+    fileCount: number,
+    pathPrefix: string,
+    truncated: boolean,
+    firstContent: string | undefined,
+): ReviewFileContext[] =>
+    Array.from({ length: fileCount }, (_, index) => ({
+        path: `src/${pathPrefix}-${String(index + 1).padStart(2, "0")}.ts`,
+        content:
+            index === 0 && firstContent !== undefined
+                ? firstContent
+                : `export const value${index + 1} = ${index + 1};\n`,
+        truncated,
+    }));
+
+const createExclusions = (
+    pathPrefix: string,
+    includeUnreadable: boolean,
+    safeExclusions: readonly ReviewSnapshotExclusion[],
+): ReviewSnapshotExclusion[] => [
+    ...safeExclusions,
+    ...(includeUnreadable
+        ? [
+              {
+                  path: `src/${pathPrefix}-unreadable.ts`,
+                  reason: "read-error" as const,
+                  detail: "synthetic test exclusion",
+              },
+          ]
+        : []),
+];
+
+const attachSnapshot = (
+    input: ReviewInput,
+    paths: readonly string[],
+    sourceContext: readonly ReviewFileContext[],
+    exclusions: readonly ReviewSnapshotExclusion[],
+): ReviewInput => ({
+    ...input,
+    snapshot: createReviewSourceSnapshot(input, {
+        expectedSources: [...paths, ...exclusions.map(({ path }) => path)],
+        files: sourceContext.map((file, index) => ({
+            path: file.path,
+            contentHash: hashSnapshotValue(file.content),
+            identity: createFileIdentity(index, file.content),
+        })),
+        exclusions,
+        directories: [rootDirectory],
+    }),
+});
+
 const createProjectInput = (
     fileCount = 1,
-    truncated = false,
-    pathPrefix = "file",
-    firstContent?: string,
-    includeUnreadable = false,
-    safeExclusions: readonly ReviewSnapshotExclusion[] = [],
+    options: ProjectInputOptions = {},
 ): ReviewInput => {
-    const sourceContext: ReviewFileContext[] = Array.from(
-        { length: fileCount },
-        (_, index) => {
-            const path = `src/${pathPrefix}-${String(index + 1).padStart(2, "0")}.ts`;
-            return {
-                path,
-                content:
-                    index === 0 && firstContent !== undefined
-                        ? firstContent
-                        : `export const value${index + 1} = ${index + 1};\n`,
-                truncated,
-            };
-        },
+    const {
+        truncated = false,
+        pathPrefix = "file",
+        firstContent,
+        includeUnreadable = false,
+        safeExclusions = [],
+    } = options;
+    const sourceContext = createSourceContext(
+        fileCount,
+        pathPrefix,
+        truncated,
+        firstContent,
     );
     const paths = sourceContext.map(({ path }) => path);
     const unreadablePath = `src/${pathPrefix}-unreadable.ts`;
-    const exclusions: ReviewSnapshotExclusion[] = [
-        ...safeExclusions,
-        ...(includeUnreadable
-            ? [
-                  {
-                      path: unreadablePath,
-                      reason: "read-error" as const,
-                      detail: "synthetic test exclusion",
-                  },
-              ]
-            : []),
-    ];
+    const exclusions = createExclusions(
+        pathPrefix,
+        includeUnreadable,
+        safeExclusions,
+    );
     const input: ReviewInput = {
         source: "project",
         labels: {
@@ -115,17 +162,7 @@ const createProjectInput = (
               ]
             : [],
     };
-    input.snapshot = createReviewSourceSnapshot(input, {
-        expectedSources: [...paths, ...exclusions.map(({ path }) => path)],
-        files: sourceContext.map((file, index) => ({
-            path: file.path,
-            contentHash: hashSnapshotValue(file.content),
-            identity: createFileIdentity(index, file.content),
-        })),
-        exclusions,
-        directories: [rootDirectory],
-    });
-    return input;
+    return attachSnapshot(input, paths, sourceContext, exclusions);
 };
 
 const createScope = (
@@ -460,14 +497,10 @@ test("classified gitignore and content exclusions do not block a complete detail
         },
         { path: "src/private.secret", reason: "sensitive" },
     ];
-    const input = createProjectInput(
-        1,
-        false,
-        "eligible",
-        undefined,
-        false,
-        exclusions,
-    );
+    const input = createProjectInput(1, {
+        pathPrefix: "eligible",
+        safeExclusions: exclusions,
+    });
     const selection = selectDetailTargets([createScope(input)], "all");
     const transport = createDetailHttpTransport();
     const { results, bundles } = await evaluateWithCertificates(
@@ -499,15 +532,54 @@ test("classified gitignore and content exclusions do not block a complete detail
     ]);
 });
 
+const expectFullContextCertificateBundle = (
+    certificates: readonly MeceCertificate[],
+    sourceContext: readonly ReviewFileContext[],
+    privateSourceMarker: string,
+) => {
+    expect(
+        certificates.map(
+            ({ questionDefinitions }) => questionDefinitions.length,
+        ),
+    ).toEqual([16, 1, 1]);
+    const questionIds = certificates
+        .flatMap(({ questionDefinitions }) =>
+            questionDefinitions.map(({ id }) => id),
+        )
+        .toSorted();
+    expect(questionIds).toEqual(
+        [
+            ...Array.from(
+                { length: 17 },
+                (_, index) => `F01_SHARED_MUTABLE_STATE:c${index + 1}`,
+            ),
+            "F02_MUTATION_SCOPE:c1",
+        ].toSorted(),
+    );
+    expect(
+        certificates
+            .slice(0, 2)
+            .map(({ snapshotManifest }) =>
+                snapshotManifest.actualSources.map(({ path }) => path),
+            ),
+    ).toEqual([
+        sourceContext.map(({ path }) => path),
+        sourceContext.map(({ path }) => path),
+    ]);
+    expect(certificates[0]?.contextPlans[0]?.sourceIds).toEqual(
+        sourceContext.map(({ path }) => `file:${path}`),
+    );
+    expect(JSON.stringify(certificates)).not.toContain(privateSourceMarker);
+    expect(JSON.stringify(certificates)).not.toContain("export const value1");
+};
+
 test("emits one canonical certificate bundle for complete full-context detail batches", async () => {
     const privateSourceMarker = "PRIVATE_DETAIL_SOURCE_MARKER";
-    const largeInput = createProjectInput(
-        17,
-        false,
-        "large",
-        `${privateSourceMarker};\n`,
-    );
-    const smallInput = createProjectInput(1, false, "small");
+    const largeInput = createProjectInput(17, {
+        pathPrefix: "large",
+        firstContent: `${privateSourceMarker};\n`,
+    });
+    const smallInput = createProjectInput(1, { pathPrefix: "small" });
     const scopes = [
         createScope(largeInput),
         createScope(smallInput, 2, { F02_MUTATION_SCOPE: { noul: 0.95 } }),
@@ -528,42 +600,12 @@ test("emits one canonical certificate bundle for complete full-context detail ba
     const certificates = bundles[0];
     if (certificates === undefined)
         throw new Error("Expected the complete certificate bundle.");
-    expect(
-        certificates.map(
-            ({ questionDefinitions }) => questionDefinitions.length,
-        ),
-    ).toEqual([16, 1, 1]);
-    expect(
-        certificates
-            .flatMap(({ questionDefinitions }) =>
-                questionDefinitions.map(({ id }) => id),
-            )
-            .toSorted(),
-    ).toEqual(
-        [
-            ...Array.from(
-                { length: 17 },
-                (_, index) => `F01_SHARED_MUTABLE_STATE:c${index + 1}`,
-            ),
-            "F02_MUTATION_SCOPE:c1",
-        ].toSorted(),
-    );
     expect(transport.requests).toHaveLength(3);
-    expect(
-        certificates
-            .slice(0, 2)
-            .map(({ snapshotManifest }) =>
-                snapshotManifest.actualSources.map(({ path }) => path),
-            ),
-    ).toEqual([
-        largeInput.sourceContext.map(({ path }) => path),
-        largeInput.sourceContext.map(({ path }) => path),
-    ]);
-    expect(certificates[0]?.contextPlans[0]?.sourceIds).toEqual(
-        largeInput.sourceContext.map(({ path }) => `file:${path}`),
+    expectFullContextCertificateBundle(
+        certificates,
+        largeInput.sourceContext,
+        privateSourceMarker,
     );
-    expect(JSON.stringify(certificates)).not.toContain(privateSourceMarker);
-    expect(JSON.stringify(certificates)).not.toContain("export const value1");
 });
 
 for (const scenario of invalidCertificateCases) {
@@ -634,7 +676,7 @@ test("does not split a failed question batch into smaller requests", async () =>
 test("preflights every selected scope before making any request", async () => {
     const scopes = [
         createScope(createProjectInput(1), 1),
-        createScope(createProjectInput(0, false, "empty"), 2, {
+        createScope(createProjectInput(0, { pathPrefix: "empty" }), 2, {
             F02_MUTATION_SCOPE: { noul: 0.95 },
         }),
     ];
@@ -684,9 +726,12 @@ test("duplicate question IDs across selected scopes fail before any request", as
 
 test("truncated, unreadable, and questionless detail inputs fail before requests", async () => {
     const inputs = [
-        createProjectInput(1, true),
-        createProjectInput(1, false, "unreadable", undefined, true),
-        createProjectInput(0, false, "empty"),
+        createProjectInput(1, { truncated: true }),
+        createProjectInput(1, {
+            pathPrefix: "unreadable",
+            includeUnreadable: true,
+        }),
+        createProjectInput(0, { pathPrefix: "empty" }),
     ];
     const transport = createDetailHttpTransport();
     const results = await Promise.all(

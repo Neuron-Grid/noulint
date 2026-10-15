@@ -196,71 +196,78 @@ test("project input includes all reviewable source without diff context limits",
     });
 });
 
+const createIgnoredSourceFixture = (cwd: string) => {
+    mkdirSync(join(cwd, "nested"));
+    writeFileSync(
+        join(cwd, ".gitignore"),
+        "tracked.ts\nforced.ts\nuntracked-ignore.ts\ncredentials.json\n",
+    );
+    writeFileSync(join(cwd, "nested", ".gitignore"), "*.ts\n!keep.ts\n");
+    const ignoredPaths = [
+        "tracked.ts",
+        "forced.ts",
+        "nested/hidden.ts",
+        "credentials.json",
+    ];
+    const allowedPaths = ["public.ts", "nested/keep.ts"];
+
+    for (const path of ignoredPaths) {
+        writeFileSync(join(cwd, path), "IGNORED_INDEX_CONTENT\n");
+    }
+    for (const path of allowedPaths) {
+        writeFileSync(join(cwd, path), "export const visible = 2;\n");
+    }
+    runGit(cwd, ["add", "-f", "--", ...ignoredPaths, ...allowedPaths]);
+    for (const path of ignoredPaths) {
+        writeFileSync(join(cwd, path), "IGNORED_WORKTREE_CONTENT\n");
+    }
+    for (const path of allowedPaths) {
+        writeFileSync(join(cwd, path), "export const visible = 3;\n");
+    }
+    writeFileSync(
+        join(cwd, "untracked-ignore.ts"),
+        "IGNORED_UNTRACKED_CONTENT\n",
+    );
+    return { ignoredPaths, allowedPaths };
+};
+
+const expectIgnoredSourceContentExcluded = (
+    input: ReturnType<typeof collectReviewInput>,
+    fixture: ReturnType<typeof createIgnoredSourceFixture>,
+) => {
+    const { ignoredPaths, allowedPaths } = fixture;
+    const { source } = input;
+    for (const path of [...ignoredPaths, "untracked-ignore.ts"]) {
+        expect(input.changedPaths).not.toContain(path);
+        expect(input.reviewablePaths).not.toContain(path);
+    }
+    for (const path of allowedPaths) {
+        expect(input.reviewablePaths).toContain(path);
+    }
+    expect(JSON.stringify(input)).not.toContain("IGNORED_INDEX_CONTENT");
+    expect(JSON.stringify(input)).not.toContain("IGNORED_WORKTREE_CONTENT");
+    expect(JSON.stringify(input)).not.toContain("IGNORED_UNTRACKED_CONTENT");
+    expect(
+        input.sourceContext.find((file) => file.path === "public.ts")?.content,
+    ).toBe(
+        source === "staged"
+            ? "export const visible = 2;\n"
+            : "export const visible = 3;\n",
+    );
+};
+
 test("Git ignore rules exclude tracked and untracked content in every source mode", () => {
     withTemporaryRepository((cwd) => {
-        mkdirSync(join(cwd, "nested"));
-        writeFileSync(
-            join(cwd, ".gitignore"),
-            "tracked.ts\nforced.ts\nuntracked-ignore.ts\ncredentials.json\n",
-        );
-        writeFileSync(join(cwd, "nested", ".gitignore"), "*.ts\n!keep.ts\n");
-        const ignoredPaths = [
-            "tracked.ts",
-            "forced.ts",
-            "nested/hidden.ts",
-            "credentials.json",
-        ];
-        const allowedPaths = ["public.ts", "nested/keep.ts"];
-
-        for (const path of ignoredPaths) {
-            writeFileSync(join(cwd, path), "IGNORED_INDEX_CONTENT\n");
-        }
-        for (const path of allowedPaths) {
-            writeFileSync(join(cwd, path), "export const visible = 2;\n");
-        }
-        runGit(cwd, ["add", "-f", "--", ...ignoredPaths, ...allowedPaths]);
-        for (const path of ignoredPaths) {
-            writeFileSync(join(cwd, path), "IGNORED_WORKTREE_CONTENT\n");
-        }
-        for (const path of allowedPaths) {
-            writeFileSync(join(cwd, path), "export const visible = 3;\n");
-        }
-        writeFileSync(
-            join(cwd, "untracked-ignore.ts"),
-            "IGNORED_UNTRACKED_CONTENT\n",
-        );
-
+        const fixture = createIgnoredSourceFixture(cwd);
         for (const source of [
             "diff",
             "staged",
             "project",
             "working-tree",
         ] as const) {
-            const input = collectReviewInput(cwd, source);
-
-            for (const path of [...ignoredPaths, "untracked-ignore.ts"]) {
-                expect(input.changedPaths).not.toContain(path);
-                expect(input.reviewablePaths).not.toContain(path);
-            }
-            for (const path of allowedPaths) {
-                expect(input.reviewablePaths).toContain(path);
-            }
-            expect(JSON.stringify(input)).not.toContain(
-                "IGNORED_INDEX_CONTENT",
-            );
-            expect(JSON.stringify(input)).not.toContain(
-                "IGNORED_WORKTREE_CONTENT",
-            );
-            expect(JSON.stringify(input)).not.toContain(
-                "IGNORED_UNTRACKED_CONTENT",
-            );
-            expect(
-                input.sourceContext.find((file) => file.path === "public.ts")
-                    ?.content,
-            ).toBe(
-                source === "staged"
-                    ? "export const visible = 2;\n"
-                    : "export const visible = 3;\n",
+            expectIgnoredSourceContentExcluded(
+                collectReviewInput(cwd, source),
+                fixture,
             );
         }
     });
