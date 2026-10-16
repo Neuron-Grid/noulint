@@ -756,4 +756,8 @@ rule別の結果です（各splitで1 ruleあたり6件。3言語 × `violation`
 - 1 ruleあたり各split 6件しかないため、rule別の数字は粗い傾向を示すだけです。全体・ラベル別・言語別の値を主な比較対象にします。
 - `jev-latest`は将来別のバージョンを指す可能性があります。前後比較では、報告modelが同じであることを確認します。異なる場合は、プロンプトを変えずに基準値を取り直します。
 - プロンプトを修正した後は、まずdevで比較します。testは修正方針を確定した後に一度だけ実行し、この表と比較します。
-- サンプルはまだself-auditから除外していません。除外方法（Git ignoreで除外しつつ追跡する、`.git/info/exclude`、別repository、Noulint独自の除外設定）は未決定です。結果ディレクトリだけはGit ignoreで除外しています。
+- このbaselineを測定した時点では、サンプルはself-auditから除外していませんでした。結果ディレクトリだけをGit ignoreで除外していました。
+
+### 評価データセットのself-audit除外
+
+現在はrepository rootの`.noulint.json`で`eval/prompt-quality/`を除外します。このpathにはサンプル、manifest、dataset registry、READMEが含まれます。評価ハーネスは各サンプルを一時Git repositoryへコピーし、そのrepositoryで公開API `runReview`と独立certificate verifierを実行します。親repositoryの`.noulint.json`はコピーされないため、サンプル評価では除外設定は適用されず、既定のrule universeをそのまま評価します。ハーネス実装`scripts/eval-prompt-quality.ts`はself-auditの対象に残します。

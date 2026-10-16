@@ -195,6 +195,23 @@ noulint --staged
 
 All review modes use the current working tree's Git ignore rules, even when reviewing staged contents. Nested `.gitignore` files, negation rules, `.git/info/exclude`, and configured global excludes follow Git's own semantics. Ignored paths are excluded from both diff text and supplementary source context. When ignored paths must be excluded from a diff, rename/copy detection is disabled to avoid reading them as similarity sources; an allowed rename can appear as a deletion and an addition. Non-UTF-8 file paths cause an error rather than an unreliable ignore match.
 
+You can also exclude repository paths with a `.noulint.json` file at the Git root:
+
+```json
+{
+    "exclude": [
+        "eval/prompt-quality/",
+        "generated/example.ts"
+    ]
+}
+```
+
+Paths are normalized, repository-relative literals using `/`. A file path matches that file; a path ending in `/` matches every path below that directory. `*`, `?`, a leading `!`, and backslashes are rejected; `[]` are literal characters. Git ignore exclusions take precedence. Configured paths are removed from diff text and source context before their contents are collected, then recorded in the report with their reason and configuration pointer, and in local certificate evidence. The separate exclusion list is not sent to the provider.
+
+The file must contain strict JSON with only the `exclude` array. Invalid JSON, duplicate keys, unknown fields, invalid path types, empty paths, absolute paths, `.` or `..` path segments, control characters, `*`, `?`, a leading `!`, backslashes, and symlinks in an exclusion path cause an error before any request. The configuration file itself cannot be a symlink. In staged mode, path safety is checked using index entries only.
+
+`diff`, `working-tree`, and `project` read this file from the working tree. `--staged` reads the configuration from the Git index only; if the index has no `.noulint.json`, it applies no configured exclusions. Git ignore rules still come from the working tree in every mode. If no configuration file is present, behavior and output remain unchanged.
+
 Select another repository:
 
 ```zsh
@@ -315,11 +332,11 @@ Reviews send the review target and related code to the selected provider: TypeSa
 
 The diff and source code leave the local machine and are processed by the configured API. Setting `NOULINT_API_URL` changes where the code and its configured API key are sent. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Noulint.
 
-Paths matched by Git ignore rules are excluded before source contents or diff text are collected. Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from project and supplementary source context. A non-ignored sensitive path in a diff or staged change causes an error before diff contents are read or sent; Noulint does not silently remove it. Common lockfiles, generated directories, minified files, and binary files are recorded as exclusions in the local audit snapshot. The exclusion list is not sent as a separate provider payload. A required source that is unavailable prevents that obligation from completing. Working-tree symlinks are not followed. Staged context reads index entries, which can include a symlink's link text without following it. Complete-context reviews disable external diff and textconv transformations and strictly decode collected bytes as UTF-8.
+Paths matched by Git ignore rules or `.noulint.json` are excluded before source contents or diff text are collected. Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from project and supplementary source context. A sensitive path in a diff or staged change causes an error before diff contents are collected or sent if Git ignore and configured exclusions do not match; Noulint does not silently remove the path. Common lockfiles, generated directories, minified files, and binary files are recorded as exclusions in the local audit snapshot. Exclusions are not sent as a separate provider payload. A required source that is unavailable prevents that obligation from completing. Working-tree symlinks are not followed. Staged context reads index entries, which can include a symlink's link text without following it. Complete-context reviews disable external diff and textconv transformations and strictly decode collected bytes as UTF-8.
 
-Filename-based sensitive/generated exclusions apply to collected source context. For diff and staged reviews, a non-ignored changed path classified as sensitive fails before diff content is collected. Git-ignored paths are excluded from diff and source collection, including when tracked. These checks use path rules; they do not scan arbitrary file contents for secrets. Credentials in otherwise reviewable files or diff text can still be sent, so inspect `git diff` or `git diff --cached` before running Noulint.
+Filename-based sensitive/generated exclusions apply to collected source context. For diff and staged reviews, a changed path classified as sensitive fails before diff content is collected unless Git ignore or `.noulint.json` excludes it. Git-ignored paths are excluded from diff and source collection, including when tracked. These checks use path rules; they do not scan arbitrary file contents for secrets. Credentials in otherwise reviewable files or diff text can still be sent, so inspect `git diff` or `git diff --cached` before running Noulint.
 
-`--details` uses the same endpoint, model, and API key for additional evaluations. Each request uses the complete planned review context. When that context is partitioned, it uses the partitions holding the candidate's lines instead. Questions include candidate paths, line ranges, and code. A non-ignored sensitive changed path still fails before the diff is read. Confirm permission for these extra transmissions and their cost before running details.
+`--details` uses the same endpoint, model, and API key for additional evaluations. Each request uses the complete planned review context. When that context is partitioned, it uses the partitions holding the candidate's lines instead. Questions include candidate paths, line ranges, and code. A sensitive changed path not excluded by Git ignore or `.noulint.json` still fails before diff content is collected. Confirm permission for these extra transmissions and their cost before running details.
 
 Detail output excludes source code, API keys, and request `state`. It does print file paths and line ranges, so check who can read your CI logs. Special characters in paths are escaped.
 

@@ -40,6 +40,10 @@ const exclusionsFor = (input: ReviewInput) => {
             path,
             reason,
         })) ?? []),
+        ...(input.configuredExclusions ?? []).map(({ path, reason }) => ({
+            path,
+            reason,
+        })),
         ...input.skippedSensitive.map((path) => ({
             path,
             reason: "sensitive" as const,

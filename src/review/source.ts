@@ -141,6 +141,9 @@ const snapshotFor = (
             pass.pathStates,
             pass.rootIdentity,
         ),
+        ...(pass.inventory.exclusionConfig === undefined
+            ? {}
+            : { exclusionConfig: pass.inventory.exclusionConfig }),
         ...(pass.index === undefined
             ? {}
             : {
@@ -172,9 +175,22 @@ const observeReviewTarget = (
         root,
         changedPaths,
         pass.inventory.paths.ignoredPaths,
-        { strictUtf8: completeContext },
+        {
+            strictUtf8: completeContext,
+            ...((pass.inventory.configuredExclusions?.length ?? 0) > 0
+                ? { exactPaths: true }
+                : {}),
+        },
     );
-    return { changedPaths, reviewable, locationMetadata, diff };
+    return {
+        changedPaths,
+        reviewable,
+        locationMetadata,
+        diff,
+        ...(pass.inventory.configuredExclusions === undefined
+            ? {}
+            : { configuredExclusions: pass.inventory.configuredExclusions }),
+    };
 };
 
 /** Assembles provider-neutral review input from an observed target without further I/O. */
@@ -198,6 +214,9 @@ const reviewInputFrom = (
     skippedSensitive: observed.reviewable.skippedSensitive,
     skippedGenerated: observed.reviewable.skippedGenerated,
     skippedUnsupported: observed.reviewable.skippedUnsupported,
+    ...(observed.configuredExclusions === undefined
+        ? {}
+        : { configuredExclusions: observed.configuredExclusions }),
 });
 
 /**

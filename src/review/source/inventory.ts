@@ -2,13 +2,20 @@ import {
     collectIgnoredPathPolicies,
     collectIgnoredPaths,
 } from "@/src/git/repository.ts";
+import { configuredExclusionIndex } from "@/src/review/source/configuration.ts";
 import type { ReviewSourceStrategy } from "@/src/review/source/strategies.ts";
 import type { SourcePaths } from "@/src/type/git.ts";
+import type {
+    ReviewConfiguredExclusion,
+    ReviewExclusionConfig,
+} from "@/src/type/review/source.ts";
 
 export type SourceInventory = {
     paths: SourcePaths;
     expectedSources: string[];
     ignorePolicies: ReturnType<typeof collectIgnoredPathPolicies>;
+    configuredExclusions?: readonly ReviewConfiguredExclusion[];
+    exclusionConfig?: ReviewExclusionConfig;
 };
 
 /** Paths of the expected sources, with every Git-ignored path removed from the review paths. */
@@ -56,6 +63,7 @@ export const inventoryFor = (
     cwd: string,
     strategy: ReviewSourceStrategy,
     completeContext: boolean,
+    exclusionConfig: ReviewExclusionConfig | undefined,
 ): SourceInventory => {
     const collectedPaths = strategy.collectPaths(cwd, completeContext);
     const additionalIgnored = collectIgnoredPaths(
@@ -67,12 +75,48 @@ export const inventoryFor = (
         ],
         cwd,
     );
-    const { paths, expectedSources } = expectedPathsFor(
+    const { paths: gitPaths, expectedSources } = expectedPathsFor(
         collectedPaths,
         additionalIgnored,
     );
     const ignorePolicies = completeContext
-        ? sortedIgnorePolicies(paths.ignoredPaths, cwd)
+        ? sortedIgnorePolicies(gitPaths.ignoredPaths, cwd)
         : [];
-    return { paths, expectedSources, ignorePolicies };
+    if (exclusionConfig === undefined) {
+        return { paths: gitPaths, expectedSources, ignorePolicies };
+    }
+    const gitIgnored = new Set(gitPaths.ignoredPaths);
+    const configuredExclusions = expectedSources.flatMap((path) => {
+        const position = configuredExclusionIndex(
+            path,
+            exclusionConfig.exclude,
+        );
+        return gitIgnored.has(path) || position < 0
+            ? []
+            : [
+                  {
+                      path,
+                      reason: "configured" as const,
+                      detail: `.noulint.json#/exclude/${position}`,
+                  },
+              ];
+    });
+    const excluded = new Set(configuredExclusions.map(({ path }) => path));
+    const paths = {
+        ...gitPaths,
+        changedPaths: gitPaths.changedPaths.filter(
+            (path) => !excluded.has(path),
+        ),
+        contextPaths: gitPaths.contextPaths.filter(
+            (path) => !excluded.has(path),
+        ),
+        ignoredPaths: [...gitPaths.ignoredPaths, ...excluded],
+    };
+    return {
+        paths,
+        expectedSources,
+        ignorePolicies,
+        configuredExclusions,
+        exclusionConfig,
+    };
 };

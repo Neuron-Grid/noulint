@@ -39,6 +39,7 @@ type SourceSnapshotMetadata = Readonly<{
     directories: readonly ReviewDirectoryIdentity[];
     indexTreeHash?: string;
     indexFileIdentity?: ReviewFileVersionIdentity;
+    exclusionConfig?: ReviewSourceSnapshot["exclusionConfig"];
 }>;
 
 const snapshotFiles = (files: SourceSnapshotMetadata["files"]) =>
@@ -108,6 +109,9 @@ export const createReviewSourceSnapshot = (
         exclusions,
         directories,
         diffHash: hashSnapshotValue(input.diff),
+        ...(metadata.exclusionConfig === undefined
+            ? {}
+            : { exclusionConfig: metadata.exclusionConfig }),
         ...(metadata.indexTreeHash === undefined
             ? {}
             : { indexTreeHash: metadata.indexTreeHash }),

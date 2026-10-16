@@ -47,6 +47,7 @@ export type ReviewSnapshotExclusion = {
     path: string;
     reason:
         | "gitignore"
+        | "configured"
         | "sensitive"
         | "generated"
         | "binary"
@@ -57,6 +58,20 @@ export type ReviewSnapshotExclusion = {
     detail?: string;
     identity?: ReviewFileIdentity;
     contentHash?: string;
+};
+
+export type ReviewConfiguredExclusion = {
+    path: string;
+    reason: "configured";
+    detail: string;
+};
+
+/** The exact repository exclusion policy used by a collected snapshot. */
+export type ReviewExclusionConfig = {
+    path: ".noulint.json";
+    exclude: readonly string[];
+    contentHash: string;
+    identity: ReviewFileIdentity;
 };
 
 export type ReviewSourceSnapshot = {
@@ -73,6 +88,7 @@ export type ReviewSourceSnapshot = {
     diffHash: string;
     indexTreeHash?: string;
     indexFileIdentity?: ReviewFileVersionIdentity;
+    exclusionConfig?: ReviewExclusionConfig;
     inputHash: string;
     hash: string;
 };
@@ -89,6 +105,7 @@ export type ReviewInput = {
     skippedSensitive: string[];
     skippedGenerated: string[];
     skippedUnsupported: SkippedReviewFile[];
+    configuredExclusions?: readonly ReviewConfiguredExclusion[];
     snapshot?: ReviewSourceSnapshot;
 };
 

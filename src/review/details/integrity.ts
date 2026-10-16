@@ -3,6 +3,10 @@ import { hash, hashJson } from "@/src/review/audit/value.ts";
 import type { createReviewRequest } from "@/src/review/client.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
 import { reviewSnapshotsMatch } from "@/src/review/snapshot.ts";
+import {
+    configuredExclusionIndex,
+    isConfiguredExclusionPath,
+} from "@/src/review/source/configuration.ts";
 import type {
     ReviewDetailScope,
     ReviewDetailTarget,
@@ -45,6 +49,24 @@ const exclusionsAreExplained = (
 ) =>
     snapshot.exclusions.every((exclusion) => {
         switch (exclusion.reason) {
+            case "configured": {
+                const config = snapshot.exclusionConfig;
+                if (
+                    config === undefined ||
+                    config.path !== ".noulint.json" ||
+                    !/^[a-f0-9]{64}$/u.test(config.contentHash) ||
+                    !config.exclude.every(isConfiguredExclusionPath)
+                )
+                    return false;
+                const position = configuredExclusionIndex(
+                    exclusion.path,
+                    config.exclude,
+                );
+                return (
+                    position >= 0 &&
+                    exclusion.detail === `.noulint.json#/exclude/${position}`
+                );
+            }
             case "gitignore":
                 return (
                     exclusion.policy !== undefined &&

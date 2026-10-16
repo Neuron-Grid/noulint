@@ -50,6 +50,10 @@ const collectAuditInput = (
 
 /** Warnings for source context that policy excluded from the snapshot. */
 const skippedSourceLines = (input: ReviewInput): ReviewReportLine[] => [
+    ...(input.configuredExclusions ?? []).map(({ path, detail }) => ({
+        channel: "log" as const,
+        message: `SKIP configured source: ${JSON.stringify(path)} (${detail})`,
+    })),
     ...input.skippedSensitive.map((path) => ({
         channel: "warn" as const,
         message: `SKIP source context for sensitive path: ${path}`,

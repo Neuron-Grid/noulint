@@ -18,8 +18,12 @@ const ignoredExclusions = (
     states: readonly PathState[],
 ) => {
     const policies = parseIgnorePolicies(inventory);
-    return [...new Set(inventory.paths.ignoredPaths)].map(
-        (path): ReviewSnapshotExclusion => {
+    const configured = new Set(
+        inventory.configuredExclusions?.map(({ path }) => path),
+    );
+    return [...new Set(inventory.paths.ignoredPaths)]
+        .filter((path) => !configured.has(path))
+        .map((path): ReviewSnapshotExclusion => {
             const policy = policies.get(path);
             if (policy === undefined) {
                 throw new Error(
@@ -37,8 +41,7 @@ const ignoredExclusions = (
                 },
                 ...(identity === undefined ? {} : { identity }),
             };
-        },
-    );
+        });
 };
 
 /**
@@ -55,6 +58,13 @@ export const snapshotExclusions = (
     const exclusions = [
         ...reviewable.exclusions,
         ...ignoredExclusions(inventory, states),
+        ...(inventory.configuredExclusions ?? []).map((exclusion) => {
+            const identity = stateIdentity(states, exclusion.path);
+            return {
+                ...exclusion,
+                ...(identity === undefined ? {} : { identity }),
+            };
+        }),
     ];
     const classified = new Set([
         ...reviewable.files.map(({ path }) => path),

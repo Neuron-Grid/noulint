@@ -1,4 +1,5 @@
 import { captureRootDirectoryIdentity } from "@/src/review/snapshot/node-filesystem.ts";
+import { readExclusionConfiguration } from "@/src/review/source/configuration.ts";
 import {
     captureGitIndex,
     type GitIndexSnapshot,
@@ -46,7 +47,13 @@ export const openCollectionPass = (
             ? captureRootDirectoryIdentity(root)
             : undefined;
     const index = source === "project" ? undefined : captureGitIndex(root);
-    const inventory = inventoryFor(root, strategy, completeContext);
+    const configuration = readExclusionConfiguration(root, source, index);
+    const inventory = inventoryFor(
+        root,
+        strategy,
+        completeContext,
+        configuration,
+    );
     const pathStates = pathStatesFor(
         root,
         inventory.expectedSources,
@@ -57,16 +64,17 @@ export const openCollectionPass = (
 };
 
 /**
- * Closes a complete pass in reverse order, so the root identity brackets the
- * reads, and re-reads the diff for the paths that pass observes.
+ * Re-reads the policy, inventory, index, identities, and selected diff. The
+ * opening and closing root identities bracket all working-tree reads.
  */
 export const closeCollectionPass = (
     root: string,
     source: ReviewSourceName,
     strategy: SourceStrategy,
 ) => {
-    const inventory = inventoryFor(root, strategy, true);
     const index = source === "project" ? undefined : captureGitIndex(root);
+    const configuration = readExclusionConfiguration(root, source, index);
+    const inventory = inventoryFor(root, strategy, true, configuration);
     const pathStates = pathStatesFor(
         root,
         inventory.expectedSources,
@@ -80,7 +88,12 @@ export const closeCollectionPass = (
         root,
         withoutIgnored(paths.changedPaths, paths.ignoredPaths),
         paths.ignoredPaths,
-        { strictUtf8: true },
+        {
+            strictUtf8: true,
+            ...((inventory.configuredExclusions?.length ?? 0) > 0
+                ? { exactPaths: true }
+                : {}),
+        },
     );
     return {
         pass: { rootIdentity, index, inventory, pathStates },
@@ -97,6 +110,9 @@ const collectionState = (
     paths: inventory.paths,
     expectedSources: inventory.expectedSources,
     ignorePolicies: inventory.ignorePolicies,
+    ...(inventory.exclusionConfig === undefined
+        ? {}
+        : { exclusionConfig: inventory.exclusionConfig }),
     pathStates: states,
     ...(index === undefined
         ? {}

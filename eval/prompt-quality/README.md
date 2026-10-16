@@ -128,4 +128,14 @@ prompt fingerprintは、project用の質問と、source以外のproject state（
 
 ## self-auditとの関係
 
-サンプルには意図的な違反が含まれます。現在、`results/`以外のファイル（サンプル、manifest、このREADME）はGitで追跡され、Git ignoreの対象でもないため、`noulint --project`のself-auditに含まれます。サンプルを除外する方法は未決定です。決定するまでは、self-auditの結果にサンプルの影響が含まれることに注意してください。
+サンプルには意図的な違反が含まれます。Noulint repository rootの`.noulint.json`に次の設定を置くと、このディレクトリ全体を`noulint --project`のself-auditから除外できます。
+
+```json
+{
+    "exclude": [
+        "eval/prompt-quality/"
+    ]
+}
+```
+
+この設定はサンプル、manifest、dataset registry、このREADMEに適用されます。評価ハーネスは各サンプルを一時Git repositoryへコピーして、公開API `runReview`（`source: "project"`）と独立certificate verifierを実行します。一時repositoryには親repositoryの`.noulint.json`をコピーしないため、設定による除外は評価対象へ影響しません。ハーネス実装`scripts/eval-prompt-quality.ts`はself-auditの対象に残ります。

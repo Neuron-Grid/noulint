@@ -12,6 +12,8 @@ import type {
 export type ReadDiffOptions = {
     cached?: boolean;
     strictUtf8?: boolean;
+    /** Configured file exclusions are exact even across file/directory replacements. */
+    exactPaths?: boolean;
 };
 
 type GitIndexEntry = {
@@ -165,6 +167,14 @@ export const readDiff = (
 ) => {
     if (paths.length === 0) return "";
 
+    // Git's literal exclusions also match descendants; bound the diff to allowed
+    // targets before omitting an exclusion that would shadow an allowed child.
+    const excluded = options.exactPaths
+        ? ignoredPaths.filter(
+              (ignored) =>
+                  !paths.some((path) => path.startsWith(`${ignored}/`)),
+          )
+        : ignoredPaths;
     const output = runGit(
         [
             // Gitが無関係なファイルの内容を読んでインデックスを更新するのを防ぎます。
@@ -176,7 +186,10 @@ export const readDiff = (
             // 名前変更やコピーの類似度を判定する際も、除外したファイルは読みません。
             ...(ignoredPaths.length > 0 ? ["--no-renames"] : []),
             "--",
-            ...ignoredPaths.map((path) => `:(top,exclude,literal)${path}`),
+            ...(options.exactPaths
+                ? paths.map((path) => `:(top,literal)${path}`)
+                : []),
+            ...excluded.map((path) => `:(top,exclude,literal)${path}`),
         ],
         cwd,
     );
