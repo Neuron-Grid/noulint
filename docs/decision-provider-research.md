@@ -1371,3 +1371,268 @@ ruleごとの確率平均を4版で比べると、2つの変更の効果は次�
 動詞だけの版の測定後、現行版に戻した作業ツリーで、`bun run typecheck`、`bun run test`、`bunx --no-install biome check .`、`bun run build`を再実行し、すべて成功しました。全テストは628 pass・5 skip・0 fail（633 tests、52 files）です。Biomeの警告は、`test/install-ps1.test.ts`の`noSkippedTests` 5件だけでした。
 
 その後、project用の動詞の変更を戻した版を採用し、テストとREADMEをこの版の文面に合わせました（「採用の判断」）。この最終ツリー（fingerprint `078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0`）で、`bun run typecheck`、`bun run test`、`bunx --no-install biome check .`、`bun run build`が成功しました。全テストは628 pass・5 skip・0 fail（633 tests、52 files）です。Biomeの警告は、`test/install-ps1.test.ts`の`noSkippedTests` 5件だけです。採用の後は、実APIを呼んでいません。self-auditは実行していません。
+
+## 2026-10-17 rule質問の複合条件と主観語の削減
+
+20 ruleすべてを1 ruleずつ比較し、4 ruleでは第2案も測定しました。採用はF07・S08・S03の3 ruleです。最終devは正解100→107/120、UNCERTAIN 16→13、誤検出0→0、見逃し4→0でした。最終testは1回だけ実行し、指定された旧baselineに対して正解91→96/120、UNCERTAIN 27→24、誤検出0→0、見逃し2→0です。最終prompt fingerprintは`22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d`、全測定の報告modelは`jev-1.13.0`です。
+
+### 現行プロンプトを再測定した結果
+
+変更前の値には、前節の「project用の動詞の変更を戻した版」のdevを使いました。現行のproject questionと評価方針から計算したfingerprintは`078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0`で、この記録と一致します。保存済みの`2026-10-17-jev-verb-reverted-dev.jsonl`を現行manifestと照合し、120 sampleの内容と集計値が一致することも確認しました。
+
+その後、質問文と評価方針を変えずにdevをもう1回測定しました。120応答すべての報告modelは、変更前と同じ`jev-1.13.0`です。120件すべてでcertificateの独立検証に成功しました。両測定のrequest数は各120、本文は各2,039,588 bytes、usageは各input 419,772 / output 57,240 tokensです。retry、unknown usage、ERROR、missingはいずれも0件でした。
+
+| 測定 | 正解 | UNCERTAIN | 誤検出 | 見逃し |
+| --- | ---: | ---: | ---: | ---: |
+| 保存済みの変更前dev | 100/120 | 16 | 0 | 4 |
+| 同じプロンプトの再測定 | 100/120 | 18 | 0 | 2 |
+
+sample IDとcontent hashを照合して比較しました。確率が完全に一致したのは49/120件、確率差の絶対値の平均は0.011583、最大は0.100でした。分類が変わったのは次の4件です。すべてのsampleについて、前後の確率と分類の差をローカルの比較記録に保存しています。
+
+| sample | 保存済みの判定・確率 | 再測定の判定・確率 | 確率差 |
+| --- | --- | --- | ---: |
+| `py-dev-f06-clean` | PASS 0.290 | UNCERTAIN 0.310 | +0.020 |
+| `py-dev-s04-violation` | PASS 0.290 | UNCERTAIN 0.330 | +0.040 |
+| `rs-dev-f08-violation` | UNCERTAIN 0.680 | WARN 0.700 | +0.020 |
+| `rs-dev-s08-violation` | PASS 0.280 | UNCERTAIN 0.310 | +0.030 |
+
+最大差0.100は、`rs-dev-f06-clean`の0.520から0.620への変化です。この2回だけで将来の変動幅や統計的な信頼区間は求められません。今回の採否判定では、観測した最大差を保守的な基準として使います。
+
+### 1 ruleずつ変更し、揺れを超えた改善だけを採用する
+
+最初の比較対象は保存済みの変更前devです。再測定は揺れを求めるために使い、基準値の置き換えには使いません。各試行では1 ruleのchange用・project用のinstructionsとcriteriaだけを変更し、他19 ruleの質問と評価方針が同一であることを、送信前のJSONで確認しました。共通の`evaluation_policy`は変更していません。
+
+各案は、対象ruleの6件だけでなく、dev全120件で測定します。1 requestに20 questionが入るため、他ruleへの影響も含めて確認するためです。採用条件は次の2つです。
+
+- 比較対象との確率差が0.100以内のsampleを「変化なし」として数え直し、対象ruleの正解が増える、または正解が同じでUNCERTAINが減る。
+- 同じく差が0.100以内のsampleを「変化なし」としたdev全体で、誤検出と見逃しが比較対象より増えない。
+
+採用した案のdevを次の比較対象にします。不採用の案はそのruleの変更を正確に戻し、次の案を測ります。報告model、sample content hash、fingerprint、120件の回答、独立検証済みcertificateがそろわない測定は採否に使いません。全試行で、予定request数と本文byte数が実測と一致することも確認しました。
+
+instructionsには違反の中心となる判断を残し、適用除外と境界条件をrule別のcriteriaへ移す案を作りました。`reasonably`などの主観語は、供給コードから確認できる入力、依存、共有範囲、変更箇所などで表します。明瞭さや合成の便益そのものがruleの意味である場合は、その判断をcriteriaへ残します。質問を分割せず、関数型10 rule・SOLID 10 ruleのIDと順序を維持します。
+
+criteriaの移動に合わせ、詳細評価のcandidate questionにも元のYES/NO criteriaを渡すようにしました。以前は元のinstructionsだけを引用し、criteriaは候補位置用の文へ置き換えていたため、移動した境界条件が詳細評価で失われました。候補位置を判定するcriteriaは維持し、元ruleの定義を質問内の文脈として渡します。
+
+評価ハーネスはproject mode（`source: "project"`）だけを測ります。change用の文面は同じ方針で変更しますが、その判定精度はこのデータセットでは計測できません。詳細評価のcriteria継承はunit testで確認しました。詳細位置判定の精度は、このdev測定では未検証です。
+
+### 採用した変更とruleの意味
+
+20 ruleすべてで1案ずつ比較し、低精度だったF02・F09・S03・S04では第2案も比較しました。24案のうち、S08の第1案、F07の第1案、S03の第2案を採用しました。他17 ruleの最終的な送信質問は、change用・project用とも変更前と同一です。
+
+- F07: instructionsを「変換の間で値が暗黙・間接の経路を通るか」に絞りました。YES側で隠れた状態変更、呼出順に依存する伝達、ほかの間接経路を示し、NO側で明示されたデータ依存と局所的な実装を区別します。元の`difficult to trace`は、依存が明示されていても複雑で追跡しにくいフローを含み得ました。新しい文面はその場合を対象外にするため、この範囲ではruleの意味を狭めています。主観的な追跡の難しさを、コードから確認できる経路へ置き換えるための変更です。
+- S08: instructionsを「consumerが使わない操作・データ・capabilityを要求されるか」に絞りました。YES側は未使用のmemberも供給する必要がある依存、NO側は使う範囲に限られた依存です。`need`を`use`へ具体化し、既存の共通方針の`forced to depend on operations it does not use`に合わせました。特定の言語のinterface名や構文には依存しません。
+- S03: instructionsにはvariant別の条件分岐によるdispatchを残し、拡張可能な概念と既存dispatchの編集が必要であることをYES側へ、有限のprotocol・CLI grammar・status・input-state mappingなどの除外をNO側へ移しました。元のopen-ended familyと有限mappingの区別を維持します。共通方針の`scattered stable-consumer changes`も変更していないため、単一dispatch箇所だけの例を必ず検出するという保証はありません。
+
+採用時点の対象ruleの変化は次のとおりです。確率差はいずれも観測した揺れを超えています。
+
+| rule | sample | 比較対象 | 採用案 |
+| --- | --- | --- | --- |
+| S08 | `ts-dev-s08-violation` | UNCERTAIN 0.430 | WARN 0.790 |
+| S08 | `py-dev-s08-violation` | UNCERTAIN 0.430 | WARN 0.860 |
+| S08 | `rs-dev-s08-violation` | PASS 0.280 | WARN 0.810 |
+| F07 | `ts-dev-f07-violation` | UNCERTAIN 0.370 | WARN 0.830 |
+| F07 | `py-dev-f07-violation` | UNCERTAIN 0.350 | WARN 0.800 |
+| F07 | `rs-dev-f07-violation` | UNCERTAIN 0.350 | WARN 0.750 |
+| S03 | `ts-dev-s03-violation` | PASS 0.230 | UNCERTAIN 0.620 |
+| S03 | `py-dev-s03-violation` | PASS 0.290 | WARN 0.760 |
+| S03 | `rs-dev-s03-violation` | UNCERTAIN 0.410 | WARN 0.770 |
+
+S03では、`py-dev-s03-clean`もPASS 0.060からUNCERTAIN 0.380へ変わりました。対象6件の正解は3件から4件へ増え、見逃しは2件から0件へ減りましたが、UNCERTAINは1件から2件へ増えています。`ts-dev-s03-clean`も0.050から0.290へ上がり、PASSの閾値に近づきました。
+
+F07の採用時、全体の見逃しは実測では1件から2件へ増えました。増分は`py-dev-s03-violation`のUNCERTAIN 0.310からPASS 0.290への変化です。確率差0.020は揺れの範囲内なので、採否判定では変化なしとし、見逃し1件のまま数えています。実測値自体は変更せず、比較表へ両方記載します。
+
+不採用案のうち、S06の第1案は正解6件から2件へ、S09の第1案は6件から4件へ悪化しました。S04の第2案は正解3件のままUNCERTAINが3件から2件へ減りましたが、見逃しが0件から1件へ増え、揺れを除いても残るため不採用です。単純化すれば精度が上がるとは限りません。F02・F09は2案とも採用条件を満たさず、元の文面を維持しています。
+
+### 24案の採否とfingerprint
+
+各セルは正解/UNCERTAIN/誤検出/見逃しの件数です。「判定用」は確率差0.100以内を比較対象と同じ評価として数え直した値で、API実測値とは区別します。
+
+| 試行 | rule | 対象6件：基準 → 実測 → 判定用 | 全体120件：基準 → 実測 → 判定用 | 採否 |
+| ---: | --- | --- | --- | --- |
+| 1 | S03 | 3/1/0/2 → 3/1/0/2 → 3/1/0/2 | 100/16/0/4 → 99/18/0/3 → 100/16/0/4 | 不採用 |
+| 2 | S04 | 3/2/0/1 → 3/3/0/0 → 3/3/0/0 | 100/16/0/4 → 100/17/0/3 → 100/17/0/3 | 不採用 |
+| 3 | S08 | 3/2/0/1 → 6/0/0/0 → 6/0/0/0 | 100/16/0/4 → 102/17/0/1 → 103/14/0/3 | 採用 |
+| 4 | F02 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 102/17/0/1 → 103/16/0/1 → 102/17/0/1 | 不採用 |
+| 5 | F07 | 3/3/0/0 → 6/0/0/0 → 6/0/0/0 | 102/17/0/1 → 106/12/0/2 → 105/14/0/1 | 採用 |
+| 6 | F09 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 106/12/0/2 → 106/12/0/2 → 106/12/0/2 | 不採用 |
+| 7 | F06 | 5/1/0/0 → 5/1/0/0 → 5/1/0/0 | 106/12/0/2 → 106/12/0/2 → 106/12/0/2 | 不採用 |
+| 8 | F08 | 5/1/0/0 → 5/1/0/0 → 5/1/0/0 | 106/12/0/2 → 105/14/0/1 → 106/12/0/2 | 不採用 |
+| 9 | F01 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 107/10/0/3 → 106/12/0/2 | 不採用 |
+| 10 | F03 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 104/14/0/2 → 105/13/0/2 | 不採用 |
+| 11 | F04 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 105/14/0/1 → 106/12/0/2 | 不採用 |
+| 12 | F05 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/11/0/3 → 106/12/0/2 | 不採用 |
+| 13 | F10 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/11/0/3 → 106/12/0/2 | 不採用 |
+| 14 | S01 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 105/14/0/1 → 106/12/0/2 | 不採用 |
+| 15 | S02 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/12/0/2 → 106/12/0/2 | 不採用 |
+| 16 | S05 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/12/0/2 → 106/12/0/2 | 不採用 |
+| 17 | S06 | 6/0/0/0 → 2/4/0/0 → 2/4/0/0 | 106/12/0/2 → 102/16/0/2 → 102/16/0/2 | 不採用 |
+| 18 | S07 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 107/10/0/3 → 106/12/0/2 | 不採用 |
+| 19 | S09 | 6/0/0/0 → 4/2/0/0 → 4/2/0/0 | 106/12/0/2 → 104/14/0/2 → 104/14/0/2 | 不採用 |
+| 20 | S10 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/13/0/1 → 106/12/0/2 | 不採用 |
+| 21 | F02 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 106/12/0/2 → 105/13/0/2 → 106/12/0/2 | 不採用 |
+| 22 | F09 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 106/12/0/2 → 105/13/0/2 → 106/12/0/2 | 不採用 |
+| 23 | S03 | 3/1/0/2 → 4/2/0/0 → 4/2/0/0 | 106/12/0/2 → 107/13/0/0 → 107/13/0/0 | 採用 |
+| 24 | S04 | 3/3/0/0 → 3/2/0/1 → 3/2/0/1 | 107/13/0/0 → 105/14/0/1 → 107/12/0/1 | 不採用 |
+
+全応答の報告modelは`jev-1.13.0`です。各試行の比較対象は次表の「変更前fingerprint」で特定できます。
+
+| 試行 | 変更前fingerprint | 測定したfingerprint |
+| ---: | --- | --- |
+| 1 | `078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0` | `d823ea9b6c662df0cda3bd8a733d9a3ebf00540f64042f1f2ef24f930469a141` |
+| 2 | `078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0` | `17cb41847f230764d070cbf8b2636342961c5221c74484f4aff4fc64389f5f88` |
+| 3 | `078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0` | `3a94209f28c4bbaadab814a94bdaaa31edddd388afb2e2433fc38da944fba948` |
+| 4 | `3a94209f28c4bbaadab814a94bdaaa31edddd388afb2e2433fc38da944fba948` | `26f9e3cf2636e291c52a6bb9aa8f89007b46912fb0e31ab9f4fc5b7de3ec157a` |
+| 5 | `3a94209f28c4bbaadab814a94bdaaa31edddd388afb2e2433fc38da944fba948` | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` |
+| 6 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `43e4c145482f2becf77df4c78cd1c3b696c8a7a8b92a9e295ad195e67c36323f` |
+| 7 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `8ac4935a0d1685f30b75bbd20e38c36bf0ea4269c7f7f9cdf24d294b10b22eeb` |
+| 8 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `254c0cf6b826a28236dd632571dade3cbcd7702e24c9b6bc802c6870f09cfb54` |
+| 9 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `5e086f3b6a9e80987db09e6fa45393626cd4a4162cd6d6c71b8804f2305ea73a` |
+| 10 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `1d058a7980de94dd659774a6094fea1af49ab495c3a7cdc5aecf055a1ab16bf3` |
+| 11 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `a504edb19e89944664e0e2510eea9fa6c0ae01e7cebbda5479ad01925ac783be` |
+| 12 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `5fd27723565f94e707409e9ec4145ac3d21126059e1ef05f67fe86700ca9d5e5` |
+| 13 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `1e6b23eddfa30a3907493bd52014cfb4f60fc3a340f7fa60f064ddb36fa61b3c` |
+| 14 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `a3dc61dc3b15afa492f8ac7021c92ac95b088d68e9e97502259fdf47831721de` |
+| 15 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `c1dee6889bc19cbe92483a2041736e01961ddff345e377f8973fb7312d2968ba` |
+| 16 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `9abc3779ceb91d908339a1427fae6ca37960bb50960040a15a97aa78a5b2267e` |
+| 17 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `297326a6314bee05e97ee670f7dbed9ef97876aebc6d78a0b6e842c2fd80e119` |
+| 18 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `a583f31f3f58867812e85f957107bc42811469e270edf69e569999a8f4120f5e` |
+| 19 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `24c07ffd1f9aa9c8b232c444cc00b9e4e06bf6bb39a0d790baf28572dfb4f787` |
+| 20 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `d9bad397ffff438996428aea0756c554f5a42a948ce077336a011c5d4b1b070d` |
+| 21 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `fbf2908f5e6ff57482c82d35e47753097f08eef4663e962f2f305e4ec2709349` |
+| 22 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `3cafc85e52ef40cb77e849e4d5912aa813d17e901a2a51201de2d88687c10314` |
+| 23 | `49911298d510a3ee5ec37849ede352fa41be9be9522fe586843654d50f45edfe` | `22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d` |
+| 24 | `22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d` | `b0282913f1558b3fad173f98a9cf4ab4beab6e0d5f7436af8005f93f624d592c` |
+
+### dev全体の変更前後
+
+各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。最終devは最後に採用した案の測定値であり、不採用案の結果は含めません。
+
+| 区分 | 変更前 | 最終dev |
+| --- | --- | --- |
+| 全体120件 | 100/16/0/4 | 107/13/0/0 |
+| clean 60件 | 59/1/0/0 | 57/3/0/0 |
+| violation 60件 | 41/15/0/4 | 50/10/0/0 |
+| typescript 40件 | 34/5/0/1 | 36/4/0/0 |
+| python 40件 | 34/4/0/2 | 35/5/0/0 |
+| rust 40件 | 32/7/0/1 | 36/4/0/0 |
+| F01_SHARED_MUTABLE_STATE | 6/0/0/0 | 6/0/0/0 |
+| F02_MUTATION_SCOPE | 3/3/0/0 | 3/3/0/0 |
+| F03_EFFECT_SEPARATION | 6/0/0/0 | 6/0/0/0 |
+| F04_EFFECT_LOCALITY | 6/0/0/0 | 6/0/0/0 |
+| F05_HIDDEN_STATE_DEPENDENCY | 6/0/0/0 | 6/0/0/0 |
+| F06_NONDETERMINISTIC_INPUT | 5/1/0/0 | 4/2/0/0 |
+| F07_EXPLICIT_DATA_FLOW | 3/3/0/0 | 6/0/0/0 |
+| F08_VALUE_TRANSFORMATION | 5/1/0/0 | 6/0/0/0 |
+| F09_FUNCTION_COMPOSITION | 3/3/0/0 | 3/3/0/0 |
+| F10_FAILURE_AS_DATA | 6/0/0/0 | 6/0/0/0 |
+| S01_TYPE_MODULE_RESPONSIBILITY | 6/0/0/0 | 6/0/0/0 |
+| S02_FUNCTION_RESPONSIBILITY | 6/0/0/0 | 6/0/0/0 |
+| S03_VARIANT_EXTENSION | 3/1/0/2 | 4/2/0/0 |
+| S04_BEHAVIOR_EXTENSION | 3/2/0/1 | 3/3/0/0 |
+| S05_LSP_PRECONDITIONS | 6/0/0/0 | 6/0/0/0 |
+| S06_LSP_POSTCONDITIONS | 6/0/0/0 | 6/0/0/0 |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | 6/0/0/0 | 6/0/0/0 |
+| S08_CONSUMER_INTERFACE | 3/2/0/1 | 6/0/0/0 |
+| S09_IMPLEMENTATION_INTERFACE | 6/0/0/0 | 6/0/0/0 |
+| S10_DEPENDENCY_INVERSION | 6/0/0/0 | 6/0/0/0 |
+
+### test splitの最終確認（1回のみ）
+
+各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。比較対象は指定された「2026-10-16 prompt-quality baseline」のtestです。
+
+| 区分 | 2026-10-16 baseline | 最終test |
+| --- | --- | --- |
+| 全体120件 | 91/27/0/2 | 96/24/0/0 |
+| clean 60件 | 60/0/0/0 | 58/2/0/0 |
+| violation 60件 | 31/27/0/2 | 38/22/0/0 |
+| typescript 40件 | 30/9/0/1 | 31/9/0/0 |
+| python 40件 | 32/7/0/1 | 33/7/0/0 |
+| rust 40件 | 29/11/0/0 | 32/8/0/0 |
+| F01_SHARED_MUTABLE_STATE | 6/0/0/0 | 6/0/0/0 |
+| F02_MUTATION_SCOPE | 3/3/0/0 | 3/3/0/0 |
+| F03_EFFECT_SEPARATION | 6/0/0/0 | 6/0/0/0 |
+| F04_EFFECT_LOCALITY | 6/0/0/0 | 6/0/0/0 |
+| F05_HIDDEN_STATE_DEPENDENCY | 6/0/0/0 | 6/0/0/0 |
+| F06_NONDETERMINISTIC_INPUT | 6/0/0/0 | 6/0/0/0 |
+| F07_EXPLICIT_DATA_FLOW | 3/2/0/1 | 5/1/0/0 |
+| F08_VALUE_TRANSFORMATION | 6/0/0/0 | 6/0/0/0 |
+| F09_FUNCTION_COMPOSITION | 3/3/0/0 | 3/3/0/0 |
+| F10_FAILURE_AS_DATA | 6/0/0/0 | 6/0/0/0 |
+| S01_TYPE_MODULE_RESPONSIBILITY | 3/3/0/0 | 3/3/0/0 |
+| S02_FUNCTION_RESPONSIBILITY | 4/2/0/0 | 3/3/0/0 |
+| S03_VARIANT_EXTENSION | 3/2/0/1 | 4/2/0/0 |
+| S04_BEHAVIOR_EXTENSION | 3/3/0/0 | 3/3/0/0 |
+| S05_LSP_PRECONDITIONS | 4/2/0/0 | 4/2/0/0 |
+| S06_LSP_POSTCONDITIONS | 6/0/0/0 | 6/0/0/0 |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | 3/3/0/0 | 3/3/0/0 |
+| S08_CONSUMER_INTERFACE | 3/3/0/0 | 6/0/0/0 |
+| S09_IMPLEMENTATION_INTERFACE | 5/1/0/0 | 5/1/0/0 |
+| S10_DEPENDENCY_INVERSION | 6/0/0/0 | 6/0/0/0 |
+
+### 測定結果の解釈と制限
+
+最終devの実測は正解107/120（89.2%）、UNCERTAIN 13/120（10.8%）、誤検出0、見逃し0です。変更前の100/120（83.3%）、UNCERTAIN 16、誤検出0、見逃し4に対して改善しました。ただし、変更していないruleでも同じrequest内の質問変更や実行ごとの揺れによって値が変わるため、全体の差を採用ruleだけの効果とはみなしません。
+
+最終testは120件を1回だけ実行し、正解96/120（80.0%）、UNCERTAIN 24/120（20.0%）、誤検出0、見逃し0でした。指定された2026-10-16 baselineは正解91/120（75.8%）、UNCERTAIN 27、誤検出0、見逃し2です。baselineのfingerprintは`8ae4df747b76aa13b616f646ef425f32b33113b82cd89ced9bc72a128c144870`、最終版は`22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d`で、報告modelは両方とも`jev-1.13.0`です。この比較には今回より前の言語中立化などの差も含まれるため、今回の単純化だけによる改善とは断定できません。test結果を見た後はプロンプトを変更していません。
+
+- 各ruleのdev/testはそれぞれ6件で、同じ意図のclean/violationを3言語で実装しています。幅広い独立した6状況を測っているわけではなく、ほかの設計・言語・プロジェクトへの一般化は未検証です。
+- 揺れの基準0.100は、同じ現行プロンプトを測った2回の最大差です。全sampleへ同じ幅を保守的に適用しました。統計的な信頼区間や、今後の最大変動幅を示す値ではありません。
+- 補助調査の検索出力にtest manifestの説明文が一部含まれました。候補の作成・採否判断には使っていませんが、testの説明まで完全に未見の評価とは主張しません。testの実API測定は最終確認の1回だけです。
+- 複合条件とUNCERTAINの因果関係を分離した実験ではありません。instructionsだけでなくcriteriaも変え、F07では意味の境界も限定したためです。
+- 閾値0.3/0.7/0.9、aggregation、partition、MECE検証、provider adapter、rule数・ID、`.noulint.json`とGit ignore設定は変更していません。評価データセットにも変更はありません。既存のsource exclusionsを使い、findingを消すための除外は追加していません。
+- 変更前後の送信質問を比較し、採用した3 rule以外の17 ruleが両modeで同一であること、共通の`evaluation_policy`がbyte単位で不変であること、整形後の最終fingerprintが採用測定と同じであることを確認しました。
+
+instructionsを短くしても、境界をcriteriaへ加えたためrequest全体は増えました。最終devの本文は2,115,428 bytes（変更前2,039,588）、input tokensは431,892（変更前419,772）です。usageは監査metadataとして記録し、監査完全性の証拠には使いません。
+
+### 実APIの使用量と保存した記録
+
+現行版の再測定、24案のdev、最終test、自己監査で使った量です。保存済みの比較対象を読む処理と、通信なしの計画・集計は含めません。
+
+| 段階 | HTTP requests | 本文bytes | input tokens | output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 現行版の再測定 | 120 | 2,039,588 | 419,772 | 57,240 |
+| 24案のdev比較 | 2,880 | 50,914,992 | 10,382,328 | 1,373,760 |
+| 最終test（1回） | 120 | 2,107,439 | 429,643 | 57,240 |
+| production経路の自己監査 | 133 | 4,364,654 | 1,013,815 | 63,441 |
+| 合計 | 3,253 | 59,426,673 | 12,245,558 | 1,551,681 |
+
+全段階の報告modelは`jev-1.13.0`です。retry、failed attempt、unknown usage、ERROR、missingは0件でした。各API段階の前にrequest数と概算tokensを提示しました。途中から、以後は同じ承認を求めないというユーザーの指示に従い、承認済みの測定を続行しています。
+
+各runのJSONLと比較記録は、既存のGit ignore対象である`eval/prompt-quality/results/`に、`2026-10-17-jev-simplification-`のprefixで保存しました。ファイル一覧とhashは同prefixの`artifacts.json`に記録しています。
+
+- `baseline-repeat.jsonl`と`baseline-comparison.json`: 同一プロンプトの再測定と全120 sampleの差分。
+- `F01-dev.jsonl`など20ファイル、`F02-v2-dev.jsonl`など4ファイル、`test-final.jsonl`: 24案のdevと最終testの結果。
+- `sequence.json`、`final-comparison.json`、`independent-first24-final-test.json`: 各案、採否、全sampleの確率差、比較対象、fingerprint、model、独立再集計。
+- `candidates-initial.json`、`candidates-v2.json`、`final-prompts.json`: 試した文面と、変更前・最終版の両modeの質問。
+- `self-certificate.json`、`self-audit-summary.json`、`self-audit.log`: 自己監査のcertificate、要約、CLI出力。
+
+保存したのは正規化した評価結果と監査metadataです。credential、Authorization header、providerのraw responseは保存していません。commit、push、branch作成は行っていません。
+
+実行したコマンドの形は次のとおりです。`<案名>`は24案ごとに別名を使い、同じruleの第2案にも別名を使いました。
+
+```sh
+bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split dev --out "<一時ディレクトリ>/<案名>-dev.jsonl"
+bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split test --out "<一時ディレクトリ>/test-final.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split dev "<一時ディレクトリ>/S03-v2-dev.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split test "<一時ディレクトリ>/test-final.jsonl"
+bun --env-file=".env" "src/cli/cli.ts" --project --certificate "<一時ディレクトリ>/self-certificate.json"
+bun --no-env-file "scripts/verify-certificate.ts" "<一時ディレクトリ>/self-certificate.json" --repo "." --replan
+```
+
+### 最終検証と自己監査
+
+最終プロンプトを固定した後、`bun run typecheck`、`bun run test`、`bunx --no-install biome check .`、`bun run build`が成功しました。全テストは630 pass・5 skip・0 fail（635 tests、52 files）です。追加した2 testは、change用・project用の詳細質問に元criteriaが残り、候補位置用のcriteriaも維持されることを確認します。PowerShell／Windows依存の5 skipと、Biomeの`noSkippedTests`警告5件は既存のものです。
+
+Noulintの自己監査は、実際のJev production adapterを使って実行し、exit code 0で終了しました。判定は6 ruleがPASS、14 ruleがUNCERTAIN、WARN・BLOCKは0です。UNCERTAINを減らすための追加修正はしていません。監査完全性とmodel judgmentの精度は区別します。
+
+certificateを保存した後、現行checkoutに対する独立検証と`--replan`を実行し、`verified`と`planHash reproduced`を確認しました。226 source（2,014,724 bytes）、20 rule・question・obligation・ContextPlan、133 partition/request、2,660 evaluation、20 aggregationを照合しています。planned/evaluated/aggregatedのobligation ID集合は一致し、全20件のevaluation/aggregation/certificate状態は`complete`です。provider/model、request/state/question hash、source hash、usageもcertificateに残しています。
+
+- plan ID: `mece:f6265d6b40fc07693397c8be4fc494adb0d783f6f25980989a3d91e4456eb5c9`
+- plan hash: `343fa024f4f21501974dee419dbbec017af6b3eb157d6f7055cb4d80b3492c2e`
+- snapshot hash: `75608cbf4208466e57990cc2473e822642ea470f23d0adc06414e326c72a290e`
+- question manifest hash: `cd04a63f79b62b3cee864ad0560f124054fab2bf4ed7f458e8382265fa73cc56`
+- certificate hash: `02ba92e57d40ebff8489f9d369a5f3388e69f76ca6b931ca8b8424a20bdda173`
+
+この自己監査は既存のpartition方式です。検出された869依存関係のうち717はpartitionをまたぎ、同じ評価へ一緒には入りません。今回確認したのはsource byte coverageと実行・集約・証明書の整合性です。その717関係の意味の同時評価は未検証です。この制限を解消する変更は今回の範囲に含めていません。
+
+自己監査と独立検証が終わった後に、この研究記録とGit ignore対象の測定artifactを追記しました。したがって上のsnapshot hashは追記直前の監査対象を表します。監査後に実装・テスト・プロンプトは変更していません。

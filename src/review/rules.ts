@@ -9,6 +9,10 @@ type ReviewTargetPolicy = {
     noViolation: string;
 };
 
+type RuleInstructions = Record<ReviewTarget, readonly string[]> & {
+    criteria?: NonNullable<NoulQuestion["criteria"]>;
+};
+
 const REVIEW_TARGET_POLICIES = {
     change: {
         violation:
@@ -27,9 +31,9 @@ const REVIEW_TARGET_POLICIES = {
 /**
  * Each rule's question, written once per review target. The change text asks
  * about the supplied change, and the project text asks the same question about
- * the supplied project source. The criteria come from the target. Wording
- * shared by both texts stays on identical lines so that a pair can be compared
- * line by line.
+ * the supplied project source. Target criteria include rule-specific boundaries.
+ * Wording shared by both texts stays on identical lines so that a pair can be
+ * compared line by line.
  */
 const RULE_INSTRUCTIONS = {
     // 関数型プログラミングの原則
@@ -122,15 +126,17 @@ const RULE_INSTRUCTIONS = {
 
     F07_EXPLICIT_DATA_FLOW: {
         change: [
-            "Does the supplied change make the flow of data",
-            "between inputs, transformations, and outputs",
-            "unnecessarily implicit, indirect, or difficult to trace?",
+            "Does the supplied change",
+            "route values through implicit or indirect channels between transformations?",
         ],
         project: [
-            "Does the supplied project source make the flow of data",
-            "between inputs, transformations, and outputs",
-            "unnecessarily implicit, indirect, or difficult to trace?",
+            "Does the supplied project source",
+            "route values through implicit or indirect channels between transformations?",
         ],
+        criteria: {
+            true: "Tracing a value from input to output requires following hidden state changes, call-order-dependent communication, or another indirect channel rather than explicit data dependencies.",
+            false: "Inputs, transformations, and outputs expose their data dependencies directly. A local implementation detail with explicit data flow is not a hidden channel.",
+        },
     },
 
     F08_VALUE_TRANSFORMATION: {
@@ -226,23 +232,17 @@ const RULE_INSTRUCTIONS = {
     // オープン・クローズドの原則
     S03_VARIANT_EXTENSION: {
         change: [
-            "Does the supplied change create or expand",
-            "conditional branches, type checks, multi-way branches such as switch,",
-            "match, or case constructs, or equivalent dispatch logic over an",
-            "open-ended family that must repeatedly be modified whenever another",
-            "variant of the same concept is introduced?",
-            "Do not count a finite protocol, CLI grammar, status mapping, or",
-            "input-state distinction.",
+            "Does the supplied change",
+            "encode variant-specific behavior in existing conditional dispatch?",
         ],
         project: [
-            "Does the supplied project source create or expand",
-            "conditional branches, type checks, multi-way branches such as switch,",
-            "match, or case constructs, or equivalent dispatch logic over an",
-            "open-ended family that must repeatedly be modified whenever another",
-            "variant of the same concept is introduced?",
-            "Do not count a finite protocol, CLI grammar, status mapping, or",
-            "input-state distinction.",
+            "Does the supplied project source",
+            "encode variant-specific behavior in existing conditional dispatch?",
         ],
+        criteria: {
+            true: "The code enumerates concrete variants in conditionals, type checks, or equivalent dispatch for a concept that permits additional variants. Supporting a new variant requires editing that existing logic.",
+            false: "The concept is closed, such as a finite protocol, CLI grammar, status set, or input-state mapping, or adding a variant does not require edits to existing dispatch logic.",
+        },
     },
 
     S04_BEHAVIOR_EXTENSION: {
@@ -311,17 +311,17 @@ const RULE_INSTRUCTIONS = {
     // インターフェース分離の原則
     S08_CONSUMER_INTERFACE: {
         change: [
-            "Does the supplied change make a consumer depend on",
-            "methods of an interface, trait, protocol, or similar abstraction, or",
-            "on other operations, data, or capabilities, that the consumer does",
-            "not need?",
+            "Does the supplied change",
+            "make a consumer require operations, data, or capabilities it does not use?",
         ],
         project: [
-            "Does the supplied project source make a consumer depend on",
-            "methods of an interface, trait, protocol, or similar abstraction, or",
-            "on other operations, data, or capabilities, that the consumer does",
-            "not need?",
+            "Does the supplied project source",
+            "make a consumer require operations, data, or capabilities it does not use?",
         ],
+        criteria: {
+            true: "The consumer's required dependency includes operations, data, or capabilities outside what it uses, so satisfying that dependency requires supplying unused members.",
+            false: "The consumer's required dependencies are limited to what it uses. A data record whose fields are consumed, or an injected capability used by the operation, is not an unused dependency.",
+        },
     },
 
     S09_IMPLEMENTATION_INTERFACE: {
@@ -366,19 +366,24 @@ const RULE_INSTRUCTIONS = {
             "those abstractions.",
         ],
     },
-} as const satisfies Record<string, Record<ReviewTarget, readonly string[]>>;
+} as const satisfies Record<string, RuleInstructions>;
 
 type RuleQuestionId = keyof typeof RULE_INSTRUCTIONS;
 
 const questionFor = (
     policy: ReviewTargetPolicy,
-    lines: readonly string[],
+    definition: RuleInstructions,
+    target: ReviewTarget,
 ): NoulQuestion => ({
     type: "noul",
-    instructions: lines.join(" "),
+    instructions: definition[target].join(" "),
     criteria: {
-        true: policy.violation,
-        false: policy.noViolation,
+        true: definition.criteria
+            ? `${policy.violation} ${definition.criteria.true}`
+            : policy.violation,
+        false: definition.criteria
+            ? `${policy.noViolation} ${definition.criteria.false}`
+            : policy.noViolation,
     },
 });
 
@@ -389,7 +394,7 @@ const buildQuestions = (target: ReviewTarget) => {
         Object.fromEntries(
             Object.entries(RULE_INSTRUCTIONS).map(([id, texts]) => [
                 id,
-                questionFor(policy, texts[target]),
+                questionFor(policy, texts, target),
             ]),
         ),
     ) as Readonly<Record<RuleQuestionId, NoulQuestion>>;

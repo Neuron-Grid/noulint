@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { DETAIL_FOCUS_POLICY } from "@/src/review/details/questions.ts";
+import {
+    DETAIL_FOCUS_POLICY,
+    plannedQuestions,
+} from "@/src/review/details/questions.ts";
 import {
     PROJECT_QUESTIONS,
     QUESTIONS,
@@ -145,3 +148,66 @@ test("questions and evaluation policy avoid language-specific vocabulary", () =>
     ];
     expect(matchesIn(texts, LANGUAGE_SPECIFIC_WORDING)).toEqual([]);
 });
+
+for (const source of ["diff", "project"] as const) {
+    test(`${source} detail questions preserve original criteria and candidate scope`, () => {
+        const questions = plannedQuestions({
+            target: {
+                scope: {
+                    index: 1,
+                    input: input(source),
+                    result: {
+                        answers: {},
+                        model: "synthetic-model",
+                        usage: { input_tokens: 0, output_tokens: 0 },
+                    },
+                    partitioned: false,
+                },
+                row: {
+                    rule: "F02_MUTATION_SCOPE",
+                    probability: 0.8,
+                    status: "WARN",
+                    channel: "warn",
+                },
+            },
+            question: "Does this operation expose mutable state?",
+            sourceQuestion: {
+                type: "noul",
+                instructions: "Does this operation expose mutable state?",
+                criteria: {
+                    true: "Several callers can change the same value.",
+                    false: "Each caller receives an independent copy.",
+                },
+            },
+            candidates: [
+                {
+                    id: "c1",
+                    locations: [
+                        {
+                            path: "example.txt",
+                            side: source === "project" ? "project" : "new",
+                            startLine: 1,
+                            endLine: 1,
+                        },
+                    ],
+                    content: "supplied source",
+                },
+            ],
+            unsupported: false,
+            failed: false,
+        });
+        expect(questions).toHaveLength(1);
+        const question = questions[0]?.question;
+        expect(question?.instructions).toContain(
+            'Original review criteria:\n{"true":"Several callers can change the same value.","false":"Each caller receives an independent copy."}',
+        );
+        expect(question?.instructions).toContain(
+            "Evaluate only candidate c1 as a possible location of this violation.",
+        );
+        expect(question?.criteria?.false).toBe(
+            source === "project"
+                ? "This candidate does not contain concrete evidence of the original violation at the stated location."
+                : "This candidate does not show that the supplied change introduced or materially worsened the original violation at the stated location.",
+        );
+    });
+}

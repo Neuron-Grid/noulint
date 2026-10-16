@@ -30,11 +30,16 @@ export const DETAIL_FOCUS_POLICY = [
 ].join(" ");
 
 const candidateQuestion = (
-    originalQuestion: string,
+    originalQuestion: NoulQuestion,
     candidate: ReviewLocationCandidate,
 ) =>
     [
-        `Original review question:\n${originalQuestion}`,
+        `Original review question:\n${originalQuestion.instructions}`,
+        ...(originalQuestion.criteria
+            ? [
+                  `Original review criteria:\n${JSON.stringify(originalQuestion.criteria)}`,
+              ]
+            : []),
         `Evaluate only candidate ${candidate.id} as a possible location of this violation. The complete supplied review input is context, not a source of other candidate locations.`,
         "For change inputs, report this violation only if the supplied change introduces or materially worsens it, not when it exists only in pre-existing untouched code.",
         "Candidate locations:",
@@ -65,7 +70,8 @@ export const buildDetailWork = (target: ReviewDetailTarget): DetailWork => {
 };
 
 export const plannedQuestions = (work: DetailWork) => {
-    if (typeof work.sourceQuestion?.instructions !== "string") {
+    const sourceQuestion = work.sourceQuestion;
+    if (typeof sourceQuestion?.instructions !== "string") {
         return [];
     }
 
@@ -82,7 +88,7 @@ export const plannedQuestions = (work: DetailWork) => {
                   };
         const question = Object.freeze({
             type: "noul",
-            instructions: candidateQuestion(work.question, candidate),
+            instructions: candidateQuestion(sourceQuestion, candidate),
             criteria: Object.freeze(criteria),
         } satisfies NoulQuestion);
 
