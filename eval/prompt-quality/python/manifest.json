@@ -1,0 +1,763 @@
+{
+  "version": 1,
+  "language": "python",
+  "samples": [
+    {
+      "id": "py-dev-f01-clean",
+      "rule": "F01_SHARED_MUTABLE_STATE",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f01-clean/order_groups.py"],
+      "rationale": "The grouping map and its lists are created, mutated, and returned inside one call; no mutable state is shared across functions or calls.",
+      "boundary": "idiomatic-local-mutation"
+    },
+    {
+      "id": "py-dev-f01-violation",
+      "rule": "F01_SHARED_MUTABLE_STATE",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f01-violation/pricing.py"],
+      "rationale": "Module-level coupon and last-total state is mutated by the apply, total, and reset functions and read by the receipt function, although a cart value could be passed explicitly."
+    },
+    {
+      "id": "py-dev-f02-clean",
+      "rule": "F02_MUTATION_SCOPE",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f02-clean/query_string.py"],
+      "rationale": "The parts list is a local builder filled and joined within one call; the mutation never leaves the function.",
+      "boundary": "local-builder"
+    },
+    {
+      "id": "py-dev-f02-violation",
+      "rule": "F02_MUTATION_SCOPE",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f02-violation/report_builder.py"],
+      "rationale": "The builder hands out its internal row list through an accessor and a free function appends to it, so mutable state escapes the object that owns it."
+    },
+    {
+      "id": "py-dev-f03-clean",
+      "rule": "F03_EFFECT_SEPARATION",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f03-clean/sales_summary.py"],
+      "rationale": "Parsing, summarizing, and formatting are pure functions; a thin entry function only reads the input file and writes the result.",
+      "boundary": "imperative-shell"
+    },
+    {
+      "id": "py-dev-f03-violation",
+      "rule": "F03_EFFECT_SEPARATION",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f03-violation/invoice.py"],
+      "rationale": "Invoice arithmetic and tax rules are interleaved with file reading, per-line console and audit-log writes, and the output write, although the calculation needs none of those effects."
+    },
+    {
+      "id": "py-dev-f04-clean",
+      "rule": "F04_EFFECT_LOCALITY",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f04-clean/reminders.py"],
+      "rationale": "Sending is the named purpose of the function and goes through an injected mailer; the message itself is built by a pure function.",
+      "boundary": "explicit-effect"
+    },
+    {
+      "id": "py-dev-f04-violation",
+      "rule": "F04_EFFECT_LOCALITY",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f04-violation/discounts.py"],
+      "rationale": "A function named as an eligibility predicate also appends to a log file and sends an e-mail request, effects the caller cannot see or control from its name or signature."
+    },
+    {
+      "id": "py-dev-f05-clean",
+      "rule": "F05_HIDDEN_STATE_DEPENDENCY",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f05-clean/shipping.py"],
+      "rationale": "The rate table is an immutable module constant; results depend only on the arguments and that fixed table.",
+      "boundary": "immutable-constant"
+    },
+    {
+      "id": "py-dev-f05-violation",
+      "rule": "F05_HIDDEN_STATE_DEPENDENCY",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f05-violation/tenant_pricing.py"],
+      "rationale": "Prices and labels depend on a module-level tenant that a setter replaces elsewhere, instead of receiving the tenant as an argument."
+    },
+    {
+      "id": "py-dev-f06-clean",
+      "rule": "F06_NONDETERMINISTIC_INPUT",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f06-clean/trial_report.py"],
+      "rationale": "The calculation takes the current time as a parameter; only the entry function reads the clock and passes it explicitly.",
+      "boundary": "entrypoint-reads-clock"
+    },
+    {
+      "id": "py-dev-f06-violation",
+      "rule": "F06_NONDETERMINISTIC_INPUT",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f06-violation/trial.py"],
+      "rationale": "Trial status reads the current clock inside the business calculation, so the same account yields different results over time and cannot be tested deterministically."
+    },
+    {
+      "id": "py-dev-f07-clean",
+      "rule": "F07_EXPLICIT_DATA_FLOW",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f07-clean/report.py"],
+      "rationale": "Each step takes its input as an argument and returns its output, so the report is a direct composition of function results."
+    },
+    {
+      "id": "py-dev-f07-violation",
+      "rule": "F07_EXPLICIT_DATA_FLOW",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f07-violation/report_job.py"],
+      "rationale": "Loading, filtering, totalling, and rendering communicate only through private fields that must be set by calling methods in a fixed order, hiding the data flow."
+    },
+    {
+      "id": "py-dev-f08-clean",
+      "rule": "F08_VALUE_TRANSFORMATION",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f08-clean/subtotal.py"],
+      "rationale": "A single local accumulator sums the lines and is returned immediately; the data flow stays explicit and scoped.",
+      "boundary": "local-accumulator"
+    },
+    {
+      "id": "py-dev-f08-violation",
+      "rule": "F08_VALUE_TRANSFORMATION",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f08-violation/grades.py"],
+      "rationale": "The function mutates the input records to attach averages and letters, then scans them with an index and a flag, where mapping and filtering values would be direct."
+    },
+    {
+      "id": "py-dev-f09-clean",
+      "rule": "F09_FUNCTION_COMPOSITION",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f09-clean/order_report.py"],
+      "rationale": "Parsing, conversion, aggregation, and rendering are separate small functions composed by a short top-level function."
+    },
+    {
+      "id": "py-dev-f09-violation",
+      "rule": "F09_FUNCTION_COMPOSITION",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f09-violation/order_report.py"],
+      "rationale": "One procedure parses, validates, converts currency, aggregates, ranks, and formats in an interleaved loop, so none of those transformations can be reused or tested alone."
+    },
+    {
+      "id": "py-dev-f10-clean",
+      "rule": "F10_FAILURE_AS_DATA",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f10-clean/ports.py"],
+      "rationale": "Parsing returns an explicit result value that names the failure reason, and the caller passes that failure on as an explicit result."
+    },
+    {
+      "id": "py-dev-f10-violation",
+      "rule": "F10_FAILURE_AS_DATA",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/f10-violation/ports.py"],
+      "rationale": "Invalid input is reported through magic return values (-1 and 0) and module-level error state, and the caller silently substitutes a default port."
+    },
+    {
+      "id": "py-dev-s01-clean",
+      "rule": "S01_TYPE_MODULE_RESPONSIBILITY",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s01-clean/money.py"],
+      "rationale": "The module holds one money concept: its type, parsing, arithmetic, and formatting change together.",
+      "boundary": "cohesive-module"
+    },
+    {
+      "id": "py-dev-s01-violation",
+      "rule": "S01_TYPE_MODULE_RESPONSIBILITY",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s01-violation/user_account.py"],
+      "rationale": "The account type combines password hashing, e-mail HTML rendering, CSV export, and SQL generation, which change for unrelated reasons."
+    },
+    {
+      "id": "py-dev-s02-clean",
+      "rule": "S02_FUNCTION_RESPONSIBILITY",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s02-clean/copy_file.py"],
+      "rationale": "Validation, opening, the copy loop, and closing all serve the single copy operation; they are steps of one responsibility.",
+      "boundary": "one-operation-with-setup-cleanup"
+    },
+    {
+      "id": "py-dev-s02-violation",
+      "rule": "S02_FUNCTION_RESPONSIBILITY",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s02-violation/registration.py"],
+      "rationale": "One function validates input, hashes the password, persists the user, composes the welcome e-mail, updates signup statistics, and renders HTML, implementing each concern inline."
+    },
+    {
+      "id": "py-dev-s03-clean",
+      "rule": "S03_VARIANT_EXTENSION",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s03-clean/order_status.py"],
+      "rationale": "The branches map a closed, exhaustive set of order statuses to labels and predicates; the domain is finite by design.",
+      "boundary": "finite-status-mapping"
+    },
+    {
+      "id": "py-dev-s03-violation",
+      "rule": "S03_VARIANT_EXTENSION",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s03-violation/payments.py"],
+      "rationale": "Fee, validation, and label logic each branch over the same open-ended set of payment providers, so every new provider needs edits in all three places."
+    },
+    {
+      "id": "py-dev-s04-clean",
+      "rule": "S04_BEHAVIOR_EXTENSION",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s04-clean/lint_runner.py"],
+      "rationale": "The runner receives its checks as data, so a new check is added to the list without changing the runner.",
+      "boundary": "explicit-registry"
+    },
+    {
+      "id": "py-dev-s04-violation",
+      "rule": "S04_BEHAVIOR_EXTENSION",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s04-violation/lint_runner.py"],
+      "rationale": "The lint runner and its check-name list hard-code every check, so adding a check requires modifying the stable runner instead of registering the check."
+    },
+    {
+      "id": "py-dev-s05-clean",
+      "rule": "S05_LSP_PRECONDITIONS",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s05-clean/ledger.py"],
+      "rationale": "The implementation rejects exactly the non-positive amounts that the interface contract already forbids; it adds no stronger precondition.",
+      "boundary": "same-precondition-validation"
+    },
+    {
+      "id": "py-dev-s05-violation",
+      "rule": "S05_LSP_PRECONDITIONS",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s05-violation/blob_store.py"],
+      "rationale": "The store contract accepts any non-empty key and any payload size, but the FTP store rejects keys outside 1-8 lowercase characters and payloads over 1 KiB, breaking the backup caller."
+    },
+    {
+      "id": "py-dev-s06-clean",
+      "rule": "S06_LSP_POSTCONDITIONS",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s06-clean/id_source.py"],
+      "rationale": "Both implementations return unique non-empty identifiers; the hexadecimal source additionally guarantees a fixed format, which strengthens the contract.",
+      "boundary": "stronger-postcondition"
+    },
+    {
+      "id": "py-dev-s06-violation",
+      "rule": "S06_LSP_POSTCONDITIONS",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s06-violation/search_results.py"],
+      "rationale": "The interface promises hits sorted by descending score, but the streaming implementation returns them in arrival order."
+    },
+    {
+      "id": "py-dev-s07-clean",
+      "rule": "S07_LSP_BEHAVIORAL_COMPATIBILITY",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s07-clean/validators.py"],
+      "rationale": "Validators return one of the result variants allowed by their function type; returning the error variant is expected behavior, not a contract break.",
+      "boundary": "callback-allowed-variant"
+    },
+    {
+      "id": "py-dev-s07-violation",
+      "rule": "S07_LSP_BEHAVIORAL_COMPATIBILITY",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s07-violation/task_queue.py"],
+      "rationale": "The interface defines peek as non-destructive, but the leased queue removes the task on peek, so callers that peek and then take lose work."
+    },
+    {
+      "id": "py-dev-s08-clean",
+      "rule": "S08_CONSUMER_INTERFACE",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s08-clean/welcome.py"],
+      "rationale": "The function receives a small record and uses every field of it; nothing unused is forced on the consumer.",
+      "boundary": "consumed-record"
+    },
+    {
+      "id": "py-dev-s08-violation",
+      "rule": "S08_CONSUMER_INTERFACE",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s08-violation/shipping_label.py"],
+      "rationale": "The label function only needs an address lookup but depends on a seven-operation order repository that includes cancellation, refunds, and purging."
+    },
+    {
+      "id": "py-dev-s09-clean",
+      "rule": "S09_IMPLEMENTATION_INTERFACE",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s09-clean/log_writer.py"],
+      "rationale": "Flushing an unbuffered console writer has nothing left to do, so the empty flush still satisfies the interface's visibility contract.",
+      "boundary": "meaningful-no-op"
+    },
+    {
+      "id": "py-dev-s09-violation",
+      "rule": "S09_IMPLEMENTATION_INTERFACE",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s09-violation/data_source.py"],
+      "rationale": "The CSV source must implement subscription and transactions from the interface but can only fail them, because files support neither capability."
+    },
+    {
+      "id": "py-dev-s10-clean",
+      "rule": "S10_DEPENDENCY_INVERSION",
+      "label": "clean",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s10-clean/orders.py"],
+      "rationale": "The service depends only on store and notifier abstractions; the entry function is the single place that selects and wires concrete implementations.",
+      "boundary": "composition-root"
+    },
+    {
+      "id": "py-dev-s10-violation",
+      "rule": "S10_DEPENDENCY_INVERSION",
+      "label": "violation",
+      "language": "python",
+      "split": "dev",
+      "files": ["dev/s10-violation/order_service.py"],
+      "rationale": "Order policy constructs a concrete Postgres client and SMTP mailer itself, with connection details and SQL inside the business method."
+    },
+    {
+      "id": "py-test-f01-clean",
+      "rule": "F01_SHARED_MUTABLE_STATE",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f01-clean/rate_limit.py"],
+      "rationale": "The rate limiter's mutable token count is its purpose; one instance is passed explicitly to the handler that must share it across requests.",
+      "boundary": "necessary-shared-state"
+    },
+    {
+      "id": "py-test-f01-violation",
+      "rule": "F01_SHARED_MUTABLE_STATE",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f01-violation/log_parser.py"],
+      "rationale": "Module-level statistics are mutated by the line parser and read and reset by the report function, coupling every caller through shared state."
+    },
+    {
+      "id": "py-test-f02-clean",
+      "rule": "F02_MUTATION_SCOPE",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f02-clean/tokenizer.py"],
+      "rationale": "The cursor and token list are local parser state that lives only for one tokenize call and is returned as the result.",
+      "boundary": "parser-state"
+    },
+    {
+      "id": "py-test-f02-violation",
+      "rule": "F02_MUTATION_SCOPE",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f02-violation/playlist.py"],
+      "rationale": "The playlist exposes its internal list, and a caller sorts it and rewrites track titles in place, mutating the playlist from outside."
+    },
+    {
+      "id": "py-test-f03-clean",
+      "rule": "F03_EFFECT_SEPARATION",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f03-clean/report_file.py"],
+      "rationale": "The function is a file-system adapter whose only job is an atomic write; there is no business computation to separate from the effect.",
+      "boundary": "effect-only-adapter"
+    },
+    {
+      "id": "py-test-f03-violation",
+      "rule": "F03_EFFECT_SEPARATION",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f03-violation/signups.py"],
+      "rationale": "Signup validation writes rejected rows to a file, sends alerts over the network, and logs, inside the loop that decides validity."
+    },
+    {
+      "id": "py-test-f04-clean",
+      "rule": "F04_EFFECT_LOCALITY",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f04-clean/upload.py"],
+      "rationale": "The upload handler stores and logs through injected dependencies, and both effects are the visible purpose of a request handler.",
+      "boundary": "conventional-logging"
+    },
+    {
+      "id": "py-test-f04-violation",
+      "rule": "F04_EFFECT_LOCALITY",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f04-violation/price_format.py"],
+      "rationale": "A price formatter, which callers expect to be pure, appends every call to a cache file on disk."
+    },
+    {
+      "id": "py-test-f05-clean",
+      "rule": "F05_HIDDEN_STATE_DEPENDENCY",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f05-clean/audit_trail.py"],
+      "rationale": "The audit trail receives its clock and sink through the constructor; no global or ambient state is read.",
+      "boundary": "explicit-dependency"
+    },
+    {
+      "id": "py-test-f05-violation",
+      "rule": "F05_HIDDEN_STATE_DEPENDENCY",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f05-violation/permissions.py"],
+      "rationale": "Edit permission depends on a user held in ambient request or thread context instead of a user argument, so the result changes with hidden runtime state."
+    },
+    {
+      "id": "py-test-f06-clean",
+      "rule": "F06_NONDETERMINISTIC_INPUT",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f06-clean/raffle.py"],
+      "rationale": "The draw receives its random source as a parameter, so callers control randomness and can seed it for reproducible results.",
+      "boundary": "injected-randomness"
+    },
+    {
+      "id": "py-test-f06-violation",
+      "rule": "F06_NONDETERMINISTIC_INPUT",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f06-violation/checkout.py"],
+      "rationale": "The price calculation reads promotion and rounding settings from environment variables inside business logic instead of receiving them as parameters."
+    },
+    {
+      "id": "py-test-f07-clean",
+      "rule": "F07_EXPLICIT_DATA_FLOW",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f07-clean/invoice_stages.py"],
+      "rationale": "Each stage returns a typed record that the next stage takes as an argument, making every intermediate value explicit.",
+      "boundary": "staged-records"
+    },
+    {
+      "id": "py-test-f07-violation",
+      "rule": "F07_EXPLICIT_DATA_FLOW",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f07-violation/checkout_steps.py"],
+      "rationale": "Checkout steps communicate through untyped string keys in a shared mutable context, so which step produces each value is implicit."
+    },
+    {
+      "id": "py-test-f08-clean",
+      "rule": "F08_VALUE_TRANSFORMATION",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f08-clean/csv_render.py"],
+      "rationale": "The output buffer is a local list appended in one loop and joined once; it is a scoped implementation detail with explicit flow.",
+      "boundary": "output-buffer"
+    },
+    {
+      "id": "py-test-f08-violation",
+      "rule": "F08_VALUE_TRANSFORMATION",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f08-violation/names.py"],
+      "rationale": "Normalization and de-duplication mutate the caller's list in place with a changed flag, index juggling, and removal while iterating, where a direct transformation would be simpler."
+    },
+    {
+      "id": "py-test-f09-clean",
+      "rule": "F09_FUNCTION_COMPOSITION",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f09-clean/slug.py"],
+      "rationale": "Slug creation is a short chain of string steps for one purpose; splitting it further would be stylistic rather than meaningful composition.",
+      "boundary": "small-cohesive-steps"
+    },
+    {
+      "id": "py-test-f09-violation",
+      "rule": "F09_FUNCTION_COMPOSITION",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f09-violation/latency.py"],
+      "rationale": "One function parses log lines, filters by level, buckets by hour, computes percentiles, and formats a table, coupling five transformations."
+    },
+    {
+      "id": "py-test-f10-clean",
+      "rule": "F10_FAILURE_AS_DATA",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f10-clean/profile.py"],
+      "rationale": "The low-level reader propagates I/O errors and the loading workflow converts them, and parse problems, into explicit outcome variants.",
+      "boundary": "adapter-propagates-to-boundary"
+    },
+    {
+      "id": "py-test-f10-violation",
+      "rule": "F10_FAILURE_AS_DATA",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/f10-violation/config.py"],
+      "rationale": "Loading configuration swallows every error and returns an empty configuration, so a missing file and a malformed file both silently become defaults."
+    },
+    {
+      "id": "py-test-s01-clean",
+      "rule": "S01_TYPE_MODULE_RESPONSIBILITY",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s01-clean/backoff.py"],
+      "rationale": "The module contains variants of a single retry backoff policy and the functions that evaluate it; they change together.",
+      "boundary": "variants-of-one-policy"
+    },
+    {
+      "id": "py-test-s01-violation",
+      "rule": "S01_TYPE_MODULE_RESPONSIBILITY",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s01-violation/inventory.py"],
+      "rationale": "The inventory class mixes CSV import parsing, stock adjustment, seasonal pricing rules, and supplier e-mail composition, which change for different reasons."
+    },
+    {
+      "id": "py-test-s02-clean",
+      "rule": "S02_FUNCTION_RESPONSIBILITY",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s02-clean/import_job.py"],
+      "rationale": "The import function only sequences delegated reading, parsing, storing, and reporting and maps the outcome to an exit code.",
+      "boundary": "orchestrator-delegation"
+    },
+    {
+      "id": "py-test-s02-violation",
+      "rule": "S02_FUNCTION_RESPONSIBILITY",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s02-violation/month_close.py"],
+      "rationale": "One function computes balances and interest, applies late fees, renders customer statements, archives entries, and produces a tax report inline."
+    },
+    {
+      "id": "py-test-s03-clean",
+      "rule": "S03_VARIANT_EXTENSION",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s03-clean/frames.py"],
+      "rationale": "The decoder switches over the fixed frame types defined by protocol version 1; the set is closed by the protocol specification.",
+      "boundary": "finite-protocol"
+    },
+    {
+      "id": "py-test-s03-violation",
+      "rule": "S03_VARIANT_EXTENSION",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s03-violation/exporter.py"],
+      "rationale": "Export, file extension, and MIME type each branch over the same growing set of document formats, so a new format requires edits in every function."
+    },
+    {
+      "id": "py-test-s04-clean",
+      "rule": "S04_BEHAVIOR_EXTENSION",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s04-clean/csv_report.py"],
+      "rationale": "There is a single CSV report format and no family of interchangeable writers, so no extension boundary is needed.",
+      "boundary": "no-speculative-abstraction"
+    },
+    {
+      "id": "py-test-s04-violation",
+      "rule": "S04_BEHAVIOR_EXTENSION",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s04-violation/promotions.py"],
+      "rationale": "Every promotion is coded directly inside the checkout total, so adding a promotion requires modifying the core pricing function."
+    },
+    {
+      "id": "py-test-s05-clean",
+      "rule": "S05_LSP_PRECONDITIONS",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s05-clean/shapes.py"],
+      "rationale": "Shapes are variants of a tagged union handled by one function; no subtype or implementation contract exists to which substitutability applies.",
+      "boundary": "discriminated-union-not-subtype"
+    },
+    {
+      "id": "py-test-s05-violation",
+      "rule": "S05_LSP_PRECONDITIONS",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s05-violation/message_sink.py"],
+      "rationale": "The sink contract accepts any non-empty text, but the SMS sink rejects texts over 160 characters or with non-ASCII characters."
+    },
+    {
+      "id": "py-test-s06-clean",
+      "rule": "S06_LSP_POSTCONDITIONS",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s06-clean/directory.py"],
+      "rationale": "The contract explicitly allows an absent result for unknown ids, so returning nothing for a missing user meets the postcondition.",
+      "boundary": "allowed-optional-result"
+    },
+    {
+      "id": "py-test-s06-violation",
+      "rule": "S06_LSP_POSTCONDITIONS",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s06-violation/writer.py"],
+      "rationale": "The interface guarantees that flush returns only after data is durable, but the network writer only schedules the upload and returns immediately."
+    },
+    {
+      "id": "py-test-s07-clean",
+      "rule": "S07_LSP_BEHAVIORAL_COMPATIBILITY",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s07-clean/counting_cache.py"],
+      "rationale": "The counting cache delegates every operation unchanged and only records hit statistics, preserving the cache's observable behavior.",
+      "boundary": "decorator-preserving-invariants"
+    },
+    {
+      "id": "py-test-s07-violation",
+      "rule": "S07_LSP_BEHAVIORAL_COMPATIBILITY",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s07-violation/connections.py"],
+      "rationale": "The interface states that closing twice has no effect, but the pooled connection fails on the second close."
+    },
+    {
+      "id": "py-test-s08-clean",
+      "rule": "S08_CONSUMER_INTERFACE",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s08-clean/session.py"],
+      "rationale": "The consumer depends on a one-method clock role, which is exactly the capability it uses.",
+      "boundary": "narrow-role-interface"
+    },
+    {
+      "id": "py-test-s08-violation",
+      "rule": "S08_CONSUMER_INTERFACE",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s08-violation/report_generator.py"],
+      "rationale": "The report generator only runs a read query but requires a database administration interface that also exposes migration, dropping, backup, grants, and vacuum."
+    },
+    {
+      "id": "py-test-s09-clean",
+      "rule": "S09_IMPLEMENTATION_INTERFACE",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s09-clean/streams.py"],
+      "rationale": "Reading and seeking are separate interfaces, so the socket stream implements only reading and never has to fake seeking.",
+      "boundary": "segregated-capabilities"
+    },
+    {
+      "id": "py-test-s09-violation",
+      "rule": "S09_IMPLEMENTATION_INTERFACE",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s09-violation/exporters.py"],
+      "rationale": "The CSV exporter must implement page size, font, and chart operations from the exporter interface but can only reject them."
+    },
+    {
+      "id": "py-test-s10-clean",
+      "rule": "S10_DEPENDENCY_INVERSION",
+      "label": "clean",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s10-clean/payroll.py"],
+      "rationale": "Payroll policy receives rate and bonus lookups as an explicit object of function capabilities, an abstraction boundary without a nominal interface.",
+      "boundary": "callback-capabilities"
+    },
+    {
+      "id": "py-test-s10-violation",
+      "rule": "S10_DEPENDENCY_INVERSION",
+      "label": "violation",
+      "language": "python",
+      "split": "test",
+      "files": ["test/s10-violation/payroll.py"],
+      "rationale": "The payroll calculation calls a specific remote tax service and reads a fixed file path or database inside the policy method."
+    }
+  ]
+}

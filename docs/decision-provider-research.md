@@ -661,3 +661,99 @@ Cloudflare Clefのself-audit certificate（81921c5相当のtreeに対するも�
 - aggregationのコードは、規則が不変であることを明確にするため変更していません。score normalization（Clefの3桁rounding復元）は、構造だけを変えました。HEAD版との差分比較で、出力が一致することを確認しています。
 
 変更後のself-audit結果は、README記載の方針どおり、監査したtreeとは別の変更で記録します。
+
+## 2026-10-16 prompt-quality baseline
+
+### 目的と前提
+
+これまでプロンプト品質を確かめる手段は、Noulint自身へのself-auditだけでした。self-auditはTypeScriptの単一repositoryが対象で、プロンプト調整の対象そのものでもあるため、汎用linterとしての品質は測れません。そこで、Noulint以外のコードからなる評価データセット（[`eval/prompt-quality/`](../eval/prompt-quality/README.md)）とハーネス（`scripts/eval-prompt-quality.ts`）を追加し、現行プロンプトの基準値を測りました。後続のプロンプト修正（固有前提の除去、言語中立化、質問の単純化）は、この基準値との前後比較で判断します。
+
+- データセット: TypeScript・Python・Rustの3言語 × dev/test × 20 rule × `violation`/`clean`で、各組に1件、計240件です。`clean`の各言語40件のうち37件は境界例（必要で慣用的なmutation、composition root、有限のstatus mappingなど）です。Noulint自身のコードからは派生させていません。
+- 評価経路: サンプルごとにcommitのない一時Git repositoryを作り、公開API `runReview`（`source: "project"`）で既定の20 ruleを監査します。監査coreは変更していません。certificateを`scripts/certificate-verification/verify.ts`で独立に検証し、snapshotがサンプルのファイルだけを含むことを確かめてから、対象ruleの確率を読みます。採点するのは対象ruleだけです。
+- 対象ruleだけに絞る評価は採用していません。既存の派生rule機構（`createReviewRequest`の`questionOverride`）を使えばMECE coreを変えずに絞れます。ただしこの機構は公開APIから使えず、使うには`ReviewOptions`と`runReview`の変更が必要です。今回は本番と同じ「1 requestに20 question」の構成で測っています。
+- 閾値は`src/review/analysis.ts`のPASS ≤ 0.3、UNCERTAIN 0.3超0.7未満、WARN ≥ 0.7、BLOCK ≥ 0.9です。正解は「`violation`でWARN/BLOCK」または「`clean`でPASS」、誤検出は「`clean`でWARN/BLOCK」、見逃しは「`violation`でPASS」です。
+
+### 実行条件
+
+| 項目 | 値 |
+| --- | --- |
+| 日付 | 2026-10-16（dev: UTC 01:47:58〜01:49:35、test: UTC 01:49:46〜01:51:23） |
+| tree | HEAD `a26d26f`に、未コミットのデータセットとハーネスを追加した作業ツリー。`src/`（プロンプトを含む）は`a26d26f`から変更なし |
+| provider / model | TypeSafe / `jev-latest`。全240応答の報告modelは`jev-1.13.0` |
+| prompt fingerprint | `8ae4df747b76aa13b616f646ef425f32b33113b82cd89ced9bc72a128c144870`（project question全20件と、source以外のproject stateのhash） |
+| request | dev 120、test 120、計240 HTTP request。すべてHTTP 200、retry 0、unknown usage 0。1サンプル1 request（各requestに20 question） |
+| request本文 | dev 2,089,028 bytes、test 2,081,039 bytes |
+| usage | dev input 426,372 / output 57,240 tokens、test input 424,123 / output 57,240 tokens |
+| 監査完全性 | 240件すべてでcertificateを発行し、独立検証に成功。ERROR 0件 |
+
+実行コマンドは次のとおりです。認証情報はprocess環境変数から読み、結果ファイルにはcredential、Authorization header、provider応答の本文を保存していません。
+
+```sh
+bun --env-file=.env scripts/eval-prompt-quality.ts run --split dev --out eval/prompt-quality/results/2026-10-16-jev-dev.jsonl
+bun --env-file=.env scripts/eval-prompt-quality.ts run --split test --out eval/prompt-quality/results/2026-10-16-jev-test.jsonl
+```
+
+結果のJSONLは`eval/prompt-quality/results/`にあります。このディレクトリはGit ignoreの対象なので、repositoryには含まれません。以下の集計値が、repositoryに残る基準値の記録です。
+
+### 結果
+
+| split | 区分 | 件数 | 正解率 | UNCERTAIN率 | 誤検出 | 見逃し |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| dev | 全体 | 120 | 81.7% | 17.5% | 0/60 | 1/60 |
+| dev | `clean` | 60 | 96.7% | 3.3% | 0/60 | - |
+| dev | `violation` | 60 | 66.7% | 31.7% | - | 1/60 |
+| test | 全体 | 120 | 75.8% | 22.5% | 0/60 | 2/60 |
+| test | `clean` | 60 | 100.0% | 0.0% | 0/60 | - |
+| test | `violation` | 60 | 51.7% | 45.0% | - | 2/60 |
+
+| split | 言語 | 正解率 | UNCERTAIN率 | 誤検出 | 見逃し |
+| --- | --- | ---: | ---: | ---: | ---: |
+| dev | TypeScript | 85.0% | 12.5% | 0/20 | 1/20 |
+| dev | Python | 82.5% | 17.5% | 0/20 | 0/20 |
+| dev | Rust | 77.5% | 22.5% | 0/20 | 0/20 |
+| test | TypeScript | 75.0% | 22.5% | 0/20 | 1/20 |
+| test | Python | 80.0% | 17.5% | 0/20 | 1/20 |
+| test | Rust | 72.5% | 27.5% | 0/20 | 0/20 |
+
+分類の内訳は、devの`violation`がBLOCK 7、WARN 33、UNCERTAIN 19、PASS 1、`clean`がPASS 58、UNCERTAIN 2でした。testの`violation`はBLOCK 5、WARN 26、UNCERTAIN 27、PASS 2、`clean`はPASS 60でした。確率の平均は、devの`violation` 0.698、`clean` 0.115、testの`violation` 0.661、`clean` 0.106です。
+
+rule別の結果です（各splitで1 ruleあたり6件。3言語 × `violation`/`clean`）。
+
+| Rule | dev 正解 | dev UNC | dev 誤検出 | dev 見逃し | test 正解 | test UNC | test 誤検出 | test 見逃し |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `F01_SHARED_MUTABLE_STATE` | 6/6 | 0 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+| `F02_MUTATION_SCOPE` | 3/6 | 3 | 0 | 0 | 3/6 | 3 | 0 | 0 |
+| `F03_EFFECT_SEPARATION` | 6/6 | 0 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+| `F04_EFFECT_LOCALITY` | 6/6 | 0 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+| `F05_HIDDEN_STATE_DEPENDENCY` | 6/6 | 0 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+| `F06_NONDETERMINISTIC_INPUT` | 4/6 | 2 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+| `F07_EXPLICIT_DATA_FLOW` | 3/6 | 3 | 0 | 0 | 3/6 | 2 | 0 | 1 |
+| `F08_VALUE_TRANSFORMATION` | 5/6 | 1 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+| `F09_FUNCTION_COMPOSITION` | 3/6 | 3 | 0 | 0 | 3/6 | 3 | 0 | 0 |
+| `F10_FAILURE_AS_DATA` | 6/6 | 0 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+| `S01_TYPE_MODULE_RESPONSIBILITY` | 6/6 | 0 | 0 | 0 | 3/6 | 3 | 0 | 0 |
+| `S02_FUNCTION_RESPONSIBILITY` | 6/6 | 0 | 0 | 0 | 4/6 | 2 | 0 | 0 |
+| `S03_VARIANT_EXTENSION` | 3/6 | 2 | 0 | 1 | 3/6 | 2 | 0 | 1 |
+| `S04_BEHAVIOR_EXTENSION` | 3/6 | 3 | 0 | 0 | 3/6 | 3 | 0 | 0 |
+| `S05_LSP_PRECONDITIONS` | 6/6 | 0 | 0 | 0 | 4/6 | 2 | 0 | 0 |
+| `S06_LSP_POSTCONDITIONS` | 5/6 | 1 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+| `S07_LSP_BEHAVIORAL_COMPATIBILITY` | 6/6 | 0 | 0 | 0 | 3/6 | 3 | 0 | 0 |
+| `S08_CONSUMER_INTERFACE` | 3/6 | 3 | 0 | 0 | 3/6 | 3 | 0 | 0 |
+| `S09_IMPLEMENTATION_INTERFACE` | 6/6 | 0 | 0 | 0 | 5/6 | 1 | 0 | 0 |
+| `S10_DEPENDENCY_INVERSION` | 6/6 | 0 | 0 | 0 | 6/6 | 0 | 0 | 0 |
+
+### 読み取れること
+
+- 誤検出はdev・testとも0件です。境界例を含む`clean`は、dev 60件中58件、test 60件中60件がPASSでした。
+- 主な誤差は`violation`側の確信度不足です。誤りの大半は見逃しではなくUNCERTAINです（dev 19件、test 27件）。両splitで`F02`、`F07`、`F09`、`S03`、`S04`、`S08`の正解が3/6以下です。
+- devの見逃し1件は`ts-dev-s03-violation`（支払い方法ごとの分岐が3関数に重複）です。testの見逃しは件数だけを記録し、個別サンプルは分析していません。testをプロンプト調整の材料にしないためです。
+- 言語別では、両splitでRustの正解率が最も低く、UNCERTAIN率が最も高い結果でした。
+
+これらはmodel judgmentの精度に関する結果で、監査完全性とは別です。240件すべてで監査は完了し、certificateは独立検証に成功しています。
+
+### 制約と今後の比較方法
+
+- 1 ruleあたり各split 6件しかないため、rule別の数字は粗い傾向を示すだけです。全体・ラベル別・言語別の値を主な比較対象にします。
+- `jev-latest`は将来別のバージョンを指す可能性があります。前後比較では、報告modelが同じであることを確認します。異なる場合は、プロンプトを変えずに基準値を取り直します。
+- プロンプトを修正した後は、まずdevで比較します。testは修正方針を確定した後に一度だけ実行し、この表と比較します。
+- サンプルはまだself-auditから除外していません。除外方法（Git ignoreで除外しつつ追跡する、`.git/info/exclude`、別repository、Noulint独自の除外設定）は未決定です。結果ディレクトリだけはGit ignoreで除外しています。
