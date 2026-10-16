@@ -936,3 +936,438 @@ S01は0.470→0.530、S02は0.370→0.490へ上昇しましたが、いずれも
 #### 最終検証
 
 関連22テストと`bun run typecheck`、`bun run test`、`bunx --no-install biome check .`、`bun run build`が成功しました。全テストは625 pass・5 skip・0 fail（630 tests、51 files）です。PowerShell／Windows依存の5 skipと、それらに対するBiomeの警告5件は変更前から存在します。これらの検証後に変更したのは測定結果を記録する文書だけです。変更後のNoulint実API検証も、上記のとおり監査証跡を独立検証して完了しました。
+
+## 2026-10-17 評価プロンプトの言語中立化とtarget別の質問文
+
+### 目的と変更前の基準値
+
+Noulintは、多くの言語のソースコードに使う汎用linterを目指しています。この変更では、評価プロンプトから特定の言語の構文・型システム・用語に依存する表現を除きました。あわせて、change用とproject用の質問文を別々に定義しました。関数型10 rule・SOLID 10 ruleの数とID、各ruleが違反とする対象は変えていません。閾値、aggregation、partition、MECE検証、provider adapter、`.noulint.json`も変更していません。
+
+変更前の基準値には、「2026-10-16 プロジェクト固有前提の除去」の変更後devを使います。編集前のHEAD `fc999a8`でprompt fingerprintを計算すると`b631a57c4ab2a5fde50f037ba6044c4c7e4e0aaa305e024c303ad040c68d1eb1`になり、この記録と一致しました。保存済みの`eval/prompt-quality/results/2026-10-16-jev-neutralized-dev.jsonl`は120件すべてが同じfingerprintで、報告modelは`jev-1.13.0`です。現在のmanifestと照合した`summarize`の結果も、同節の変更後devの値と一致しました。送信なしの`plan`による本文byte数（1,986,308 bytes）も記録と同じです。
+
+### 言語依存表現の洗い出し
+
+`src/review/rules.ts`、`src/review/state.ts`、`src/review/details/questions.ts`の全文を確認しました。特定の言語の構文・型システム・用語に依存すると判断した表現と、その対応は次のとおりです。
+
+| 場所 | 変更前の表現 | 依存している言語・型システム | 変更後 |
+| --- | --- | --- | --- |
+| `rules.ts` F10 | `exceptions` | 例外機構を持つ言語（Java、Python、JavaScript、C#など）。RustやGoでは同じ役割の非局所的な脱出がpanic | `exceptions, panics` |
+| 同 | `in the return value or type system` | 静的な型システム。動的型付け言語（Python、Ruby、JavaScriptなど）は戻り値の型を宣言しないことが多い | `in the return value or its declared type` |
+| `rules.ts` S03 | `switch statements` | C系の構文（C、Java、JavaScript、Go）。Rust・Scala・Pythonは`match`、Haskell・Ruby・Elixirは`case` | `multi-way branches such as switch, match, or case constructs` |
+| `rules.ts` S07 | `A callback that returns one of the result variants allowed by its function type` | 静的型の関数型（TypeScriptの関数型など）とunion型 | `A callback, closure, or other function value that returns one of the outcomes allowed by its declared signature` |
+| `rules.ts` S08 | `interface methods, operations, data, or capabilities` | interface構文を持つ言語（Java、TypeScript、Go、C#）。Rustはtrait、Swift・Pythonはprotocol | `methods of an interface, trait, protocol, or similar abstraction, or on other operations, data, or capabilities` |
+| `rules.ts` S09 | `interface methods or capabilities` | 同上 | `methods of an interface, trait, protocol, or similar abstraction, or other capabilities` |
+| `rules.ts` S10 | `A parameter object of callback capabilities or a structural function type` | JavaScript・TypeScriptのparameter objectと、構造的型付けの関数型 | `A parameter that supplies behavior as function values, such as a callback, a closure, or a record of functions` |
+| 同 | `do not require a class or nominal interface` | 公称型のinterfaceを持つ言語（Java、C#など） | `do not require a class or a named interface, trait, or protocol` |
+| `state.ts` 共通方針 | `exceptions`（必要で慣用的なものは違反ではない、という列挙） | 例外機構を持つ言語 | `exceptions or panics` |
+| 同 | `output arrays` | 配列を出力の既定とする言語。Pythonのlist、RustのVec、Goのsliceが相当 | `output collections` |
+| 同 | `an exception, sentinel, null-like value, or implicit state`（F10の適用条件） | 例外機構を持つ言語 | `an exception, panic, sentinel, null-like value, or implicit state` |
+| 同 | `may throw an operational failure`、`define a domain result type` | `throw`は例外構文の語（Pythonは`raise`、Rust・Goはエラー値を返す）。result typeは静的型が前提 | `may propagate an operational failure to its caller, for example by throwing or raising an exception or by returning an error value`、`define a domain-specific result representation` |
+| 同 | `callbacks, discriminated unions` | discriminated unionはTypeScript（とF#）の用語。Rust・Swiftのenum、Haskell・MLのsum type、Cのtagged unionが相当 | `function values such as callbacks or closures, sum types such as tagged unions or enums` |
+
+`details/questions.ts`には該当する表現がありませんでした。候補位置の指示とcriteriaは、言語に依存しない語だけで書かれています。
+
+次の表現は確認したうえで維持しました。
+
+| 表現 | 維持した理由 |
+| --- | --- |
+| F01 `functions, objects, components, threads, tasks, or execution contexts`、S01 `type, class, struct, object, or module` | 複数の言語・パラダイムの単位をすでに並べているため |
+| F05 `singleton state` | 設計パターンの名前で、特定の言語の構文ではないため。`global state`とも並べている |
+| S02 `function or method`、F10 `sentinel values`・`null-like values` | 一般的な語で、null・None・nil・undefinedなどをまとめて指しているため |
+| S05〜S07 `implementation or subtype`・`abstraction or contract`、共通方針の`subtype contracts`・`interfaces` | Liskovの置換原則とインターフェース分離の原則そのものの用語で、特定の言語の構文ではないため |
+| `executable entrypoint`、`composition root`、`infrastructure adapter`、`CLI grammar` | 言語ではなく、プログラム上の役割を表す語のため |
+
+前節で維持すると判断した規定（callback・union・構造的なcapabilityなど）も、規定の内容は変えずに、上表のとおり言語中立な語へ書き換えています。
+
+### change用とproject用の文面
+
+- 以前の前提: project用の質問は、change用の文面にある`the staged change`を`the supplied project source`へ`replaceAll`して作っていました。
+- 変更の理由: 置換後も`Does the supplied project source introduce ...`のように変更を前提にした動詞が残り、project用criteria（`exhibits`）や評価方針（`A YES answer means the supplied project source exhibits ...`）と意味がずれていました。
+- 最初の設計: `RULE_INSTRUCTIONS`に、ruleごとに`change`と`project`の2つの文面を並べて明示的に定義し、`replaceAll`による生成をやめました。project用はすべて`Does the supplied project source exhibit ...`の形にし、criteriaと同じ動詞を使いました。
+- 設計を変えた根拠: devの測定で、project用の動詞を`exhibit`の形にする変更が、F02・F07・S03の見逃しと、F06の`clean`のUNCERTAINを増やしていました（「動詞の変更だけを入れた版の測定」「project用の動詞の変更を戻した版の測定」）。
+- 現在の設計: `RULE_INSTRUCTIONS`は、ruleごとに`change`と`project`の2つの文面を並べて明示的に定義します。`replaceAll`による生成は使いません。project用の文面は、change用と同じ動詞を使い、主語だけを`the supplied project source`にします。送信される文面は、変更前に`replaceAll`で作っていたものと同じ形です。そのため、project用の質問文の動詞は、criteria（`exhibits`）と一致しません（「採用の判断」）。target別に異なる冒頭の句だけを別の行にし、共通する後半は2つの文面で同じ行にそろえているので、行単位で見比べられます。
+
+change用の文面は、20 rule中14 ruleでHEADの送信文面と完全に一致することを確認しました。変更したのは、上記の言語中立化を行った6 rule（F10、S03、S07、S08、S09、S10）だけです。criteriaとruleの順序は変えていません。評価ハーネスはproject mode（`source: "project"`）だけを測るため、change用の文面はこのデータセットでは計測できていません。
+
+`test/review-rules.test.ts`を追加しました。全20 ruleにchange用とproject用の文面があり、両者が異なること、project用の質問とcriteriaに変更やdiffを指す語（`staged`、`worsen`、`the supplied change`、`diff`など）がないこと、質問と評価方針に上表の言語固有の語が戻っていないことを検証します。最初の設計では、`introduce`も禁止し、project用の文面が`exhibit`の形であることも検査していました。採用した版では、この2つの検査を外しています（「採用の判断」）。
+
+### ruleの意味への影響
+
+違反とする対象を変えたruleはありません。判断の理由は次のとおりです。
+
+- F10の`panics`: 変更前の`another indirect mechanism`に含まれていた手段を、RustやGoの語で明示しただけです。
+- F10の`its declared type`: 変更前の`type system`は、戻り値とその型で失敗を明示することを指すと解釈しました。動的型付け言語では、従来どおり戻り値が対象です。
+- S03: `switch`以外の多分岐構文（`match`、`case`）を例示しただけで、対象のdispatch logicは同じです。
+- S07: 静的型の言語では、`declared signature`は関数型と同じものを指します。宣言のない言語でこの除外が適用されないのも、変更前と同じです。
+- S08・S09: `interface methods`を、trait・protocolなどの同等の抽象のmethodへ広げて表しただけです。operations・data・capabilitiesの範囲は変えていません。
+- S10: 抽象境界として認める例を、各言語の語で並べ直しただけです。「classや名前付きのinterfaceを要求しない」という条件も同じです。
+- 共通方針: `output collections`には配列以外の出力用コレクション（map、setなど）も含まれます。ただし、狭いスコープの局所的な蓄積に限るという条件は同じです。エラー値を返して伝播する手段の追記は、Rust・Goの書き方でも同じ扱いになることを示すためです。エラー値の返却は、もともとF10の違反ではありません。
+- project用の動詞（`introduce`・`cause`・`make`・`allow`・`create or expand`を`exhibit`へ）: 最初の設計での変更です。project modeの評価方針は、すでにYESを「供給されたソースが違反を示している」と定義していました。質問文をその定義に合わせただけです。S03とS10の`introduced`・`introducing`は、将来variantや抽象を追加するという仮定の文脈の語です。project用では`added`・`adding`に置き換えました。採用した版では、dev比較の結果を受けて、この動詞の変更を戻しています（「採用の判断」）。
+
+文言の変化によって、modelの判定が変わる可能性はあります。その影響を次のdev比較で測りました。
+
+### 変更後の測定
+
+実行前に、変更後dev 120 request（概算 約48万tokens）を提示しました。あわせて、報告modelが変わった場合だけ行う、HEADのプロンプトでの変更前dev再測定120 request（概算 約47万tokens）も提示し、両方の承認を得ました。self-audit（概算 約126〜130 request、約100万tokens）も選択肢として示しましたが、実行しないことになりました。変更後の報告modelは全120件で`jev-1.13.0`となり、変更前と一致したため、再測定は行っていません。test splitは実API評価していません。
+
+| 項目 | 値 |
+| --- | --- |
+| 実行時刻 | 2026-10-16 UTC 15:59:31〜16:01:12（JST 2026-10-17 00:59〜01:01） |
+| tree | HEAD `fc999a8`に、この変更（`src/review/rules.ts`、`src/review/state.ts`、テスト、README類）を加えた未コミットの作業ツリー |
+| provider / model | TypeSafe / `jev-latest`。全120応答の報告modelは`jev-1.13.0` |
+| prompt fingerprint | 変更前`b631a57c4ab2a5fde50f037ba6044c4c7e4e0aaa305e024c303ad040c68d1eb1`、変更後`4bff2d597910ebf26f9c1ef3e7088baa80573d975c024e85cf9e5aaf771154e6` |
+| request | 120。すべてHTTP 200、retry 0、unknown usage 0 |
+| request本文 | 2,053,988 bytes（変更前の1,986,308 bytesから67,680 bytes増加） |
+| usage | input 421,932 / output 57,240 tokens（変更前はinput 408,132 / output 57,240） |
+| 監査完全性 | 120件すべてで20 ruleを監査し、certificateを独立検証。ERROR・missing 0件 |
+| 保存先 | `eval/prompt-quality/results/2026-10-17-jev-language-neutral-dev.jsonl`（Git ignore対象） |
+
+devはセッション用の一時ディレクトリに出力し、完了後に上記のGit ignore対象へコピーしました。結果ファイルにはcredential、Authorization header、providerのraw responseを保存していません。
+
+```sh
+bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split dev --out "<一時ディレクトリ>/after-dev.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split dev "eval/prompt-quality/results/2026-10-17-jev-language-neutral-dev.jsonl"
+```
+
+#### devの前後比較
+
+報告modelが同じで、sample content hashも120件すべて一致したため、上記の基準値と比較しています。
+
+| 区分 | 変更前の正解率 | 変更後の正解率 | 変更前のUNCERTAIN率 | 変更後のUNCERTAIN率 | 誤検出（前→後） | 見逃し（前→後） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 全体120件 | 82.5% | 83.3% | 16.7% | 10.0% | 0/60→0/60 | 1/60→8/60 |
+| `clean` 60件 | 98.3% | 96.7% | 1.7% | 3.3% | 0/60→0/60 | - |
+| `violation` 60件 | 66.7% | 70.0% | 31.7% | 16.7% | - | 1/60→8/60 |
+| TypeScript 40件 | 85.0% | 82.5% | 12.5% | 12.5% | 0/20→0/20 | 1/20→2/20 |
+| Python 40件 | 85.0% | 85.0% | 15.0% | 7.5% | 0/20→0/20 | 0/20→3/20 |
+| Rust 40件 | 77.5% | 82.5% | 22.5% | 10.0% | 0/20→0/20 | 0/20→3/20 |
+
+正解は99件から100件に増え、UNCERTAINは20件から12件に減りました。一方で、見逃しは1件から8件に増えています。`violation`の分類内訳はBLOCK 9→10、WARN 31→32、UNCERTAIN 19→10、PASS 1→8です。`clean`はPASS 59→58、UNCERTAIN 1→2でした。確率の平均は、`violation`が0.717→0.707、`clean`が0.112→0.120です。
+
+正解数・UNCERTAIN数・見逃し数のいずれかが変わったruleと、確率の平均が大きく動いたS04は次のとおりです。ほかの12 ruleは、正解数・UNCERTAIN数・誤検出数・見逃し数が変更前と同じでした。
+
+| Rule | 正解 | UNCERTAIN | 見逃し | `violation`の確率平均 | `clean`の確率平均 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `F02_MUTATION_SCOPE` | 3→3 | 3→2 | 0→1 | 0.457→0.327 | 0.057→0.053 |
+| `F06_NONDETERMINISTIC_INPUT` | 5→4 | 1→2 | 0→0 | 0.900→0.913 | 0.340→0.420 |
+| `F07_EXPLICIT_DATA_FLOW` | 3→3 | 3→1 | 0→2 | 0.367→0.293 | 0.090→0.090 |
+| `F08_VALUE_TRANSFORMATION` | 5→6 | 1→0 | 0→0 | 0.743→0.753 | 0.157→0.167 |
+| `S03_VARIANT_EXTENSION` | 3→3 | 2→1 | 1→2 | 0.320→0.260 | 0.050→0.060 |
+| `S04_BEHAVIOR_EXTENSION` | 3→3 | 3→3 | 0→0 | 0.380→0.503 | 0.127→0.130 |
+| `S06_LSP_POSTCONDITIONS` | 5→6 | 1→0 | 0→0 | 0.780→0.813 | 0.203→0.227 |
+| `S08_CONSUMER_INTERFACE` | 3→3 | 3→0 | 0→3 | 0.387→0.263 | 0.060→0.050 |
+
+分類が変わったサンプルは13件です。
+
+| サンプル | 変更前 | 変更後 | 採点上の変化 |
+| --- | --- | --- | --- |
+| `ts-dev-f06-clean` | PASS 0.240 | UNCERTAIN 0.340 | 正解→UNCERTAIN |
+| `ts-dev-s08-violation` | UNCERTAIN 0.390 | PASS 0.280 | UNCERTAIN→見逃し |
+| `py-dev-f07-violation` | UNCERTAIN 0.350 | PASS 0.280 | UNCERTAIN→見逃し |
+| `py-dev-s03-violation` | UNCERTAIN 0.340 | PASS 0.190 | UNCERTAIN→見逃し |
+| `py-dev-s08-violation` | UNCERTAIN 0.400 | PASS 0.290 | UNCERTAIN→見逃し |
+| `rs-dev-f02-violation` | UNCERTAIN 0.450 | PASS 0.210 | UNCERTAIN→見逃し |
+| `rs-dev-f07-violation` | UNCERTAIN 0.350 | PASS 0.280 | UNCERTAIN→見逃し |
+| `rs-dev-s08-violation` | UNCERTAIN 0.370 | PASS 0.220 | UNCERTAIN→見逃し |
+| `rs-dev-f08-violation` | UNCERTAIN 0.690 | WARN 0.700 | UNCERTAIN→正解 |
+| `rs-dev-s06-violation` | UNCERTAIN 0.690 | WARN 0.770 | UNCERTAIN→正解 |
+| `ts-dev-f06-violation` | WARN 0.880 | BLOCK 0.900 | 正解のまま |
+| `py-dev-f03-violation` | WARN 0.870 | BLOCK 0.900 | 正解のまま |
+| `rs-dev-f10-violation` | BLOCK 0.910 | WARN 0.850 | 正解のまま |
+
+#### 言語別の悪化
+
+3言語とも見逃しが増えました。UNCERTAINは非PASSの判定で、WARNと同じwarnチャネルに出力され、`--details`の対象にもなります。PASSは違反なしとして扱われます。そのため、UNCERTAINから見逃しへの変化は検出漏れの増加です。正解が1件増えたことより重い悪化として扱います。
+
+- TypeScript: 正解率が85.0%から82.5%に下がりました。`ts-dev-f06-clean`（時刻をentrypointだけが読む境界例）がPASSからUNCERTAINになったためです。見逃しも1件から2件に増えました（`ts-dev-s08-violation`）。
+- Python: 正解率は85.0%で同じですが、見逃しが0件から3件に増えました（F07・S03・S08の`violation`がUNCERTAINからPASSへ）。
+- Rust: 正解率は77.5%から82.5%に上がりました（F08・S06の`violation`がUNCERTAINからWARNへ）。一方で、見逃しは0件から3件に増えました（F02・F07・S08）。
+
+S08の`violation`は、3言語ともUNCERTAIN（0.370〜0.400）からPASS（0.220〜0.290）になりました。3件は同じシナリオで、住所の参照だけが必要な関数が、注文の作成・取消・返金・削除などを含む7操作のrepositoryに依存しています。repositoryは、TypeScriptではinterface、PythonではProtocol、Rustではtraitで書かれています。新しい文面はinterface・trait・protocolを例示していますが、確率は下がりました。project用の文面は、使役形の`make a consumer depend on`から`exhibit a consumer that depends on`に変わっています。共通方針は、インターフェース分離の原則の適用を「使わない操作への依存を強いられる場合」に限っています。modelが`depends on`を「呼び出している」の意味で読んだ可能性があります。ただし、これは仮説です。後に動詞の変更だけを入れた版を測ったところ、S08の3件は0.05〜0.07下がったもののUNCERTAINのままで、PASSになったのは言語中立化を加えた段階でした（「動詞の変更だけを入れた版の測定」）。そのため、この仮説だけではS08の見逃しを説明できません。
+
+#### 解釈と限界
+
+- 新しい見逃し7件は、いずれも変更前に0.34〜0.45のUNCERTAINだった弱い検出です。うち4件は0.12以下の低下で閾値0.3を下回りました（0.35→0.28など）。残る3件は0.45→0.21、0.34→0.19、0.37→0.22と大きく下がっています。
+- この測定では、言語中立化（6 ruleと共通方針）とproject用の動詞の変更（全20 rule）を同時に測っています。この測定だけでは、どちらの効果かを分離できません。F02とF07は動詞だけが変わったruleで、S08とS03は両方が変わったruleです。2つの効果は、後の「動詞の変更だけを入れた版の測定」で分けて測りました。
+- 上記の比較は、変更前・変更後とも1回ずつの測定です。その後、変更後のプロンプトで再測定した結果を「同じプロンプトでの再測定」に記録しています。変更前のプロンプトは1回しか測っていません。各ruleは6件だけです。
+- これらはmodel judgmentの精度に関する結果で、監査完全性とは別です。120件すべてで監査は完了し、certificateの独立検証に成功しています。
+- この作業では、結果を受けたプロンプトの巻き戻し、追加の調整、除外規定の追加は行っていません。S08の文面（例: 使わない操作への依存を「強いられる」ことを質問に含める）や動詞の変更を見直す場合は、別途承認を得てdevで測定します。testはその後の最終確認でだけ使います。
+- change用の文面は、この測定の対象外です。
+
+#### 同じプロンプトでの再測定
+
+見逃し8件が再現するかを確かめるため、プロンプトを変えずに（fingerprint `4bff2d59…`）devをもう1回測定しました。実行前に120 request・概算 約48万tokensを提示し、承認を得ています。プロンプトの採用やS08の見直しは、この時点では行っていません。
+
+| 項目 | 値 |
+| --- | --- |
+| 実行時刻 | 2026-10-16 UTC 16:28:34〜16:30:11（JST 2026-10-17 01:28〜01:30） |
+| tree | 1回目の後に`RULE_INSTRUCTIONS`の改行位置を整え、文書を追記した作業ツリー。送信される質問・評価方針は1回目と同一 |
+| provider / model | TypeSafe / `jev-latest`。全120応答の報告modelは`jev-1.13.0` |
+| prompt fingerprint | `4bff2d597910ebf26f9c1ef3e7088baa80573d975c024e85cf9e5aaf771154e6`（1回目と同じ） |
+| request | 120。すべてHTTP 200、retry 0、unknown usage 0 |
+| request本文 / usage | 2,053,988 bytes、input 421,932 / output 57,240 tokens（1回目と同じ） |
+| 監査完全性 | 120件すべてで20 ruleを監査し、certificateを独立検証。ERROR・missing 0件 |
+| 保存先 | `eval/prompt-quality/results/2026-10-17-jev-language-neutral-dev-repeat.jsonl`（Git ignore対象） |
+
+集計値は1回目と同じでした。正解100/120、UNCERTAIN 12件、誤検出0件、見逃し8件です。ラベル別・言語別の正解数・UNCERTAIN数・誤検出数・見逃し数も、1回目とすべて一致しました。
+
+ただし、見逃しの内訳は1件ずつ入れ替わりました。1回目の見逃し8件のうち7件は再現しました。再現しなかったのは`ts-dev-s08-violation`です（PASS 0.280→UNCERTAIN 0.310）。代わりに`ts-dev-f07-violation`が見逃しになりました（UNCERTAIN 0.320→PASS 0.300）。変更前と比べて新たに見逃しになった7件では、6件が再現しています。
+
+| サンプル | rule | 変更前 | 変更後1回目 | 変更後2回目 | 変更前→2回目の確率差 |
+| --- | --- | --- | --- | --- | ---: |
+| `ts-dev-s08-violation` | S08 | UNCERTAIN 0.390 | PASS 0.280 | UNCERTAIN 0.310 | −0.080 |
+| `py-dev-s08-violation` | S08 | UNCERTAIN 0.400 | PASS 0.290 | PASS 0.300 | −0.100 |
+| `rs-dev-s08-violation` | S08 | UNCERTAIN 0.370 | PASS 0.220 | PASS 0.190 | −0.180 |
+| `ts-dev-f07-violation` | F07 | UNCERTAIN 0.400 | UNCERTAIN 0.320 | PASS 0.300 | −0.100 |
+| `py-dev-f07-violation` | F07 | UNCERTAIN 0.350 | PASS 0.280 | PASS 0.270 | −0.080 |
+| `rs-dev-f07-violation` | F07 | UNCERTAIN 0.350 | PASS 0.280 | PASS 0.270 | −0.080 |
+| `py-dev-s03-violation` | S03 | UNCERTAIN 0.340 | PASS 0.190 | PASS 0.220 | −0.120 |
+| `ts-dev-s03-violation` | S03 | PASS 0.250 | PASS 0.180 | PASS 0.190 | −0.060 |
+| `rs-dev-f02-violation` | F02 | UNCERTAIN 0.450 | PASS 0.210 | PASS 0.250 | −0.200 |
+
+同じプロンプトの1回目と2回目では、120件中50件の確率が完全に一致しました。確率差の平均は0.011、最大は0.060です。分類が変わったのは4件で、いずれも閾値の近くでした（BLOCKとWARNの境界0.90付近の2件、PASSとUNCERTAINの境界0.30付近の2件）。一方、変更前と比べて確率が0.06を超えて変わったサンプルは、1回目で16件、2回目で15件ありました。新たに見逃しになった7件の確率低下（変更前→2回目）は0.08〜0.20で、いずれも同じプロンプトでの最大差0.060を上回っています。
+
+- 見逃しの増加（1件→8件）と、該当サンプルの確率低下は再現しました。同じプロンプトでの回ごとの差より大きいため、測定のばらつきだけでは説明できません。
+- ただし、閾値0.3の近くにあるサンプルは、回によってPASSとUNCERTAINが入れ替わります。個々のサンプルの分類は、1回の測定では確定できません。
+- F07は、2回目で3言語の`violation`がすべて見逃しになりました（0.270〜0.300）。F07は、project用の動詞だけが変わったruleです。
+- 変更前のプロンプトは1回しか測っていないため、変更前側の回ごとのばらつきは確認していません。
+
+#### 動詞の変更だけを入れた版の測定
+
+見逃しの増加が、project用の動詞の変更と言語中立化のどちらで起きたのかを分けるため、動詞の変更だけを入れた版を作り、devを1回測定しました。実行前に120 request・概算 約47万tokensを提示し、承認を得ています。この版は原因を分けるための測定用で、採用していません。現行版のchange用・project用の文面の分離と動詞の変更も、この時点では採用を保留していました（採否は「採用の判断」に記載しています）。
+
+この版は、変更前（fingerprint `b631a57c…`）のプロンプトに、change用・project用の文面の分離と、project用の動詞の変更だけを入れたものです。project用の質問文は、現行版の文面から言語中立化の書き換えだけを元に戻して作りました。
+
+| 部分 | 動詞だけの版の内容 |
+| --- | --- |
+| project用の質問文 | ruleごとにchange用・project用の2文面を明示的に定義し、`replaceAll`を使わない。project用は`Does the supplied project source exhibit ...`の形で、S03の`added`とS10の`adding`も含む。言語中立化した6 rule（F10、S03、S07、S08、S09、S10）は、変更前の語（`switch statements`、`interface methods`など）のまま |
+| change用の質問文 | 変更前と同一（20 rule） |
+| 評価方針（`state.ts`） | 変更前と同一。共通方針の言語中立化（5行）は入れていない |
+| criteria・ruleの順序 | 変更前・現行版と同一 |
+
+送信される質問と評価方針をJSONに書き出し、3版の差を確認しました。change用の質問文と評価方針は、変更前と一致します。project用の質問文は、20 ruleすべてが変更前と異なり、言語中立化した6 ruleを除く14 ruleで現行版と一致します。したがって、変更前→動詞だけの版の差はproject用の動詞の変更、動詞だけの版→現行版の差は言語中立化（6 ruleの質問文と共通方針）です。ただし、各requestには20 rule分の質問がすべて含まれます。そのため、あるruleの判定は、同じrequest内のほかのruleの質問文や共通方針の変化からも影響を受けることがあります。
+
+| 項目 | 値 |
+| --- | --- |
+| 実行時刻 | 2026-10-16 UTC 16:38:25〜16:40:01（JST 2026-10-17 01:38〜01:40） |
+| tree | 現行版の作業ツリーで、`src/review/rules.ts`と`src/review/state.ts`だけを上記の版に一時的に置き換えたもの |
+| provider / model | TypeSafe / `jev-latest`。全120応答の報告modelは`jev-1.13.0` |
+| prompt fingerprint | `53cbfc7c0e8a8d616b909e0210cdcf4affeb4456cd480a8e8657ef5eb8c56894` |
+| request | 120。すべてHTTP 200、retry 0、unknown usage 0 |
+| request本文 / usage | 2,000,708 bytes、input 410,292 / output 57,240 tokens |
+| 監査完全性 | 120件すべてで20 ruleを監査し、certificateを独立検証。ERROR・missing 0件 |
+| 保存先 | `eval/prompt-quality/results/2026-10-17-jev-verb-only-dev.jsonl`（Git ignore対象） |
+
+devはセッション用の一時ディレクトリに出力し、完了後に上記のGit ignore対象へコピーしました。結果ファイルにはcredential、Authorization header、providerのraw responseを保存していません。報告modelとsample content hashは、変更前・現行版の2回と一致しました。
+
+```sh
+bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split dev --out "<一時ディレクトリ>/verb-only-dev.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split dev "eval/prompt-quality/results/2026-10-17-jev-verb-only-dev.jsonl"
+```
+
+3版の集計は次のとおりです。各セルは「正解率・UNCERTAIN件数・見逃し件数」です。誤検出は、3版とも全区分で0件でした。現行版は1回目と2回目の集計値が同じため、1列にまとめています。
+
+| 区分 | 変更前 | 動詞だけの版 | 現行版 |
+| --- | --- | --- | --- |
+| 全体120件 | 82.5%・20・1 | 81.7%・17・5 | 83.3%・12・8 |
+| `clean` 60件 | 98.3%・1・- | 95.0%・3・- | 96.7%・2・- |
+| `violation` 60件 | 66.7%・19・1 | 68.3%・14・5 | 70.0%・10・8 |
+| TypeScript 40件 | 85.0%・5・1 | 82.5%・6・1 | 82.5%・5・2 |
+| Python 40件 | 85.0%・6・0 | 82.5%・5・2 | 85.0%・3・3 |
+| Rust 40件 | 77.5%・9・0 | 80.0%・6・2 | 82.5%・4・3 |
+
+動詞だけの版の`violation`の分類内訳は、BLOCK 8、WARN 33、UNCERTAIN 14、PASS 5です。`clean`はPASS 57、UNCERTAIN 3でした。
+
+変更前と比べて新たに見逃しになった7件と、関連する2件を3版で比べると、次のとおりです。
+
+| サンプル | rule | 変更前 | 動詞だけの版 | 現行版1回目 | 現行版2回目 | 見逃しになった段階 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `py-dev-f07-violation` | F07 | UNCERTAIN 0.350 | PASS 0.270 | PASS 0.280 | PASS 0.270 | 動詞の変更 |
+| `rs-dev-f07-violation` | F07 | UNCERTAIN 0.350 | PASS 0.280 | PASS 0.280 | PASS 0.270 | 動詞の変更 |
+| `py-dev-s03-violation` | S03 | UNCERTAIN 0.340 | PASS 0.210 | PASS 0.190 | PASS 0.220 | 動詞の変更 |
+| `rs-dev-f02-violation` | F02 | UNCERTAIN 0.450 | PASS 0.290 | PASS 0.210 | PASS 0.250 | 動詞の変更 |
+| `ts-dev-s08-violation` | S08 | UNCERTAIN 0.390 | UNCERTAIN 0.340 | PASS 0.280 | UNCERTAIN 0.310 | 言語中立化（1回目だけ） |
+| `py-dev-s08-violation` | S08 | UNCERTAIN 0.400 | UNCERTAIN 0.330 | PASS 0.290 | PASS 0.300 | 言語中立化 |
+| `rs-dev-s08-violation` | S08 | UNCERTAIN 0.370 | UNCERTAIN 0.320 | PASS 0.220 | PASS 0.190 | 言語中立化 |
+| `ts-dev-f07-violation` | F07 | UNCERTAIN 0.400 | UNCERTAIN 0.330 | UNCERTAIN 0.320 | PASS 0.300 | 現行版2回目だけ |
+| `ts-dev-s03-violation` | S03 | PASS 0.250 | PASS 0.160 | PASS 0.180 | PASS 0.190 | 変更前から見逃し |
+
+- 4件（F07のPython・Rust、S03のPython、F02のRust）は、動詞の変更だけで見逃しになりました。動詞の変更による低下は0.07〜0.16です。動詞だけの版と現行版の差は、`rs-dev-f02-violation`を除いて0.02以内でした。
+- `py-dev-s03-violation`は、現行版では動詞と言語中立化の両方が変わったS03のサンプルです。しかし、動詞だけの版ですでに見逃しになっていました。S03の`violation`の確率平均は、動詞の変更で0.320→0.233に下がり、言語中立化を加えると0.260・0.257でした。S03の見逃しは、多分岐構文の書き換え（`switch statements`→`multi-way branches such as switch, match, or case constructs`）を入れる前の段階で起きています。
+- S08の3件は、動詞の変更だけでは0.05〜0.07下がり、UNCERTAIN（0.320〜0.340）のままでした。言語中立化を加えると、さらに0.03〜0.13下がってPASSになりました（`ts-dev-s08-violation`は2回目では0.310のUNCERTAIN）。S08の`violation`の確率平均は0.387→0.330→0.263・0.267で、2つの段階でほぼ同じ幅だけ下がっています。
+- S08の各段階の変化のうち、同じプロンプトでの最大差0.060を超えたのは、Pythonの動詞の変更の段階（−0.070）と、Rustの言語中立化の段階（−0.100・−0.130）だけです。ほかの変化（0.03〜0.06）は、同じプロンプトでの差の範囲内です。ただし、3言語とも、2つの段階のどちらでも下がっています。言語中立化の段階では、S08の質問文、共通方針、同じrequest内のほかの5 ruleの質問文が同時に変わっています。そのため、どれが影響したのかは分けられません。
+- `ts-dev-f07-violation`も、動詞の変更で0.400→0.330に下がりました。現行版では0.320・0.300で、閾値0.3の近くにあります。F07は、動詞だけの版と現行版で質問文が同じruleです。F07の`violation` 3件の確率は、2版の間で0.03以内しか変わっていません。
+- F02も、動詞だけの版と現行版で質問文が同じruleです。しかし、`ts-dev-f02-violation`（UNCERTAIN 0.460→0.390・0.380）と`rs-dev-f02-violation`（0.290→0.210・0.250）は、現行版でさらに下がりました。F02の`violation`の確率平均は0.457→0.377→0.327・0.340です。言語中立化の段階で変わったのは、共通方針と、同じrequest内の6 ruleの質問文です。どれが影響したのか、回ごとのばらつきなのかは、この測定では分けられません。
+
+見逃し以外の主な変化も、多くは動詞の変更の段階で起きていました。
+
+- S04の`violation`の確率平均は、動詞の変更で0.380→0.500に上がりました（現行版は0.503・0.480）。3件とも、3版を通じてUNCERTAINのままです。
+- F06の`clean`の確率平均は、動詞の変更で0.340→0.450に上がりました（現行版は0.420・0.417）。`ts-dev-f06-clean`（0.240→0.310）と`py-dev-f06-clean`（0.270→0.370）は、PASSからUNCERTAINになりました。現行版で記録したTypeScriptの正解率の低下（`ts-dev-f06-clean`のPASSからUNCERTAINへの変化）は、動詞の変更の段階で起きています。`py-dev-f06-clean`は、現行版ではPASS（0.290・0.230）でした。
+- Rustで正解が増えた2件のうち、`rs-dev-s06-violation`（UNCERTAIN 0.690→WARN 0.710）は動詞の変更の段階、`rs-dev-f08-violation`（UNCERTAIN 0.690→WARN 0.700・0.710）は言語中立化の段階で変わりました。どちらも、UNCERTAINとWARNの境界0.70付近の変化です。
+
+確率の変化の大きさで比べても、動詞の変更の段階のほうが大きく動きました。
+
+| 比較 | 確率差の平均 | 最大 | 0.06を超えたサンプル | 分類が変わったサンプル |
+| --- | ---: | ---: | ---: | ---: |
+| 変更前→動詞だけの版 | 0.0242 | 0.160 | 14 | 10 |
+| 動詞だけの版→現行版1回目 | 0.0163 | 0.100 | 6 | 9 |
+| 動詞だけの版→現行版2回目 | 0.0152 | 0.140 | 4 | 7 |
+| 現行版1回目→2回目（同じプロンプト） | 0.0110 | 0.060 | 0 | 4 |
+
+動詞だけの版→現行版の確率差の平均は、言語中立化した6 ruleのサンプル（36件）で0.0203・0.0175、ほかの14 ruleのサンプル（84件）で0.0146・0.0142でした。同じプロンプトでの差は、それぞれ0.0133・0.0100です。
+
+解釈と限界は次のとおりです。
+
+- 変更前と比べた見逃しの増加（1件→8件）のうち、4件は動詞の変更で起きました。残る3件（S08）は、動詞の変更で確率が下がり、言語中立化を加えた段階でPASSになりました。言語中立化した6 ruleのうち、言語中立化の段階で見逃しが増えたのはS08だけです。
+- 言語別では、動詞の変更で、TypeScriptとPythonの正解率が1件分ずつ下がりました（F06の`clean`がUNCERTAINに）。PythonとRustでは、見逃しが2件ずつ増えました。言語中立化の段階では、3言語ともS08の見逃しが1件ずつ増えました（TypeScriptは1回目だけ）。言語中立化の段階で、特定の言語だけが悪化する傾向は見られませんでした。ただし、S08の低下はRustで最も大きく、Rustのサンプルのrepositoryはtraitで書かれています。
+- 動詞だけの版と変更前は、1回ずつしか測っていません。この2版の回ごとのばらつきは、現行版の同じプロンプトでの差（最大0.060）と同程度と仮定して比べています。各ruleは6件だけです。
+- これらはmodel judgmentの精度に関する結果で、監査完全性とは別です。
+- この結果を受けたプロンプトの採用、巻き戻し、追加の調整は行っていません。
+
+測定後、`src/review/rules.ts`と`src/review/state.ts`を現行版に戻しました。2ファイルのSHA-256と`git diff -- src`のSHA-256が、置き換え前に保存した値と一致することを確認しています。prompt fingerprintも`4bff2d597910ebf26f9c1ef3e7088baa80573d975c024e85cf9e5aaf771154e6`に戻りました。
+
+#### project用の動詞の変更を戻した版の測定
+
+動詞だけの版に続いて、逆の組み合わせも測りました。現行版から、project用の動詞の変更だけを元に戻した版です。change用・project用の文面を別々に定義する構造と、言語中立化の書き換え（共通方針を含む）は残しています。実行前に120 request・概算 約48万tokensを提示し、承認を得ています。測定後も、作業ツリーはこの版のままにしました。この版は、後の「採用の判断」で採用しています。
+
+この版のproject用の文面は、現行版のchange用の文面から、主語だけを`the supplied project source`に置き換えたものです。変更前に`replaceAll`で作っていた文面と同じ形で、S03の`introduced`とS10の`introducing`も戻っています。送信される質問と評価方針をJSONに書き出し、次の点を確認しました。
+
+- change用の質問文、評価方針（言語中立化した共通方針を含む）、criteria、ruleの順序は、現行版と同一です。
+- project用の質問文は、20 ruleすべてで現行版と異なります。言語中立化の書き換えを元に戻すと、20 ruleすべてが変更前のproject用の質問文と一致します。
+- したがって、送信される文面は「変更前＋言語中立化」です。4つの版は、動詞の変更と言語中立化の有無の組み合わせになります。
+
+| | 言語中立化なし | 言語中立化あり |
+| --- | --- | --- |
+| 動詞の変更なし | 変更前（`b631a57c…`） | 動詞を戻した版（`078ec654…`） |
+| 動詞の変更あり | 動詞だけの版（`53cbfc7c…`） | 現行版（`4bff2d59…`、2回測定） |
+
+`src/review/rules.ts`では、project用の各行のほか、`RULE_INSTRUCTIONS`の説明コメントも、この版の内容に合わせて直しました。送信される文面には影響しません。`src/review/state.ts`は変更していません。
+
+| 項目 | 値 |
+| --- | --- |
+| 実行時刻 | 2026-10-16 UTC 20:05:17〜20:06:43（JST 2026-10-17 05:05〜05:06） |
+| tree | 現行版の作業ツリーで、`src/review/rules.ts`のproject用の文面と説明コメントだけを変えたもの |
+| provider / model | TypeSafe / `jev-latest`。全120応答の報告modelは`jev-1.13.0` |
+| prompt fingerprint | `078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0` |
+| request | 120。すべてHTTP 200、retry 0、unknown usage 0 |
+| request本文 / usage | 2,039,588 bytes、input 419,772 / output 57,240 tokens |
+| 監査完全性 | 120件すべてで20 ruleを監査し、certificateを独立検証。ERROR・missing 0件 |
+| 保存先 | `eval/prompt-quality/results/2026-10-17-jev-verb-reverted-dev.jsonl`（Git ignore対象） |
+
+request本文のbyte数は、変更前の1,986,308 bytesに、動詞だけの版から現行版への増加分（53,280 bytes）を足した値と一致しました。input tokensも、変更前の408,132に、同じ区間の増加分（11,640）を足した値と一致しています。devはセッション用の一時ディレクトリに出力し、完了後に上記のGit ignore対象へコピーしました。結果ファイルにはcredential、Authorization header、providerのraw responseを保存していません。報告modelとsample content hashは、ほかの4回と一致しました。
+
+```sh
+bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split dev --out "<一時ディレクトリ>/verb-reverted-dev.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split dev "eval/prompt-quality/results/2026-10-17-jev-verb-reverted-dev.jsonl"
+```
+
+4版の集計は次のとおりです。各セルは「正解率・UNCERTAIN件数・見逃し件数」です。誤検出は、4版とも全区分で0件でした。現行版は1回目と2回目の集計値が同じため、1列にまとめています。
+
+| 区分 | 変更前 | 動詞だけの版 | 動詞を戻した版 | 現行版 |
+| --- | --- | --- | --- | --- |
+| 全体120件 | 82.5%・20・1 | 81.7%・17・5 | 83.3%・16・4 | 83.3%・12・8 |
+| `clean` 60件 | 98.3%・1・- | 95.0%・3・- | 98.3%・1・- | 96.7%・2・- |
+| `violation` 60件 | 66.7%・19・1 | 68.3%・14・5 | 68.3%・15・4 | 70.0%・10・8 |
+| TypeScript 40件 | 85.0%・5・1 | 82.5%・6・1 | 85.0%・5・1 | 82.5%・5・2 |
+| Python 40件 | 85.0%・6・0 | 82.5%・5・2 | 85.0%・4・2 | 85.0%・3・3 |
+| Rust 40件 | 77.5%・9・0 | 80.0%・6・2 | 80.0%・7・1 | 82.5%・4・3 |
+
+動詞を戻した版の`violation`の分類内訳は、BLOCK 8、WARN 33、UNCERTAIN 15、PASS 4です。`clean`はPASS 59、UNCERTAIN 1でした。見逃し4件は、`ts-dev-s03-violation`（変更前から）、`py-dev-s03-violation`、`py-dev-s04-violation`、`rs-dev-s08-violation`です。
+
+S08の3件とF06の`clean`は次のとおりです。F06は、参考として`rs-dev-f06-clean`も示します。
+
+| サンプル | 変更前 | 動詞だけの版 | 動詞を戻した版 | 現行版1回目 | 現行版2回目 |
+| --- | --- | --- | --- | --- | --- |
+| `ts-dev-s08-violation` | UNCERTAIN 0.390 | UNCERTAIN 0.340 | UNCERTAIN 0.430 | PASS 0.280 | UNCERTAIN 0.310 |
+| `py-dev-s08-violation` | UNCERTAIN 0.400 | UNCERTAIN 0.330 | UNCERTAIN 0.430 | PASS 0.290 | PASS 0.300 |
+| `rs-dev-s08-violation` | UNCERTAIN 0.370 | UNCERTAIN 0.320 | PASS 0.280 | PASS 0.220 | PASS 0.190 |
+| `ts-dev-f06-clean` | PASS 0.240 | UNCERTAIN 0.310 | PASS 0.210 | UNCERTAIN 0.340 | UNCERTAIN 0.380 |
+| `py-dev-f06-clean` | PASS 0.270 | UNCERTAIN 0.370 | PASS 0.290 | PASS 0.290 | PASS 0.230 |
+| `rs-dev-f06-clean` | UNCERTAIN 0.510 | UNCERTAIN 0.670 | UNCERTAIN 0.520 | UNCERTAIN 0.630 | UNCERTAIN 0.640 |
+
+- S08のTypeScriptとPythonは、動詞を戻すとUNCERTAIN 0.430になり、変更前（0.390・0.400）より少し高くなりました。言語中立化だけでは、この2件は下がっていません。2件が見逃しになるのは、動詞の変更と組み合わさった場合だけです。
+- S08のRustは、動詞を戻した版でもPASS 0.280でした（変更前の0.370から−0.090）。Rustでは、言語中立化が、動詞の変更の有無にかかわらず確率を下げています（動詞の変更なしで−0.090、ありで−0.100・−0.130）。Rustのrepositoryはtraitで書かれており、言語中立化した文面はtraitを例示しています。言語中立化の段階ではS08の質問文と共通方針が同時に変わるため、どちらの影響かは分けられません。
+- S08の`violation`の確率平均は、変更前0.387、動詞だけの版0.330、動詞を戻した版0.380、現行版0.263・0.267です。動詞の変更による低下は、言語中立化なしで−0.057、言語中立化ありで−0.115でした。2つの変更を組み合わせると、それぞれの効果の和より大きく下がっています。
+- F06の`clean`は、動詞を戻すと2件ともPASSに戻りました（`ts-dev-f06-clean` 0.210、`py-dev-f06-clean` 0.290）。F06の`clean`の確率平均は0.340で、変更前と同じです。動詞の変更による上昇は、言語中立化なしで+0.110、ありで+0.078でした。言語中立化による変化は0.000と−0.032です。F06の`clean`の上昇は、動詞の変更によるものです。ただし、`py-dev-f06-clean`の0.290は閾値0.3の近くです。
+
+ruleごとの確率平均を4版で比べると、2つの変更の効果は次のように分かれました。対象は、どちらかの効果が0.03を超えたruleです。現行版は2回の平均で効果を計算しています。同じプロンプトの2回の間で、ruleごとの確率平均は最大0.027変わりました。
+
+| rule（対象） | 変更前 | 動詞だけの版 | 動詞を戻した版 | 現行版 | 動詞の変更の効果（言語中立化なし・あり） | 言語中立化の効果（動詞の変更なし・あり） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| F02（`violation`） | 0.457 | 0.377 | 0.413 | 0.327・0.340 | −0.080・−0.080 | −0.043・−0.043 |
+| F03（`clean`） | 0.163 | 0.200 | 0.153 | 0.183・0.193 | +0.037・+0.035 | −0.010・−0.012 |
+| F06（`clean`） | 0.340 | 0.450 | 0.340 | 0.420・0.417 | +0.110・+0.078 | 0.000・−0.032 |
+| F07（`violation`） | 0.367 | 0.293 | 0.357 | 0.293・0.280 | −0.073・−0.070 | −0.010・−0.007 |
+| F10（`violation`） | 0.880 | 0.843 | 0.877 | 0.840・0.817 | −0.037・−0.048 | −0.003・−0.015 |
+| S02（`violation`） | 0.773 | 0.810 | 0.763 | 0.793・0.800 | +0.037・+0.033 | −0.010・−0.013 |
+| S03（`violation`） | 0.320 | 0.233 | 0.317 | 0.260・0.257 | −0.087・−0.058 | −0.003・+0.025 |
+| S04（`violation`） | 0.380 | 0.500 | 0.367 | 0.503・0.480 | +0.120・+0.125 | −0.013・−0.008 |
+| S05（`violation`） | 0.827 | 0.853 | 0.807 | 0.843・0.860 | +0.027・+0.045 | −0.020・−0.002 |
+| S06（`violation`） | 0.780 | 0.767 | 0.823 | 0.813・0.793 | −0.013・−0.020 | +0.043・+0.037 |
+| S06（`clean`） | 0.203 | 0.220 | 0.193 | 0.227・0.223 | +0.017・+0.032 | −0.010・+0.005 |
+| S08（`violation`） | 0.387 | 0.330 | 0.380 | 0.263・0.267 | −0.057・−0.115 | −0.007・−0.065 |
+| S09（`violation`） | 0.750 | 0.760 | 0.793 | 0.780・0.773 | +0.010・−0.017 | +0.043・+0.017 |
+
+- F07の低下とS04の上昇は、言語中立化の有無にかかわらず、動詞の変更でほぼ同じ幅でした。
+- F02は、動詞の変更（−0.080）と言語中立化（−0.043）の両方で下がり、2つの効果はほぼ足し算どおりでした。F02の質問文は言語中立化で変わっていないため、言語中立化の効果は、共通方針か同じrequest内のほかのruleの質問文によるものです。どちらによるものかは分けられません。
+- S08は、2つの変更を組み合わせたときに大きく下がりました。S06の`violation`は、言語中立化で上がりました。
+- `clean`では、F06とF03の確率が動詞の変更で上がりました。どちらも、言語中立化ではほとんど変わっていません。
+
+確率の変化の大きさは次のとおりです。動詞の変更のほうが、言語中立化より大きく判定を動かしています。
+
+| 比較 | 変わった要素 | 確率差の平均 | 最大 | 0.06を超えたサンプル | 分類が変わったサンプル |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 変更前→動詞を戻した版 | 言語中立化（動詞の変更なし） | 0.0152 | 0.100 | 8 | 5 |
+| 動詞だけの版→現行版1回目・2回目 | 言語中立化（動詞の変更あり） | 0.0163・0.0152 | 0.100・0.140 | 6・4 | 9・7 |
+| 変更前→動詞だけの版 | 動詞の変更（言語中立化なし） | 0.0242 | 0.160 | 14 | 10 |
+| 動詞を戻した版→現行版1回目・2回目 | 動詞の変更（言語中立化あり） | 0.0263・0.0288 | 0.170・0.170 | 11・16 | 12・10 |
+| 現行版1回目→2回目 | なし（同じプロンプト） | 0.0110 | 0.060 | 0 | 4 |
+
+解釈と限界は次のとおりです。
+
+- 動詞を戻した版の見逃しは4件で、現行版（8件）より4件少なく、変更前（1件）より3件多くなりました。正解率は現行版と同じ83.3%で、`clean`の正解率は変更前と同じ98.3%です。UNCERTAINは16件で、変更前（20件）と現行版（12件）の間です。
+- 現行版で新たに見逃しになった7件のうち、5件（F07のPython・Rust、F02のRust、S08のTypeScript・Python）は、動詞を戻した版では見逃しではありません。残る2件は`py-dev-s03-violation`と`rs-dev-s08-violation`です。
+- 変更前と比べて増えた見逃し3件のうち、`rs-dev-s08-violation`（−0.090）は、言語中立化がRustのS08を下げる傾向と一致します。`py-dev-s03-violation`（0.340→0.260、−0.080）も言語中立化だけを入れた段階で下がりましたが、同じS03の`rs-dev-s03-violation`は+0.080上がり、S03の平均（0.320→0.317）はほとんど変わっていません。`py-dev-s04-violation`（0.320→0.290、−0.030）は、同じプロンプトでの差の範囲内の、閾値付近の変化です。
+- 言語別では、TypeScriptは変更前と同じ値でした。Pythonは、正解率が同じで、見逃しが2件増えました。Rustは、正解率が上がり、見逃しが1件増えました。言語中立化の両条件で一貫して悪化したのは、RustのS08です。
+- 動詞を戻した版は1回しか測っていません。閾値の近くにあるサンプル（`rs-dev-s08-violation` 0.280、`py-dev-s04-violation` 0.290、`py-dev-f06-clean` 0.290など）は、回によって分類が変わる可能性があります。各ruleは6件だけです。
+- この版のproject用の文面は、`introduce`などの変更を前提にした動詞を含み、project用criteria（`exhibits`）と動詞が一致しません。project用の文面をcriteriaと同じ形にするという、この作業の当初の条件は満たしていません。
+- これらはmodel judgmentの精度に関する結果で、監査完全性とは別です。
+- この測定の時点では、採否の決定や追加の調整は行っていません。採否は「採用の判断」に記載しています。
+
+測定の時点の作業ツリーでは、`bun run typecheck`、`bunx --no-install biome check .`、`bun run build`が成功しました。Biomeの警告は、既存の5件だけです。`bun run test`は624 pass・5 skip・4 failでした（633 tests、52 files）。指示により、その時点ではテストを変更していません。失敗した4件は次のとおりです。採用後の更新は「採用の判断」に記載しています。
+
+| テスト | 失敗の内容 |
+| --- | --- |
+| `test/review-rules.test.ts`「every rule has separately written change and project questions」 | project用の文面が`/\bdoes the supplied project source exhibit\b/i`に一致しない。最初のF01で停止し、受け取った文面は`Does the supplied project source introduce ...` |
+| `test/review-rules.test.ts`「project questions and criteria do not presuppose a change」 | 変更を前提にした語`introduc`が、F01、S03、S05、S06、S07、S10のproject用の文面に見つかった |
+| `test/review-request-payload.test.ts`「baseline payloads stay unchanged and detail overrides retain full source context」 | F01のproject用の文面として`exhibit`の文を期待したが、`introduce`の文を受け取った（337行） |
+| `test/review-detail-requests.test.ts`「PASS and missing candidates remain unlocated or unsupported」 | 詳細質問に含まれる元の質問文として`exhibit`の文を期待したが、`introduce`の文を受け取った（611行） |
+
+`test/review-rules.test.ts`の言語固有の語の検査は成功していました。また、`README.md`と`README-ja.md`の詳細出力の例は、project用の質問文を`exhibit`の形で示しており、この版の実際の質問文（`introduce`）とは一致していませんでした。測定の時点では、採否が決まるまで変更しませんでした。
+
+#### 採用の判断
+
+4版の比較を受けて、project用の動詞の変更を戻した版を採用しました。
+
+- 採用した版: prompt fingerprint `078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0`の版です。change用・project用の文面を別々に定義する構造と、言語中立化の書き換え（6 ruleの質問文と共通方針）は残しています。project用の文面は、change用の文面から主語だけを`the supplied project source`に置き換えたもので、動詞は変更前と同じです。
+- project用の動詞を`exhibit`の形にしなかった理由: 動詞の変更で、F02・F07・S03の見逃しと、F06の`clean`のUNCERTAINが増えたためです。動詞だけの版では、`rs-dev-f02-violation`、`py-dev-f07-violation`、`rs-dev-f07-violation`、`py-dev-s03-violation`が見逃しになり、`ts-dev-f06-clean`と`py-dev-f06-clean`がUNCERTAINになりました。ruleごとの確率平均では、動詞の変更は、言語中立化の有無にかかわらず、`violation`のF02を0.08、F07を約0.07、S03を0.06〜0.09下げ、F06の`clean`を0.08〜0.11上げています。
+- 当初の作業条件との関係: この作業の当初の条件は、project用の文面を「供給されたソースが〜を示しているか」の形にし、criteriaと一致させることでした。採用した版のproject用の文面は、`introduce`・`cause`・`make`などの変更を前提にした動詞を使うため、criteria（`exhibits`）と一致しません。この点で、当初の条件は満たしていません。
+- 変更前より増えた見逃し3件の扱い:
+  - `rs-dev-s08-violation`（0.370→0.280）: 言語中立化による一貫した低下として扱います。言語中立化を入れると、動詞の変更の有無にかかわらず、この確率は下がりました（動詞の変更なしで−0.090、ありで−0.100・−0.130）。
+  - `py-dev-s03-violation`（0.340→0.260）と`py-dev-s04-violation`（0.320→0.290）: 閾値0.3付近の変化として扱います。S03の確率平均はほとんど変わらず（0.320→0.317）、`py-dev-s04-violation`の変化は同じプロンプトでの差の範囲内です。
+- 今後の扱い: `rs-dev-s08-violation`は、次の作業（複合条件と主観語の削減）で、S08の見直しとして扱います。この作業では、S08の文面と共通方針をこれ以上変えていません。
+
+採用に伴い、次の更新をしました。実APIは呼んでいません。
+
+- テスト: 失敗していた4件を、この版の文面に合わせました。`test/review-rules.test.ts`では、project用の質問とcriteriaの検査から`introduce`の禁止を外し、検査の名前を「project questions and criteria do not refer to a change or diff」に変えました。project用の文面に`exhibit`を期待していた正規表現は、主語`does the supplied project source`の確認に変えました。`test/review-request-payload.test.ts`と`test/review-detail-requests.test.ts`では、`exhibit`の文面を期待していた3か所を、実際の文面（F01の`introduce`、S01の`cause ... to contain`）に合わせました。change用とproject用を別々に定義していることの検査（ruleのキー、change用の主語、両者が異なること、criteria）と、言語固有の語の検査は変えていません。
+- README: `README.md`と`README-ja.md`の詳細出力の例を、この版の実際の質問文（`Does the supplied project source introduce ...`）に合わせました。
+
+#### 最終検証
+
+測定後に`RULE_INSTRUCTIONS`の改行位置だけを変え、change用とproject用の共通部分を同じ行にそろえました。送信される質問・評価方針のJSONは測定時と同一で、fingerprintも`4bff2d597910ebf26f9c1ef3e7088baa80573d975c024e85cf9e5aaf771154e6`のままであることを確認しています。
+
+当初の最終ツリー（fingerprint `4bff2d59…`）で、`bun run typecheck`、`bun run test`、`bunx --no-install biome check .`、`bun run build`が成功しました。全テストは628 pass・5 skip・0 fail（633 tests、52 files）です。変更前の625 pass（630 tests、51 files）から、`test/review-rules.test.ts`の3 testが増えました。PowerShell／Windows依存の5 skipと、それらに対するBiomeの警告5件は、変更前から存在します。self-auditは実行していません。
+
+動詞だけの版の測定後、現行版に戻した作業ツリーで、`bun run typecheck`、`bun run test`、`bunx --no-install biome check .`、`bun run build`を再実行し、すべて成功しました。全テストは628 pass・5 skip・0 fail（633 tests、52 files）です。Biomeの警告は、`test/install-ps1.test.ts`の`noSkippedTests` 5件だけでした。
+
+その後、project用の動詞の変更を戻した版を採用し、テストとREADMEをこの版の文面に合わせました（「採用の判断」）。この最終ツリー（fingerprint `078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0`）で、`bun run typecheck`、`bun run test`、`bunx --no-install biome check .`、`bun run build`が成功しました。全テストは628 pass・5 skip・0 fail（633 tests、52 files）です。Biomeの警告は、`test/install-ps1.test.ts`の`noSkippedTests` 5件だけです。採用の後は、実APIを呼んでいません。self-auditは実行していません。

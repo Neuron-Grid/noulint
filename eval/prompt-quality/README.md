@@ -4,7 +4,7 @@
 
 self-auditはTypeScriptの単一repositoryだけが対象で、しかもプロンプト調整の対象そのものです。そのため、汎用linterとしての品質はself-auditでは測れません。このデータセットはその不足を補います。
 
-共通の質問と評価方針には、監査対象プロジェクトの関数名や固有の構成を前提として入れません。除外規定は、供給されたコードから適用を判断できる一般的な条件に限ります。self-auditの指摘を抑えるために例外を追加せず、変更前後のdev結果と報告modelを記録します。
+共通の質問と評価方針には、監査対象プロジェクトの関数名や固有の構成を前提として入れません。特定の言語の構文・型システム・用語にも依存させず、例が必要な場合はinterface・trait・protocolのように複数の言語の例を並べます。除外規定は、供給されたコードから適用を判断できる一般的な条件に限ります。self-auditの指摘を抑えるために例外を追加せず、変更前後のdev結果と報告modelを記録します。
 
 ## dev/testの運用ルール
 
@@ -126,7 +126,7 @@ bun --no-env-file scripts/eval-prompt-quality.ts summarize --split dev <結果.j
 - 同じサンプルの記録が複数ある
 - 複数のprompt fingerprintが混ざっている
 
-prompt fingerprintは、project用の質問と、source以外のproject state（taskと評価方針）のhashです。プロンプトを変更すると値が変わります。記録のないサンプルは`missing`として表示します。`--allow-partial`がない限り、終了コードは1です。
+prompt fingerprintは、project用の質問と、source以外のproject state（taskと評価方針）のhashです。プロンプトを変更すると値が変わります。ハーネスはproject modeだけを評価するため、`src/review/rules.ts`のchange用の質問文（差分・ステージ済み差分のレビューで使う文面）はfingerprintに含まれず、このデータセットでは測れません。記録のないサンプルは`missing`として表示します。`--allow-partial`がない限り、終了コードは1です。
 
 ## self-auditとの関係
 
