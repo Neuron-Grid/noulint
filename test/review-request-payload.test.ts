@@ -191,10 +191,6 @@ const sharedPolicy = [
     "Liskov rules apply only where the supplied code establishes a subtype or implementation contract; callbacks, discriminated unions, and interchangeable data variants alone are not subtype evidence.",
     "Interface segregation applies only when a consumer is forced to depend on operations it does not use; a data record or injected capability whose fields are consumed by the operation is not such a violation.",
     "A composition root is the intentional location where concrete infrastructure implementations are selected and wired to abstractions; that wiring is not a dependency-inversion violation.",
-    "Review source variants are selected through an explicit strategy registry; adding a strategy without changing the shared review pipeline is an intended extension.",
-    "A coordinator that delegates input collection, request execution, and result presentation has one orchestration responsibility; do not require artificial splitting solely to remove delegation.",
-    "`runReview` and executable entrypoints are intentional composition roots; sequencing dedicated helpers and translating their outcome to a process exit status is one workflow responsibility, not a collection of unrelated responsibilities.",
-    "Do not classify a composition root as an S02 violation unless it directly implements unrelated domain behaviors with independent reasons to change; delegating technical stages is not such a violation.",
 ];
 
 const createPayloadInputs = (diff: string) => {
@@ -313,6 +309,11 @@ const expectDiffPayload = (
     expect(questionFor(payload, "F01_SHARED_MUTABLE_STATE").instructions).toBe(
         "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
     );
+    expect(
+        questionFor(payload, "S01_TYPE_MODULE_RESPONSIBILITY").instructions,
+    ).toBe(
+        "Does the supplied change cause a type, class, struct, object, or module to contain multiple distinct responsibilities that have different reasons to change independently of one another? Several closely related operations over the same concern remain one module responsibility.",
+    );
     expect(payload.state).not.toHaveProperty("review_scope");
     expect(payload.state).not.toHaveProperty("project_source");
 };
@@ -335,6 +336,11 @@ const expectProjectPayload = (payload: RequestPayload, input: ReviewInput) => {
     expect(payload.questions).toEqual(PROJECT_QUESTIONS);
     expect(questionFor(payload, "F01_SHARED_MUTABLE_STATE").instructions).toBe(
         "Does the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
+    );
+    expect(
+        questionFor(payload, "S01_TYPE_MODULE_RESPONSIBILITY").instructions,
+    ).toBe(
+        "Does the supplied project source cause a type, class, struct, object, or module to contain multiple distinct responsibilities that have different reasons to change independently of one another? Several closely related operations over the same concern remain one module responsibility.",
     );
     expect(payload.state).not.toHaveProperty("git_diff");
     expect(payload.state).not.toHaveProperty("source_context");

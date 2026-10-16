@@ -111,8 +111,8 @@ const RULE_INSTRUCTIONS = {
         "Does the staged change cause a type, class, struct, object, or module",
         "to contain multiple distinct responsibilities that have different",
         "reasons to change independently of one another? Several closely",
-        "related operations over the same concern, including source variants",
-        "of one collection policy, remain one module responsibility.",
+        "related operations over the same concern remain one module",
+        "responsibility.",
     ],
 
     S02_FUNCTION_RESPONSIBILITY: [

@@ -39,10 +39,6 @@ const COMMON_POLICY = [
     "Liskov rules apply only where the supplied code establishes a subtype or implementation contract; callbacks, discriminated unions, and interchangeable data variants alone are not subtype evidence.",
     "Interface segregation applies only when a consumer is forced to depend on operations it does not use; a data record or injected capability whose fields are consumed by the operation is not such a violation.",
     "A composition root is the intentional location where concrete infrastructure implementations are selected and wired to abstractions; that wiring is not a dependency-inversion violation.",
-    "Review source variants are selected through an explicit strategy registry; adding a strategy without changing the shared review pipeline is an intended extension.",
-    "A coordinator that delegates input collection, request execution, and result presentation has one orchestration responsibility; do not require artificial splitting solely to remove delegation.",
-    "`runReview` and executable entrypoints are intentional composition roots; sequencing dedicated helpers and translating their outcome to a process exit status is one workflow responsibility, not a collection of unrelated responsibilities.",
-    "Do not classify a composition root as an S02 violation unless it directly implements unrelated domain behaviors with independent reasons to change; delegating technical stages is not such a violation.",
 ];
 
 /** The project scope sentence: a detail candidate, one partition, or the whole project. */

@@ -761,3 +761,178 @@ rule別の結果です（各splitで1 ruleあたり6件。3言語 × `violation`
 ### 評価データセットのself-audit除外
 
 現在はrepository rootの`.noulint.json`で`eval/prompt-quality/`を除外します。このpathにはサンプル、manifest、dataset registry、READMEが含まれます。評価ハーネスは各サンプルを一時Git repositoryへコピーし、そのrepositoryで公開API `runReview`と独立certificate verifierを実行します。親repositoryの`.noulint.json`はコピーされないため、サンプル評価では除外設定は適用されず、既定のrule universeをそのまま評価します。ハーネス実装`scripts/eval-prompt-quality.ts`はself-auditの対象に残します。
+
+## 2026-10-16 プロジェクト固有前提の除去
+
+### プロンプト変更前のself-audit基準値
+
+評価データを除外した状態で、プロンプトを編集する前にproduction CLIのself-auditを実行しました。結果はPASS 9件、UNCERTAIN 11件、WARN・BLOCK・ERROR 0件です。この測定を、固有前提の除去後のself-auditとの比較基準にします。汎用linterとしての判定精度は、上記のprompt-quality dev baselineと別に比較します。
+
+| 項目 | 値 |
+| --- | --- |
+| 日付 | 2026-10-16 UTC 12:58頃から13:00まで |
+| tree | HEAD `68cca5134e0a90a779aba071f64ada39ef37a981da475384551f1bb9f686d01f`、変更なし |
+| 除外条件 | rootの`.noulint.json`で`eval/prompt-quality/`全体を除外。実際のsnapshotにも同pathのsourceは含まれない |
+| source | 225 files、1,920,907 bytes |
+| provider / model | TypeSafe / `jev-latest`、全evaluationの報告modelは`jev-1.13.0` |
+| prompt fingerprint | `8ae4df747b76aa13b616f646ef425f32b33113b82cd89ced9bc72a128c144870`（上記dev baselineと同じ） |
+| request / usage | 134 request、すべてHTTP 200、retry 0、unknown usage 0。input 977,022 / output 63,918 tokens |
+| 監査完全性 | 20 rule、20 question、20 obligation、20 ContextPlan、1 partition plan、134 partition、2,680 evaluation、20 aggregation result。certificateの独立検証と、同じツリーからのplanHash再現に成功 |
+| certificate hash | `0f599a2d47eb4653721413981a794b0174b27a235d2cfefbecffe4336840bf2e` |
+| snapshot hash | `c7ca400312cfc04464dbf4866127e3762d9f3537f5f5831814c104a99499d4b3` |
+| 証跡 | `/private/tmp/noulint-prompt-neutrality-6aEVF4/before-certificate.json`、同directoryの`before-self-audit-network.log`（ローカルの一時成果物） |
+
+実行と独立検証のコマンドです。認証情報は`.env`からprocessへ読み、credential、Authorization header、providerのraw responseは保存していません。
+
+```sh
+bun --env-file=".env" "src/cli/cli.ts" --project --certificate "/private/tmp/noulint-prompt-neutrality-6aEVF4/before-certificate.json"
+bun --no-env-file "scripts/verify-certificate.ts" "/private/tmp/noulint-prompt-neutrality-6aEVF4/before-certificate.json" --repo "." --replan
+```
+
+最初のsandbox内の実行は、最初の1 attemptでHTTP応答を得られず、exit 2で停止しました。usageはunknown 1件、20 obligationはERROR、aggregationとcertificateは未発行です。この失敗を判定基準値には使わず、承認済みのsandbox外再実行が完了した結果を採用しています。
+
+| Rule | 変更前の判定 | 変更前の確率 |
+| --- | --- | ---: |
+| `F01_SHARED_MUTABLE_STATE` | UNCERTAIN | 0.310 |
+| `F02_MUTATION_SCOPE` | UNCERTAIN | 0.410 |
+| `F03_EFFECT_SEPARATION` | PASS | 0.290 |
+| `F04_EFFECT_LOCALITY` | PASS | 0.290 |
+| `F05_HIDDEN_STATE_DEPENDENCY` | UNCERTAIN | 0.610 |
+| `F06_NONDETERMINISTIC_INPUT` | UNCERTAIN | 0.610 |
+| `F07_EXPLICIT_DATA_FLOW` | UNCERTAIN | 0.340 |
+| `F08_VALUE_TRANSFORMATION` | PASS | 0.290 |
+| `F09_FUNCTION_COMPOSITION` | PASS | 0.290 |
+| `F10_FAILURE_AS_DATA` | UNCERTAIN | 0.430 |
+| `S01_TYPE_MODULE_RESPONSIBILITY` | UNCERTAIN | 0.470 |
+| `S02_FUNCTION_RESPONSIBILITY` | UNCERTAIN | 0.370 |
+| `S03_VARIANT_EXTENSION` | PASS | 0.190 |
+| `S04_BEHAVIOR_EXTENSION` | UNCERTAIN | 0.320 |
+| `S05_LSP_PRECONDITIONS` | PASS | 0.250 |
+| `S06_LSP_POSTCONDITIONS` | PASS | 0.200 |
+| `S07_LSP_BEHAVIORAL_COMPATIBILITY` | UNCERTAIN | 0.310 |
+| `S08_CONSUMER_INTERFACE` | PASS | 0.250 |
+| `S09_IMPLEMENTATION_INTERFACE` | PASS | 0.150 |
+| `S10_DEPENDENCY_INVERSION` | UNCERTAIN | 0.410 |
+
+判定確率はpartitionごとの最大値です。異なるpartitionに分かれた関係の同時評価を証明するものではありません。変更前後で報告modelが異なる場合は、self-auditの悪化・改善を比較しません。
+
+### 全プロンプトの確認と削除理由
+
+`src/review/rules.ts`の全20 ruleとtarget別criteria、`src/review/state.ts`のtask・scope・partition・共通方針、`src/review/details/questions.ts`のfocus方針・候補質問・criteriaをすべて確認しました。削除対象と判断した文は次のとおりです。
+
+| 場所 | 対象の文・句 | 対応と理由 |
+| --- | --- | --- |
+| `state.ts` COMMON_POLICY | `Review source variants are selected through an explicit strategy registry; adding a strategy without changing the shared review pipeline is an intended extension.` | 削除しました。監査対象に同じsource variants・registry・review pipelineが存在するとは限らないためです。 |
+| 同 | `A coordinator that delegates input collection, request execution, and result presentation has one orchestration responsibility; do not require artificial splitting solely to remove delegation.` | 削除しました。Noulintの処理段階に沿った役割の列挙であり、それらをまとめた任意の関数を一責務と断定できないためです。 |
+| 同 | `` `runReview` and executable entrypoints are intentional composition roots; sequencing dedicated helpers and translating their outcome to a process exit status is one workflow responsibility, not a collection of unrelated responsibilities. `` | 削除しました。特定の関数名とその設計上の役割を全監査対象の前提にしているためです。 |
+| 同 | `Do not classify a composition root as an S02 violation unless it directly implements unrelated domain behaviors with independent reasons to change; delegating technical stages is not such a violation.` | 削除しました。S02本体は独立した責務の所有と調整を対象にしており、直接domain処理を実装した場合だけに違反を限定すると、独立した技術的責務の調整まで免除し得るためです。 |
+| `rules.ts` S01 | `including source variants of one collection policy` | この句を削除し、`Several closely related operations over the same concern remain one module responsibility.`を残しました。同じ関心事に属する操作の凝集性は一般原則ですが、特定のcollection policy構成を仮定する必要はないためです。 |
+
+追加の除外規定は設けていません。既存の一般的な規定は次の理由で維持しています。
+
+| 規定 | 維持する理由 |
+| --- | --- |
+| 一つの操作に属するvalidation・setup・cleanup・delegation | 同じ操作に属するという条件があり、特定プロジェクトの関数を無条件に一責務と認定しないためです。 |
+| S10と共通方針のcomposition rootにおける選択・配線 | 依存先の選択と抽象への配線は一般的な構成上の役割であり、S02の責務判定を免除する規定ではないためです。 |
+| 有限のprotocol・status・CLI grammar mapping、局所的なaccumulatorやparser state | 一般的な実装例であり、監査対象に特定のregistryやpipelineが存在すると主張していないためです。 |
+| entrypointなどのI/O境界、adapterからworkflow境界へのエラー伝播 | 副作用の実行や伝播だけを違反理由としない条件付き規定であり、特定の関数名やモジュール構成を前提にしないためです。 |
+| optional設定・unsupported variant・truncation marker、callback・union・構造的なcapability | 一般的なデータ表現や契約に対する適用条件であり、Noulint固有の型や実装を免除していないためです。 |
+
+`details/questions.ts`には監査対象プロジェクトの識別子や構成を前提とする文は見つからず、変更していません。候補ID・path・行番号とscopeの指示は、入力された監査範囲を示すために必要です。元のrule questionは`questionForSource`から取得するため、S01の変更はdetail questionにも反映されます。
+
+変更はプロンプト文とpayloadテストの期待値に限定しています。関数型10 rule・SOLID 10 ruleの数とID、判定ロジック、閾値、aggregation、partition、MECE検証は変更していません。question hashは現在の質問定義から導出されます。固定hashのCLEFテストは独自の最小質問を使っており、今回の文言に依存しないため更新していません。
+
+### 変更後の測定
+
+変更後dev 120 requestとself-audit 126 request、概算合計145万tokensを提示し、承認を得て実行しました。modelが変わった場合の旧dev再測定120 requestも承認対象でしたが、両測定とも全回答の報告modelが`jev-1.13.0`で一致したため、再測定は不要でした。test splitは実API評価していません。
+
+devの正解は98/120件から99/120件に増え、誤検出0件・見逃し1件は同じでした。self-auditでは4 ruleがPASSからUNCERTAINになり、1 ruleがUNCERTAINからPASSになりました。結果を受けたプロンプトの巻き戻しや除外規定の追加は行っていません。
+
+| 項目 | 変更後dev | 変更後self-audit |
+| --- | --- | --- |
+| 実行時刻（UTC） | 2026-10-16 13:09:35から13:11:10 | 2026-10-16 13:09:34から13:10:29 |
+| provider / model | TypeSafe / `jev-latest`、報告modelは全120件で`jev-1.13.0` | TypeSafe / `jev-latest`、全2,520 evaluationで`jev-1.13.0` |
+| prompt fingerprint | `b631a57c4ab2a5fde50f037ba6044c4c7e4e0aaa305e024c303ad040c68d1eb1` | 同じ質問・共通方針。partition用stateはcertificateのstateHashで記録 |
+| request | 120、すべてHTTP 200、retry 0、unknown usage 0 | 126、すべてHTTP 200、retry 0、unknown usage 0 |
+| request本文 | 1,986,308 bytes | 4,022,814 bytes（送信前のproduction serializerによる計画値） |
+| usage input / output | 408,132 / 57,240 tokens | 933,611 / 60,102 tokens |
+| 監査完全性 | 120件すべてで20 ruleを監査し、certificateを独立検証。ERROR・missing 0件 | 225 source files、20 rule・question・obligation・ContextPlan、126 partition、2,520 evaluation、20 aggregation result。certificate独立検証とplanHash再現に成功 |
+| 保存先 | `eval/prompt-quality/results/2026-10-16-jev-neutralized-dev.jsonl`（Git ignore対象） | `/private/tmp/noulint-prompt-neutrality-6aEVF4/after-certificate.json`、同directoryの`after-self-audit.log`と`after-verification.json` |
+
+承認された変更後測定の実usage合計はinput 1,341,743 / output 117,342、計1,459,085 tokensです。credential、Authorization header、providerのraw responseは保存していません。devは一時成果物に出力し、完了後に上記のGit ignore対象へコピーしました。
+
+```sh
+bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split dev --out "/private/tmp/noulint-prompt-neutrality-6aEVF4/after-dev.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split dev "eval/prompt-quality/results/2026-10-16-jev-neutralized-dev.jsonl"
+bun --env-file=".env" "src/cli/cli.ts" --project --certificate "/private/tmp/noulint-prompt-neutrality-6aEVF4/after-certificate.json"
+bun --no-env-file "scripts/verify-certificate.ts" "/private/tmp/noulint-prompt-neutrality-6aEVF4/after-certificate.json" --repo "." --replan
+```
+
+#### devの前後比較
+
+変更前は「2026-10-16 prompt-quality baseline」のdev 120件です。保存済みJSONLも現在のmanifestと照合でき、sample content hashは変更後の120件すべてと一致しました。報告modelが同じなので、この基準値と比較しています。
+
+| 区分 | 変更前の正解率 | 変更後の正解率 | 変更前のUNCERTAIN率 | 変更後のUNCERTAIN率 | 誤検出（前後同じ） | 見逃し（前後同じ） |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 全体120件 | 81.7% | 82.5% | 17.5% | 16.7% | 0/60 | 1/60 |
+| `clean` 60件 | 96.7% | 98.3% | 3.3% | 1.7% | 0/60 | - |
+| `violation` 60件 | 66.7% | 66.7% | 31.7% | 31.7% | - | 1/60 |
+| TypeScript 40件 | 85.0% | 85.0% | 12.5% | 12.5% | 0/20 | 1/20 |
+| Python 40件 | 82.5% | 85.0% | 17.5% | 15.0% | 0/20 | 0/20 |
+| Rust 40件 | 77.5% | 77.5% | 22.5% | 22.5% | 0/20 | 0/20 |
+
+rule別の正解数・UNCERTAIN数が変わったのはF06だけです。正解4/6・UNCERTAIN 2件から、正解5/6・UNCERTAIN 1件になりました。`py-dev-f06-clean`が0.430（UNCERTAIN）から0.270（PASS）へ変わったためです。他19 ruleの正解数・UNCERTAIN数・誤検出数・見逃し数は、上記dev baselineのrule別表と同じです。見逃しは引き続き`ts-dev-s03-violation`です。
+
+`violation`の分類内訳はBLOCK 7→9、WARN 33→31、UNCERTAIN 19→19、PASS 1→1です。`clean`はPASS 58→59、UNCERTAIN 2→1でした。WARNとBLOCKの間の移動は採点上どちらも正解なので、正解数を変えていません。
+
+これは単回測定で、各ruleは6件だけです。正解1件の増加を汎用的な精度改善の証明とは扱いません。今回の目的である固有前提の除去後も、このdevでは誤検出や見逃しの件数は増えていません。
+
+#### self-auditの前後比較
+
+除外条件は変更前と同じrootの`.noulint.json`です。変更後snapshotにも`eval/prompt-quality/`は含まれません。sourceは225 files・1,929,298 bytesで、変更前より8,391 bytes増えています。プロンプト・テストの差分と、変更前基準値などの文書追記を含むツリーを監査しました。以下の結果を記録する追記は、certificateの独立検証とplan再現が完了した後に行っています。
+
+rule manifest hashは前後とも`2627761db61975b422b2f922dde966b078de526fec558463cc015c3e2b3fa174`です。変更後certificate hashは`5d97abcd4c6c04c133fe6dd56d0b437dc5a32589d072d1920d06d4479be1a9ea`、snapshot hashは`96a6aa2cf9c0a7d25af0a18a6f9d8bb0a94fdaad31f22d87fce844efd50f698f`です。
+
+| Rule | 変更前の判定・確率 | 変更後の判定・確率 | 確率差 |
+| --- | --- | --- | ---: |
+| `F01_SHARED_MUTABLE_STATE` | UNCERTAIN 0.310 | PASS 0.290 | -0.020 |
+| `F02_MUTATION_SCOPE` | UNCERTAIN 0.410 | UNCERTAIN 0.420 | +0.010 |
+| `F03_EFFECT_SEPARATION` | PASS 0.290 | UNCERTAIN 0.370 | +0.080 |
+| `F04_EFFECT_LOCALITY` | PASS 0.290 | UNCERTAIN 0.310 | +0.020 |
+| `F05_HIDDEN_STATE_DEPENDENCY` | UNCERTAIN 0.610 | UNCERTAIN 0.600 | -0.010 |
+| `F06_NONDETERMINISTIC_INPUT` | UNCERTAIN 0.610 | UNCERTAIN 0.640 | +0.030 |
+| `F07_EXPLICIT_DATA_FLOW` | UNCERTAIN 0.340 | UNCERTAIN 0.330 | -0.010 |
+| `F08_VALUE_TRANSFORMATION` | PASS 0.290 | PASS 0.300 | +0.010 |
+| `F09_FUNCTION_COMPOSITION` | PASS 0.290 | UNCERTAIN 0.390 | +0.100 |
+| `F10_FAILURE_AS_DATA` | UNCERTAIN 0.430 | UNCERTAIN 0.530 | +0.100 |
+| `S01_TYPE_MODULE_RESPONSIBILITY` | UNCERTAIN 0.470 | UNCERTAIN 0.530 | +0.060 |
+| `S02_FUNCTION_RESPONSIBILITY` | UNCERTAIN 0.370 | UNCERTAIN 0.490 | +0.120 |
+| `S03_VARIANT_EXTENSION` | PASS 0.190 | UNCERTAIN 0.380 | +0.190 |
+| `S04_BEHAVIOR_EXTENSION` | UNCERTAIN 0.320 | UNCERTAIN 0.450 | +0.130 |
+| `S05_LSP_PRECONDITIONS` | PASS 0.250 | PASS 0.250 | 0.000 |
+| `S06_LSP_POSTCONDITIONS` | PASS 0.200 | PASS 0.210 | +0.010 |
+| `S07_LSP_BEHAVIORAL_COMPATIBILITY` | UNCERTAIN 0.310 | UNCERTAIN 0.360 | +0.050 |
+| `S08_CONSUMER_INTERFACE` | PASS 0.250 | PASS 0.210 | -0.040 |
+| `S09_IMPLEMENTATION_INTERFACE` | PASS 0.150 | PASS 0.160 | +0.010 |
+| `S10_DEPENDENCY_INVERSION` | UNCERTAIN 0.410 | UNCERTAIN 0.410 | 0.000 |
+
+集計ではPASS 9→6、UNCERTAIN 11→14です。確率は14 ruleで上昇、4 ruleで低下、2 ruleで同値でした。WARN・BLOCK・ERRORは前後とも0件です。終了コードは前後とも0ですが、それだけを監査完全性の根拠にはしていません。
+
+#### 悪化した判定の対象と限界
+
+以下は変更後の最大確率を返したpartitionをcertificateから取り出した結果です。回答理由文は保存されていないため、対象のコードや文書と、modelがその確率を返した理由は区別します。
+
+| Rule | 変更後の最大値を返した入力 | 指摘内容として確認できる範囲 |
+| --- | --- | --- |
+| F03 | `scripts/eval-prompt-quality.ts:1-412` | 副作用と計算の分離に関する不確実判定です。このハーネスはdatasetの検査・評価、JSONL追記、進捗出力、集計を担当しますが、どの処理の混在を問題視したかは回答から特定できません。 |
+| F04 | `src/review/providers/clef/integrity.ts:100-548` | 副作用の局所性に関する不確実判定です。この範囲では診断API送信、usage測定、calibration cache、安定性判定を扱いますが、どの呼出しを隠れた副作用と評価したかは未確認です。 |
+| F09 | `docs/decision-provider-research.md:422-581` | 関数合成に関する不確実判定の最大値が、コードではなく過去の調査記録を含むpartitionから出ています。この結果だけで実装上の欠陥とは判断できません。 |
+| S03 | 同じ調査記録の`422-581`行 | variant追加時の分岐変更に関する不確実判定です。文書だけのpartitionなので、具体的な実装上の分岐や拡張境界はこの結果から特定できません。 |
+
+S01は0.470→0.530、S02は0.370→0.490へ上昇しましたが、いずれもUNCERTAINのままです。S01の最大値はpath policy関連の5ファイルと`src/review/source.ts`を含むpartitionです。S02の最大値は変更前のcertificate/review関連から、変更後は`capabilities.ts`・System One adapter・wire関連のpartitionへ移りました。確率差を`runReview`など一つの関数の責務へ帰属させることはできません。
+
+共通方針の短縮によりpacking予算内のsource量が増え、partition数は134から126へ変わりました。文書の追記とpartition境界の変化も含むため、報告modelが同じでもself-auditの確率差をプロンプトだけの効果とは断定できません。これはmodel judgmentの変化であり、独立検証に成功した監査証跡の完全性とは別です。追加の例外や判定ロジックの変更で数値を抑える対応はしていません。
+
+#### 最終検証
+
+関連22テストと`bun run typecheck`、`bun run test`、`bunx --no-install biome check .`、`bun run build`が成功しました。全テストは625 pass・5 skip・0 fail（630 tests、51 files）です。PowerShell／Windows依存の5 skipと、それらに対するBiomeの警告5件は変更前から存在します。これらの検証後に変更したのは測定結果を記録する文書だけです。変更後のNoulint実API検証も、上記のとおり監査証跡を独立検証して完了しました。
