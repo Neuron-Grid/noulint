@@ -22,7 +22,7 @@ import {
 import {
     checkResultCoverage,
     parseResultLines,
-    promptFingerprint,
+    promptFingerprints,
     renderSummary,
     resultRecord,
     summarizeResults,
@@ -41,7 +41,8 @@ run        sends real provider requests, selected and authenticated from the
            process environment exactly like the CLI, and appends one JSONL
            record per sample to a new file.
 summarize  checks records against the current dataset and prints accuracy,
-           UNCERTAIN rate, false positives, and misses by label, language, and rule.`;
+           UNCERTAIN rate, false positives, and misses by label, language, and rule,
+           and the records' prompt fingerprints.`;
 
 /** Consecutive provider errors after which a run stops instead of spending more requests. */
 const MAX_CONSECUTIVE_ERRORS = 3;
@@ -257,7 +258,7 @@ const appendEvaluations = async (
     const connection = resolveApiConfig(dependencies.environment);
     const run = {
         runId: dependencies.now().toISOString(),
-        promptFingerprint: promptFingerprint(),
+        ...promptFingerprints(),
     };
     const step = async (
         index: number,

@@ -96,7 +96,7 @@ bun --no-env-file scripts/eval-prompt-quality.ts summarize --split dev <結果.j
 1. 一時ディレクトリにcommitのないGit repositoryを作り、サンプルのファイルだけを置きます。
 2. 公開API `runReview`を`source: "project"`で呼び、既定の20 ruleを監査します。監査core（snapshot、MECE検証、partition、aggregation、certificate）は通常の経路のままです。
 3. certificateをrepository外の一時ファイルへ出力させ、`scripts/certificate-verification/verify.ts`で独立に検証します。その後、snapshotがサンプルのファイルだけを含み、20 ruleがちょうど1回ずつ集約されていることを確認します。
-4. 対象ruleの確率と分類、model、request数、attempt、usageを1行のJSONLとして追記します。一時ディレクトリは毎回削除します。
+4. 対象ruleの確率と分類、model、request数、attempt、usage、prompt fingerprintを1行のJSONLとして追記します。一時ディレクトリは毎回削除します。
 
 検証に失敗したサンプルや、providerがERRORを返したサンプルは`error`として記録し、正解率の分母に含めません。3件続けて`error`になった場合は、それ以上requestを送らずに停止します。
 
@@ -117,16 +117,34 @@ bun --no-env-file scripts/eval-prompt-quality.ts summarize --split dev <結果.j
 | 誤検出 | `clean`でWARN/BLOCK |
 | 見逃し | `violation`でPASS |
 
-`summarize`は、全体・ラベル別・言語別・rule別に、正解率とUNCERTAIN率（回答数に対する割合）、誤検出数（回答のあった`clean`件数に対する数）、見逃し数（回答のあった`violation`件数に対する数）を出します。model、HTTP request数、usage合計も出します。
+`summarize`は、全体・ラベル別・言語別・rule別に、正解率とUNCERTAIN率（回答数に対する割合）、誤検出数（回答のあった`clean`件数に対する数）、見逃し数（回答のあった`violation`件数に対する数）を出します。model、HTTP request数、usage合計、記録のprompt fingerprintも出します。
 
 `summarize`は、次の場合に集計しません。
 
 - 記録のサンプルが現在のmanifestにない、または別splitのもの
 - ラベルや本文が記録時から変わっている（`contentHash`の不一致）
 - 同じサンプルの記録が複数ある
-- 複数のprompt fingerprintが混ざっている
+- 3種類のprompt fingerprintのどれかで、複数の値が混ざっている
 
-prompt fingerprintは、project用の質問と、source以外のproject state（taskと評価方針）のhashです。プロンプトを変更すると値が変わります。ハーネスはproject modeだけを評価するため、`src/review/rules.ts`のchange用の質問文（差分・ステージ済み差分のレビューで使う文面）はfingerprintに含まれず、このデータセットでは測れません。記録のないサンプルは`missing`として表示します。`--allow-partial`がない限り、終了コードは1です。
+記録のないサンプルは`missing`として表示します。`--allow-partial`がない限り、終了コードは1です。
+
+### prompt fingerprint
+
+各記録（schema `noulint-prompt-quality/v2`）は、3種類のprompt fingerprintを持ちます。各fingerprintは、下表のhashの対象の文面が変わると値が変わります。
+
+| フィールド | hashの対象 | このデータセットでの判定精度の測定 |
+| --- | --- | --- |
+| `promptFingerprint` | project用の質問と、source以外のproject state（taskと評価方針） | 測る |
+| `changePromptFingerprint` | change用の質問と、source以外の分割しない`git diff`レビューのstate | 測らない |
+| `detailPromptFingerprint` | 固定の合成候補1件から、全20 ruleについてproject用・change用の両方で生成した詳細評価の質問と、source以外の分割しない詳細評価のstate | 測らない |
+
+`promptFingerprint`の定義は変えていません。そのため、過去の記録と値を比べられます。
+
+ハーネスがproviderへ送るのは、project modeのrule評価だけです。`src/review/rules.ts`のchange用の質問文（差分・ステージ済み差分のレビューで使う文面）と、`src/review/details/questions.ts`が作る詳細評価（`--details`）の質問は送りません。この2つの判定精度は、このデータセットでは測れません。`changePromptFingerprint`と`detailPromptFingerprint`は、記録がどの版の質問で実行されたかを識別するためだけに残します。詳細評価の質問は元ruleの質問とcriteriaを引用するため、rule questionを変えると`detailPromptFingerprint`も変わります。
+
+次の要素は、どのfingerprintにも含まれません。partitionを使う場合に評価方針へ加わる文、`staged`レビューのtaskに入る名前、候補位置の作り方（`src/review/locations.ts`）です。
+
+`noulint-prompt-quality/v1`の記録は、2026-10-17のTASK 5フォローアップより前に書かれた旧形式です。`promptFingerprint`だけを持ちます。`summarize`はv1の記録も読み、change用と詳細評価のfingerprintを`not recorded`と表示します。v1とv2の記録を1回の集計で混ぜると、`not recorded`も1つの値として数えるため、混在として集計を拒否します。
 
 ## self-auditとの関係
 

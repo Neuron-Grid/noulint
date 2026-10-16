@@ -21,12 +21,18 @@ import {
 } from "@/scripts/prompt-quality/evaluate.ts";
 import {
     checkResultCoverage,
+    detailPromptInput,
     parseResultLines,
+    promptFingerprint,
+    promptFingerprints,
+    RESULT_SCHEMA,
     type ResultRecord,
     resultRecord,
     summarizeResults,
 } from "@/scripts/prompt-quality/results.ts";
 import { DEFAULT_AUDIT_RULE_IDS } from "@/src/review/audit-rules.ts";
+import { DETAIL_FOCUS_POLICY } from "@/src/review/details/questions.ts";
+import { questionForSource } from "@/src/review/rules.ts";
 import type { Fetch } from "@/src/type/review/request.ts";
 
 const DATASET_ROOT = join(import.meta.dir, "..", "eval", "prompt-quality");
@@ -292,7 +298,12 @@ test("records a provider failure as an error with its attempt ledger", async () 
     expect(JSON.stringify(evaluation)).not.toContain("unavailable");
 });
 
-const RUN = { runId: "2026-10-16T00:00:00.000Z", promptFingerprint: "p1" };
+const RUN = {
+    runId: "2026-10-16T00:00:00.000Z",
+    promptFingerprint: "p1",
+    changePromptFingerprint: "c1",
+    detailPromptFingerprint: "d1",
+};
 
 const answered = (probability: number): SampleEvaluation => {
     const classification =
@@ -438,6 +449,118 @@ test("rejects malformed result lines", () => {
     ]);
 });
 
+test("records the project, change, and detail prompt fingerprints", () => {
+    const fingerprints = promptFingerprints();
+    expect(fingerprints.promptFingerprint).toBe(promptFingerprint());
+    expect(new Set(Object.values(fingerprints)).size).toBe(3);
+    for (const value of Object.values(fingerprints))
+        expect(value).toMatch(/^[0-9a-f]{64}$/);
+    expect(
+        resultRecord(
+            { runId: RUN.runId, ...fingerprints },
+            sampleOf("ts-dev-f01-violation"),
+            answered(0.9),
+        ),
+    ).toMatchObject({ schema: RESULT_SCHEMA, ...fingerprints });
+});
+
+test("the detail fingerprint covers every rule's candidate question in both review targets", () => {
+    const targets = detailPromptInput();
+    expect(targets.map(({ source }) => source)).toEqual(["project", "diff"]);
+    for (const { source, questions, state } of targets) {
+        expect(questions.map(({ id }) => id)).toEqual(
+            DEFAULT_AUDIT_RULE_IDS.map((rule) => `${rule}:c1`),
+        );
+        for (const [index, rule] of DEFAULT_AUDIT_RULE_IDS.entries()) {
+            const original = questionForSource(source, rule);
+            const instructions = questions[index]?.question.instructions;
+            expect(instructions).toContain(
+                `Original review question:\n${original?.instructions}`,
+            );
+            expect(instructions).toContain(
+                `Original review criteria:\n${JSON.stringify(original?.criteria)}`,
+            );
+        }
+        expect(state.evaluation_policy).toContain(DETAIL_FOCUS_POLICY);
+    }
+});
+
+/** A line as written before the change and detail fingerprints were recorded. */
+const legacyLine = (sample: LoadedSample, evaluation: SampleEvaluation) =>
+    JSON.stringify({
+        schema: "noulint-prompt-quality/v1",
+        runId: RUN.runId,
+        promptFingerprint: RUN.promptFingerprint,
+        sample: {
+            id: sample.id,
+            rule: sample.rule,
+            label: sample.label,
+            language: sample.language,
+            split: sample.split,
+            contentHash: sample.contentHash,
+        },
+        evaluation,
+    });
+
+test("reads legacy records but requires every fingerprint in current records", () => {
+    const current = resultRecord(
+        RUN,
+        sampleOf("ts-dev-f02-violation"),
+        answered(0.9),
+    );
+    const parsed = parseResultLines(
+        [
+            legacyLine(sampleOf("ts-dev-f01-violation"), answered(0.9)),
+            JSON.stringify(current),
+            JSON.stringify({ ...current, detailPromptFingerprint: undefined }),
+            JSON.stringify({ ...current, changePromptFingerprint: 1 }),
+        ].join("\n"),
+        "results.jsonl",
+    );
+    expect(parsed.records.map(({ schema }) => schema)).toEqual([
+        "noulint-prompt-quality/v1",
+        RESULT_SCHEMA,
+    ]);
+    expect(parsed.issues).toEqual([
+        "results.jsonl:3: invalid result record",
+        "results.jsonl:4: invalid result record",
+    ]);
+});
+
+test("refuses records that differ in change or detail prompt fingerprints", () => {
+    const issuesOf = (records: readonly ResultRecord[]) =>
+        checkResultCoverage(records, dataset, "dev").issues;
+    const legacy = parseResultLines(
+        legacyLine(sampleOf("ts-dev-f01-violation"), answered(0.9)),
+        "legacy.jsonl",
+    ).records;
+    const mixedPrompts = [
+        "records come from more than one change prompt fingerprint",
+        "records come from more than one detail prompt fingerprint",
+    ];
+    expect(
+        issuesOf([
+            ...legacy,
+            resultRecord(RUN, sampleOf("ts-dev-f02-violation"), answered(0.9)),
+        ]),
+    ).toEqual(mixedPrompts);
+    expect(
+        issuesOf([
+            resultRecord(RUN, sampleOf("ts-dev-f01-violation"), answered(0.9)),
+            resultRecord(
+                { ...RUN, changePromptFingerprint: "c2" },
+                sampleOf("ts-dev-f02-violation"),
+                answered(0.9),
+            ),
+            resultRecord(
+                { ...RUN, detailPromptFingerprint: "d2" },
+                sampleOf("ts-dev-f03-violation"),
+                answered(0.9),
+            ),
+        ]),
+    ).toEqual(mixedPrompts);
+});
+
 const captureDependencies = (): EvaluationDependencies & {
     logs: string[];
     errors: string[];
@@ -503,6 +626,38 @@ test("summarize reports partial coverage as a failure unless allowed", async () 
                 partial,
             ),
         ).toBe(0);
+        expect(partial.logs).toContain(
+            "Prompt fingerprints: project p1; change c1; detail d1",
+        );
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+});
+
+test("summarize reads a legacy result file and reports its unrecorded fingerprints", async () => {
+    const directory = mkdtempSync(
+        join(tmpdir(), "noulint-prompt-quality-test-"),
+    );
+    try {
+        const path = join(directory, "legacy.jsonl");
+        writeFileSync(
+            path,
+            `${legacyLine(sampleOf("ts-dev-f01-violation"), answered(0.9))}\n`,
+        );
+        const dependencies = captureDependencies();
+        expect(
+            await main(
+                ["summarize", "--split", "dev", "--allow-partial", path],
+                dependencies,
+            ),
+        ).toBe(0);
+        expect(dependencies.errors).toEqual([]);
+        expect(dependencies.logs).toContain(
+            "Prompt fingerprints: project p1; change not recorded; detail not recorded",
+        );
+        expect(dependencies.logs.join("\n")).toContain(
+            "Coverage: 1/120 dev samples",
+        );
     } finally {
         rmSync(directory, { recursive: true, force: true });
     }

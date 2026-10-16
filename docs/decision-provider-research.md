@@ -1376,6 +1376,8 @@ ruleごとの確率平均を4版で比べると、2つの変更の効果は次�
 
 20 ruleすべてを1 ruleずつ比較し、4 ruleでは第2案も測定しました。採用はF07・S08・S03の3 ruleです。最終devは正解100→107/120、UNCERTAIN 16→13、誤検出0→0、見逃し4→0でした。最終testは1回だけ実行し、指定された旧baselineに対して正解91→96/120、UNCERTAIN 27→24、誤検出0→0、見逃し2→0です。最終prompt fingerprintは`22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d`、全測定の報告modelは`jev-1.13.0`です。
 
+（後日の訂正）上の最終devは、24案から選んだ試行23の測定値です。testの比較対象は、devと異なる基準です。また、詳細評価の質問は全20 ruleで変わっています。同じ基準でのtest比較、選択に使っていないdevの追加測定、揺れの再推定、詳細評価の変更範囲は、「2026-10-17 TASK 5 フォローアップ（測定基盤）」節に記録しました。
+
 ### 現行プロンプトを再測定した結果
 
 変更前の値には、前節の「project用の動詞の変更を戻した版」のdevを使いました。現行のproject questionと評価方針から計算したfingerprintは`078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0`で、この記録と一致します。保存済みの`2026-10-17-jev-verb-reverted-dev.jsonl`を現行manifestと照合し、120 sampleの内容と集計値が一致することも確認しました。
@@ -1417,7 +1419,7 @@ criteriaの移動に合わせ、詳細評価のcandidate questionにも元のYES
 
 ### 採用した変更とruleの意味
 
-20 ruleすべてで1案ずつ比較し、低精度だったF02・F09・S03・S04では第2案も比較しました。24案のうち、S08の第1案、F07の第1案、S03の第2案を採用しました。他17 ruleの最終的な送信質問は、change用・project用とも変更前と同一です。
+20 ruleすべてで1案ずつ比較し、低精度だったF02・F09・S03・S04では第2案も比較しました。24案のうち、S08の第1案、F07の第1案、S03の第2案を採用しました。他17 ruleの最終的な送信質問は、change用・project用とも変更前と同一です。（後日の訂正）この「送信質問」はrule評価の質問だけを指します。詳細評価の質問には元criteriaの引用が加わったため、17 ruleを含む全20 ruleで、change用・project用とも変わりました（「2026-10-17 TASK 5 フォローアップ（測定基盤）」節）。
 
 - F07: instructionsを「変換の間で値が暗黙・間接の経路を通るか」に絞りました。YES側で隠れた状態変更、呼出順に依存する伝達、ほかの間接経路を示し、NO側で明示されたデータ依存と局所的な実装を区別します。元の`difficult to trace`は、依存が明示されていても複雑で追跡しにくいフローを含み得ました。新しい文面はその場合を対象外にするため、この範囲ではruleの意味を狭めています。主観的な追跡の難しさを、コードから確認できる経路へ置き換えるための変更です。
 - S08: instructionsを「consumerが使わない操作・データ・capabilityを要求されるか」に絞りました。YES側は未使用のmemberも供給する必要がある依存、NO側は使う範囲に限られた依存です。`need`を`use`へ具体化し、既存の共通方針の`forced to depend on operations it does not use`に合わせました。特定の言語のinterface名や構文には依存しません。
@@ -1505,7 +1507,7 @@ F07の採用時、全体の見逃しは実測では1件から2件へ増えまし
 
 ### dev全体の変更前後
 
-各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。最終devは最後に採用した案の測定値であり、不採用案の結果は含めません。
+各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。最終devは最後に採用した案の測定値であり、不採用案の結果は含めません。（後日の訂正）この最終devは採否の判断に使った試行23そのものなので、選択による偏りを含みます。選択に使っていない追加測定の値は、「2026-10-17 TASK 5 フォローアップ（測定基盤）」節にあります。
 
 | 区分 | 変更前 | 最終dev |
 | --- | --- | --- |
@@ -1538,7 +1540,7 @@ F07の採用時、全体の見逃しは実測では1件から2件へ増えまし
 
 ### test splitの最終確認（1回のみ）
 
-各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。比較対象は指定された「2026-10-16 prompt-quality baseline」のtestです。
+各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。比較対象は指定された「2026-10-16 prompt-quality baseline」のtestです。（後日の訂正）この基準はdevの比較対象（`078ec654…`）と異なります。同じ基準でのtest比較は「2026-10-17 TASK 5 フォローアップ（測定基盤）」節にあり、この表は参考として残します。
 
 | 区分 | 2026-10-16 baseline | 最終test |
 | --- | --- | --- |
@@ -1576,11 +1578,11 @@ F07の採用時、全体の見逃しは実測では1件から2件へ増えまし
 最終testは120件を1回だけ実行し、正解96/120（80.0%）、UNCERTAIN 24/120（20.0%）、誤検出0、見逃し0でした。指定された2026-10-16 baselineは正解91/120（75.8%）、UNCERTAIN 27、誤検出0、見逃し2です。baselineのfingerprintは`8ae4df747b76aa13b616f646ef425f32b33113b82cd89ced9bc72a128c144870`、最終版は`22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d`で、報告modelは両方とも`jev-1.13.0`です。この比較には今回より前の言語中立化などの差も含まれるため、今回の単純化だけによる改善とは断定できません。test結果を見た後はプロンプトを変更していません。
 
 - 各ruleのdev/testはそれぞれ6件で、同じ意図のclean/violationを3言語で実装しています。幅広い独立した6状況を測っているわけではなく、ほかの設計・言語・プロジェクトへの一般化は未検証です。
-- 揺れの基準0.100は、同じ現行プロンプトを測った2回の最大差です。全sampleへ同じ幅を保守的に適用しました。統計的な信頼区間や、今後の最大変動幅を示す値ではありません。
+- 揺れの基準0.100は、同じ現行プロンプトを測った2回の最大差です。全sampleへ同じ幅を保守的に適用しました。統計的な信頼区間や、今後の最大変動幅を示す値ではありません。（後日の訂正）最終版を3回測定して再推定した値は、「2026-10-17 TASK 5 フォローアップ（測定基盤）」節にあります。
 - 補助調査の検索出力にtest manifestの説明文が一部含まれました。候補の作成・採否判断には使っていませんが、testの説明まで完全に未見の評価とは主張しません。testの実API測定は最終確認の1回だけです。
 - 複合条件とUNCERTAINの因果関係を分離した実験ではありません。instructionsだけでなくcriteriaも変え、F07では意味の境界も限定したためです。
 - 閾値0.3/0.7/0.9、aggregation、partition、MECE検証、provider adapter、rule数・ID、`.noulint.json`とGit ignore設定は変更していません。評価データセットにも変更はありません。既存のsource exclusionsを使い、findingを消すための除外は追加していません。
-- 変更前後の送信質問を比較し、採用した3 rule以外の17 ruleが両modeで同一であること、共通の`evaluation_policy`がbyte単位で不変であること、整形後の最終fingerprintが採用測定と同じであることを確認しました。
+- 変更前後の送信質問を比較し、採用した3 rule以外の17 ruleが両modeで同一であること、共通の`evaluation_policy`がbyte単位で不変であること、整形後の最終fingerprintが採用測定と同じであることを確認しました。（後日の訂正）この比較はrule評価の質問だけが対象です。詳細評価の質問は全20 ruleで変わりました。このfingerprintにも詳細評価の質問は含まれていません。
 
 instructionsを短くしても、境界をcriteriaへ加えたためrequest全体は増えました。最終devの本文は2,115,428 bytes（変更前2,039,588）、input tokensは431,892（変更前419,772）です。usageは監査metadataとして記録し、監査完全性の証拠には使いません。
 
@@ -1636,3 +1638,267 @@ certificateを保存した後、現行checkoutに対する独立検証と`--repl
 この自己監査は既存のpartition方式です。検出された869依存関係のうち717はpartitionをまたぎ、同じ評価へ一緒には入りません。今回確認したのはsource byte coverageと実行・集約・証明書の整合性です。その717関係の意味の同時評価は未検証です。この制限を解消する変更は今回の範囲に含めていません。
 
 自己監査と独立検証が終わった後に、この研究記録とGit ignore対象の測定artifactを追記しました。したがって上のsnapshot hashは追記直前の監査対象を表します。監査後に実装・テスト・プロンプトは変更していません。
+
+## 2026-10-17 TASK 5 フォローアップ（測定基盤）
+
+前節（TASK 5）のレビューで、測定基盤と比較基準について指摘を受けました。この節では、評価プロンプトを変えずに記録方法と比較基準を直し、測り直した結果を記録します。rule質問、criteria、`evaluation_policy`、詳細評価の質問、閾値0.3/0.7/0.9、aggregation、partition、MECE検証、provider adapter、評価データセット、`.noulint.json`、Git ignore設定は変更していません。
+
+- 指摘1: e622424では詳細評価の質問が全20 ruleで変わりましたが、測定とprompt fingerprintの対象外でした。結果記録に、change用の質問と詳細評価の質問を識別するfingerprintを追加しました。
+- 指摘3: testの比較基準がdevと異なり、最終devは24案から選んだ試行23の値そのものでした。揺れの基準も、同じプロンプトの2回の測定だけから決めていました。変更前の質問（`078ec654…`）でtestを1回測り、現行版（`22ce7a37…`）のdevを2回追加で測りました。
+- 同じ基準でのtestは、正解89→96/120、UNCERTAIN 27→24、誤検出0→0、見逃し4→0です。
+- 現行版のdevは、選択に使っていない追加測定で2回とも正解106/120、UNCERTAIN 14、誤検出0、見逃し0でした。試行23（107/13/0/0）より正解が1件少ない値です。
+- 現行版のdev 3回から求めた揺れは0.090です。次の作業の採否判定には、この値を使います。
+- 評価ハーネスの全360応答の報告modelは`jev-1.13.0`です。
+- typecheck、Biome、全テスト、buildは成功しました。Noulintの自己監査（Jev）はexit code 0で終わり、certificateの独立検証は`verified`でした。作業ツリーの差分に対するchange reviewは、Jevの予算判定により送信前にERRORになりました。
+
+### 詳細評価の質問の変更範囲とfingerprintの対象（指摘1）
+
+#### 以前の前提
+
+前節は「他17 ruleの最終的な送信質問は、change用・project用とも変更前と同一」としていました。これはrule評価の質問だけを比べた結果です。prompt fingerprint（`scripts/prompt-quality/results.ts`の`promptFingerprint`）も、project用の質問とproject stateだけのhashです。そのため測定記録からは、change用の質問と詳細評価の質問の版を区別できませんでした。
+
+#### 変更の根拠
+
+e622424の親commit `0edf45b`と現行の作業ツリー（srcはe622424と同一）で、ruleごとの質問のhashを比べました。詳細評価の質問は、後述の`detailPromptFingerprint`と同じ固定の合成候補から生成しています。
+
+| 比較の対象 | 変わったrule |
+| --- | --- |
+| project用のrule質問 | 3/20（F07・S03・S08） |
+| change用のrule質問 | 3/20（同じ3 rule） |
+| project用の詳細評価の質問 | 20/20 |
+| change用の詳細評価の質問 | 20/20 |
+| source以外のstate（project、change、両modeの詳細評価） | なし |
+
+17 ruleの詳細評価の質問では、元ruleの質問文の後に`Original review criteria:`の段落が加わったことだけが差でした。採用した3 ruleでは、引用する元ruleの質問文とcriteriaも変わっています。候補位置を判定するYES/NOのcriteriaは変わっていません。
+
+評価ハーネスがproviderへ送るのは、project modeのrule評価だけです。change用の質問と詳細評価の質問は送らないため、前節のdev 24案と最終testは、どちらの判定精度も測っていません。前節で確認したのは、unit testによる元criteriaの引き継ぎだけです。
+
+#### 現在の判断
+
+結果記録のschemaを`noulint-prompt-quality/v2`に上げ、各行に2つのhashを加えました。既存の`promptFingerprint`の定義は変えていないので、過去の記録と値を比べられます。
+
+| フィールド | hashの対象 |
+| --- | --- |
+| `promptFingerprint`（既存） | project用の質問と、source以外の分割しないproject state |
+| `changePromptFingerprint` | change用の質問と、source以外の分割しない`git diff`レビューのstate |
+| `detailPromptFingerprint` | 固定の合成候補1件（ID `c1`、1行）から全20 ruleについてproject用・change用の両方で生成した詳細評価の質問と、source以外の分割しない詳細評価のstate |
+
+`summarize`は、3種類のfingerprintを表示します。どれかの値が混ざった記録は集計しません。v1の記録も読み、change用と詳細評価のfingerprintを`not recorded`と表示します。v1とv2の記録を混ぜた集計は拒否します。これらの動作は`test/prompt-quality.test.ts`で確認しました。保存済みのv1の記録（試行23と前節の最終test）も、変更後の`summarize`で集計できます。
+
+| 版 | `promptFingerprint` | `changePromptFingerprint` | `detailPromptFingerprint` |
+| --- | --- | --- | --- |
+| 変更前（`0edf45b`） | `078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0` | `4b078d0163805a974661b197e1eab386590a23e51706104efe4d78f9dc72382d` | `4dfddfcde01f63131aa4729284a049eff9a187f5da5b7fda5549bd3cdace1cb5` |
+| 現行（`e622424`） | `22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d` | `dc8d98dc3fc4af8c80a9ced33830e761c3320356a13e4603ba440bd8b1cd2148` | `654ecb0737ad9e6afbb74062903132bbbde07507b82fd9ac12fc1a37836510cb` |
+
+change用の質問と詳細評価の質問は、今も評価ハーネスで測っていません。新しいfingerprintは、記録がどの版の質問で実行されたかを識別するためのものです。判定精度の証拠にはなりません。詳細評価の判定精度を測る評価ハーネスの作成は、この作業に含めていません。partitionを使う場合の評価方針の文、`staged`レビューのtaskに入る名前、候補位置の作り方は、どのfingerprintにも含まれません。
+
+### 同じ基準でのtest比較（指摘3）
+
+#### 以前の前提
+
+前節の最終testは、指定された2026-10-16 baseline（`8ae4df74…`）と比べていました。devの比較対象は変更前の`078ec654…`です。そのためtestの差には、今回より前の言語中立化などの変更の効果も入っていました。
+
+#### 変更の根拠
+
+e622424の親commit `0edf45b`を`git archive`で一時ディレクトリへ展開しました。作業ツリーのsrcは変更していません。展開した版の元のハーネスで計算したprompt fingerprintは`078ec654c89e62b332bd66c3afc7768760c211fd0fbbaaf8fa824811324a36d0`で、devの比較対象と一致しました。評価データセットは現行と同一です。
+
+ハーネスの2ファイル（`scripts/eval-prompt-quality.ts`と`scripts/prompt-quality/results.ts`）だけを今回の版に置き換え、3種類のfingerprintを記録できるようにしました。置き換え後も`promptFingerprint`は`078ec654…`のままです。この状態でtestを1回測りました。測定後、展開したsrcと評価データセットが`0edf45b`から変わっていないことを確認しています。
+
+この1回のtestは、比較の基準値を得るための測定です。プロンプトの調整には使っていません。この作業でtestを実行したのはこの1回（120 sample、120 request）だけです。現行版のtestには、前節の1回の記録（`2026-10-17-jev-simplification-test-final.jsonl`）をそのまま使いました。test結果を見た後も、プロンプトは変更していません。
+
+#### 現在の判断
+
+testの比較基準をdevと同じ`078ec654…`にそろえ、次の表を正とします。各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。2026-10-16 baselineとの比較は、参考として右端の列に残します。
+
+| 区分 | 変更前 `078ec654…`（この作業） | 現行 `22ce7a37…`（前節） | 参考: 2026-10-16 baseline `8ae4df74…` |
+| --- | --- | --- | --- |
+| 全体120件 | 89/27/0/4 | 96/24/0/0 | 91/27/0/2 |
+| clean 60件 | 58/2/0/0 | 58/2/0/0 | 60/0/0/0 |
+| violation 60件 | 31/25/0/4 | 38/22/0/0 | 31/27/0/2 |
+| typescript 40件 | 28/10/0/2 | 31/9/0/0 | 30/9/0/1 |
+| python 40件 | 32/6/0/2 | 33/7/0/0 | 32/7/0/1 |
+| rust 40件 | 29/11/0/0 | 32/8/0/0 | 29/11/0/0 |
+| F01_SHARED_MUTABLE_STATE | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F02_MUTATION_SCOPE | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| F03_EFFECT_SEPARATION | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F04_EFFECT_LOCALITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F05_HIDDEN_STATE_DEPENDENCY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F06_NONDETERMINISTIC_INPUT | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F07_EXPLICIT_DATA_FLOW | 3/2/0/1 | 5/1/0/0 | 3/2/0/1 |
+| F08_VALUE_TRANSFORMATION | 5/1/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F09_FUNCTION_COMPOSITION | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| F10_FAILURE_AS_DATA | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S01_TYPE_MODULE_RESPONSIBILITY | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| S02_FUNCTION_RESPONSIBILITY | 3/3/0/0 | 3/3/0/0 | 4/2/0/0 |
+| S03_VARIANT_EXTENSION | 3/1/0/2 | 4/2/0/0 | 3/2/0/1 |
+| S04_BEHAVIOR_EXTENSION | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| S05_LSP_PRECONDITIONS | 4/2/0/0 | 4/2/0/0 | 4/2/0/0 |
+| S06_LSP_POSTCONDITIONS | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| S08_CONSUMER_INTERFACE | 3/2/0/1 | 6/0/0/0 | 3/3/0/0 |
+| S09_IMPLEMENTATION_INTERFACE | 5/1/0/0 | 5/1/0/0 | 5/1/0/0 |
+| S10_DEPENDENCY_INVERSION | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+
+同じ基準での比較で、分類が変わったのは10件です。すべてviolation sampleで、違反を検出する方向へ変わりました。9件は採用した3 rule（F07・S03・S08）の3言語分で、確率差は+0.270〜+0.530です。残る1件は`ts-test-f08-violation`（UNCERTAIN 0.690→WARN 0.730、+0.040）で、後述の揺れ0.090の範囲内です。確率差が0.090を超えたsampleは12件で、すべてF07・S03・S08です。9件は上の違反sampleで、残る3件はS03のclean 3言語分です。clean 3件はPASSのままですが、確率は0.060から0.240〜0.290へ上がりました。
+
+解釈: 同じ基準で見ると、testの差は採用した3 ruleに集まっています。2026-10-16 baselineとの比較で見えたcleanの変化（60→58）とS02の変化は、変更前の`078ec654…`の測定にもすでに表れています。今回の単純化より前の変更で生じた差と考えられます（各版1回の測定です）。一方、S03のclean 3件はPASSの閾値0.3に近づきました。devでも`rs-dev-s03-clean`が3回でPASS 0.280・UNCERTAIN 0.330・PASS 0.300と閾値をまたいでおり、同じ傾向です。testは各版1回だけなので、test上の揺れは測っていません。
+
+### 揺れの再推定と、選択に使っていないdevの値（指摘3）
+
+#### 以前の前提
+
+前節では、変更前（`078ec654…`）の同じプロンプトを2回測った最大差0.100を揺れの基準にしました。最終devの値には、24案から採用を決めた試行23の測定値（107/13/0/0）をそのまま使いました。
+
+#### 変更の根拠
+
+現行版（`22ce7a37…`）でdevを2回追加で測りました（以下、追加1・追加2）。試行23と合わせた3回で、120 sampleのIDとcontent hashはすべて一致します。3回の開始時刻は2026-10-16T21:26Z（試行23）、22:38Z（追加1）、22:40Z（追加2）です。
+
+揺れは次の方法で求めました。
+
+1. sampleごとに、対象ruleの確率について3回の最大値と最小値の差を求めます。この値は、3組の対ごとの差の絶対値のうち最大のものと同じです。
+2. 120 sampleでの最大値を揺れとします。
+3. 浮動小数点の誤差を避けるため、確率を0.001単位の整数に直して計算します。
+
+| 項目 | 値 |
+| --- | ---: |
+| 揺れ（120 sampleの最大差） | 0.090 |
+| 最大差のsample | `ts-dev-s04-violation`（試行23 0.340、追加1 0.430、追加2 0.400） |
+| 対ごとの最大差 | 試行23と追加1 0.090、試行23と追加2 0.070、追加1と追加2 0.070 |
+| sampleごとの差の平均・中央値 | 0.018・0.010 |
+| 差が0のsample | 24/120 |
+| 差が0.020以下・0.050以下のsample | 89/120・115/120 |
+
+3回の間で分類が変わったのは次の7件です。差はすべて0.050以下で、閾値の近くにある値でした。正解・UNCERTAIN・見逃しの件数に影響したのは、`py-dev-f06-clean`、`rs-dev-f08-violation`、`rs-dev-s03-clean`の3件です。WARNとBLOCKの間の変化は、どちらも違反の検出なので件数を変えません。
+
+| sample | 試行23 | 追加1 | 追加2 | 差 |
+| --- | --- | --- | --- | ---: |
+| `ts-dev-s01-violation` | WARN 0.890 | WARN 0.890 | BLOCK 0.900 | 0.010 |
+| `py-dev-f06-clean` | UNCERTAIN 0.310 | PASS 0.290 | UNCERTAIN 0.310 | 0.020 |
+| `py-dev-f06-violation` | BLOCK 0.900 | WARN 0.890 | BLOCK 0.900 | 0.010 |
+| `py-dev-s01-violation` | WARN 0.880 | BLOCK 0.900 | WARN 0.890 | 0.020 |
+| `rs-dev-f06-violation` | BLOCK 0.900 | BLOCK 0.900 | WARN 0.890 | 0.010 |
+| `rs-dev-f08-violation` | WARN 0.700 | UNCERTAIN 0.670 | UNCERTAIN 0.690 | 0.030 |
+| `rs-dev-s03-clean` | PASS 0.280 | UNCERTAIN 0.330 | PASS 0.300 | 0.050 |
+
+devの値は次のとおりです。各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。変更前の2回は、前節で比較対象にした保存済みのdevと、その再測定です。試行23は採否の判断に使った値なので、参考として右端の列に置きます。
+
+| 区分 | 変更前 保存済み | 変更前 再測定 | 現行 追加1 | 現行 追加2 | 参考: 現行 試行23 |
+| --- | --- | --- | --- | --- | --- |
+| 全体120件 | 100/16/0/4 | 100/18/0/2 | 106/14/0/0 | 106/14/0/0 | 107/13/0/0 |
+| clean 60件 | 59/1/0/0 | 58/2/0/0 | 57/3/0/0 | 57/3/0/0 | 57/3/0/0 |
+| violation 60件 | 41/15/0/4 | 42/16/0/2 | 49/11/0/0 | 49/11/0/0 | 50/10/0/0 |
+| typescript 40件 | 34/5/0/1 | 34/5/0/1 | 36/4/0/0 | 36/4/0/0 | 36/4/0/0 |
+| python 40件 | 34/4/0/2 | 33/6/0/1 | 36/4/0/0 | 35/5/0/0 | 35/5/0/0 |
+| rust 40件 | 32/7/0/1 | 33/7/0/0 | 34/6/0/0 | 35/5/0/0 | 36/4/0/0 |
+| F01_SHARED_MUTABLE_STATE | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F02_MUTATION_SCOPE | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| F03_EFFECT_SEPARATION | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F04_EFFECT_LOCALITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F05_HIDDEN_STATE_DEPENDENCY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F06_NONDETERMINISTIC_INPUT | 5/1/0/0 | 4/2/0/0 | 5/1/0/0 | 4/2/0/0 | 4/2/0/0 |
+| F07_EXPLICIT_DATA_FLOW | 3/3/0/0 | 3/3/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F08_VALUE_TRANSFORMATION | 5/1/0/0 | 6/0/0/0 | 5/1/0/0 | 5/1/0/0 | 6/0/0/0 |
+| F09_FUNCTION_COMPOSITION | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| F10_FAILURE_AS_DATA | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S01_TYPE_MODULE_RESPONSIBILITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S02_FUNCTION_RESPONSIBILITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S03_VARIANT_EXTENSION | 3/1/0/2 | 3/1/0/2 | 3/3/0/0 | 4/2/0/0 | 4/2/0/0 |
+| S04_BEHAVIOR_EXTENSION | 3/2/0/1 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| S05_LSP_PRECONDITIONS | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S06_LSP_POSTCONDITIONS | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S08_CONSUMER_INTERFACE | 3/2/0/1 | 3/3/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S09_IMPLEMENTATION_INTERFACE | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S10_DEPENDENCY_INVERSION | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+
+#### 現在の判断
+
+- 次の作業の採否判定に使う揺れは0.090です。算出方法は上記の3手順です。
+- 現行版のdevの値は、試行23ではなく追加測定の値で示します。全体は2回とも106/14/0/0なので、範囲も平均も106/14/0/0です。clean 60件は57/3/0/0、violation 60件は49/11/0/0で、これも2回で同じでした。
+- 変更前のdevは、2回で100/16/0/4と100/18/0/2です。選択を含まない値どうしで比べると、正解は100から106へ増え、見逃しは2〜4件から0件になりました。
+- 試行23は採否の記録として残します。追加測定との差は正解1件で、`rs-dev-f08-violation`が試行23だけWARN 0.700、追加測定ではUNCERTAIN 0.670と0.690でした。
+
+解釈と制限:
+
+- 0.090は3回の測定で観測した最大値です。統計的な信頼区間ではなく、今後の最大変動幅も保証しません。
+- 変更前の版の2回で観測した最大差0.100（`rs-dev-f06-clean`、0.520と0.620）は、今回の0.090より大きい値です。版の違う測定を合わせると、観測した最大差は0.100です。0.090を使う判定は、前節の基準より狭い幅を「変化なし」とみなします。
+- dev 3回は同じ日の約75分の間に測りました。日をまたいだ揺れや、modelの更新による変化は含みません。
+- 前節の24案の採否は0.100で判定したものです。0.090で判定し直した場合の扱いは、次の作業に残します。
+
+### 実APIの使用量と保存した記録
+
+評価ハーネスでproviderへ送ったrequestは、次の3回です。自己監査で送ったrequestは、後の「検証」に記録します。
+
+| 段階 | HTTP requests | 本文bytes | input tokens | output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 変更前（`078ec654…`）のtest、1回 | 120 | 2,031,599 | 417,523 | 57,240 |
+| 現行版（`22ce7a37…`）のdev、追加1 | 120 | 2,115,428 | 431,892 | 57,240 |
+| 現行版のdev、追加2 | 120 | 2,115,428 | 431,892 | 57,240 |
+| 合計 | 360 | 6,262,455 | 1,281,307 | 171,720 |
+
+全360応答のprovider IDは`typesafe`、model IDは`jev`、報告modelは`jev-1.13.0`です。retry、failed attempt、unknown usage、ERROR、missingは0件でした。360件すべてが`answered`で、どれもcertificateの独立検証に成功しています（ハーネスは、検証済みのcertificateからだけ`answered`の記録を作ります）。実際のrequest数と本文byte数は、送信なしの`plan`と一致しました。変更前のtestの本文byte数は、`0edf45b`の元のハーネスによる`plan`とも一致しています。Jevは、この作業のユーザー指示に従い、承認を求めずに使いました。`NOULINT_PROVIDER=typesafe`を指定し、Cloudflare（Clef）は使っていません。
+
+実行したコマンドの形は次のとおりです。
+
+```sh
+# 0edf45bを展開した一時ディレクトリで実行
+NOULINT_PROVIDER=typesafe bun --env-file="<repository>/.env" "scripts/eval-prompt-quality.ts" run --split test --out "<repository>/eval/prompt-quality/results/2026-10-17-jev-measurement-basis-078ec654-test.jsonl"
+# 作業ツリーで実行（2回目は出力名の末尾を-2にした）
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split dev --out "eval/prompt-quality/results/2026-10-17-jev-measurement-basis-22ce7a37-dev-1.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split test "eval/prompt-quality/results/2026-10-17-jev-measurement-basis-078ec654-test.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split dev "eval/prompt-quality/results/2026-10-17-jev-measurement-basis-22ce7a37-dev-1.jsonl"
+```
+
+記録は、既存のGit ignore対象である`eval/prompt-quality/results/`に、`2026-10-17-jev-measurement-basis-`のprefixで保存しました。このprefixは既存のファイルと重なりません。
+
+| ファイル（prefixの後） | 内容 |
+| --- | --- |
+| `078ec654-test.jsonl` | 変更前の質問でのtest（1回） |
+| `22ce7a37-dev-1.jsonl`、`22ce7a37-dev-2.jsonl` | 現行版のdevの追加測定 |
+| `prompt-identity.json` | 両版のruleごとの質問hash、state hash、3種類のfingerprint |
+| `analysis.json` | 揺れの計算（全sampleの差）、devとtestの集計、testの全sample比較 |
+| `self-certificate.json`、`self-audit-summary.json`、`self-audit.log`、`self-verify.json` | 自己監査のcertificate、要約、CLI出力、独立検証の出力 |
+| `artifacts.json` | 上記ファイルと、読み取りだけに使った既存記録のbyte数とSHA-256 |
+
+保存したのは、正規化した評価結果と監査metadataです。credential、Authorization header、providerのraw responseは保存していません。commit、push、branch作成は行っていません。
+
+### 検証
+
+コードの変更後に、`bun run typecheck`、`bunx --no-install biome check .`、`bun run test`、`bun run build`が成功しました。全テストは635 pass・5 skip・0 fail（640 tests、52 files）です。前節の630 pass（635 tests）から、この作業で追加した5 testの分が増えました。PowerShell／Windows依存の5 skipと、Biomeの`noSkippedTests`警告5件は既存のものです。
+
+作業ツリーの差分に対するNoulintのchange review（Jev）は、providerへ送る前にfail closedしました（exit code 2）。研究記録を含む差分全体と、コード3ファイルだけの差分の両方で、20 obligationすべてが`request-not-admitted`のERRORになりました。certificateは発行されていません。理由は`context-partition-base-exceeds-budget`、`input-byte-budget`、`state-plus-longest-question-budget`です。change reviewでは、どのrequestにも差分全体が入ります。そのため、Jevのcapabilityの上限を超えました。上限は、request入力の48,000 bytesと、stateと最長の質問の合計の24,000 bytes（32,000から安全余裕8,000を引いた値）です。20 requestのどれにもusageの記録はなく、HTTP requestは送っていません。この予算判定は既存の動作で、今回は変えていません。
+
+差分のreviewを使えないため、Noulintの検証にはproject全体の自己監査を使いました。研究記録の本文を確定した後、実際のJev production adapterで次のコマンドを実行しました。
+
+```sh
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "src/cli/cli.ts" --project --certificate "<一時ディレクトリ>/self-certificate.json"
+bun --no-env-file "scripts/verify-certificate.ts" "<一時ディレクトリ>/self-certificate.json" --repo "." --replan
+```
+
+自己監査はexit code 0で終了しました。判定は5 ruleがPASS、15 ruleがUNCERTAIN、WARN・BLOCKは0です。UNCERTAINを減らすための修正はしていません。監査完全性とmodel judgmentの精度は区別します。`--details`を指定していないので、詳細評価の質問は送っていません。
+
+certificateを保存した後、研究記録を追記する前に、現行checkoutに対する独立検証と`--replan`を実行しました。結果は`verified`と`planHash reproduced`です。226 source（2,075,729 bytes、切り詰め0件）、20 rule・question・obligation・ContextPlan、136 partition/request、2,720 evaluation、20 aggregationを照合しています。obligation IDの集合は、obligation一覧、planned、ContextPlan、evaluated、evaluation記録、aggregated、aggregation結果、状態の8か所で一致しました。全20件のevaluation/aggregation/certificate状態は`complete`です。136 requestはすべてHTTP 200で成功し、retry、failed attempt、unknown usageは0件です。全2,720 evaluationのprovider IDは`typesafe`、model IDは`jev`、報告modelは`jev-1.13.0`です。
+
+- plan ID: `mece:e14b2cd664f53cf0b76c7c6e3cacb7365f96db49e551c7544f53e21b260d1d56`
+- plan hash: `b2bc6258c89215002859ed0ae9ad5b069bcb96ea5ece958cb25fac50a26cb16f`
+- snapshot hash: `6abf615ce3b32e1da551e1cce01b9363132a99264a83274c2b9aece5d5ed158a`
+- question manifest hash: `cd04a63f79b62b3cee864ad0560f124054fab2bf4ed7f458e8382265fa73cc56`
+- certificate hash: `25cc01d2d70f516e4dc564ee76916fea7d3f83327424a844d7d86a7a5db7cc2c`
+
+question manifest hashは前節の自己監査と同じです。srcもHEAD（e622424）から変えていないので、監査で送ったrule質問は前節と同じです。
+
+自己監査のusageは136 request、input 1,050,869 tokens、output 64,872 tokensです。certificateにはrequestの本文byte数が記録されないため、自己監査の本文byte数は求めていません。評価ハーネスの3回と合わせると、この作業の合計は496 request、input 2,332,176 tokens、output 236,592 tokensです。
+
+この自己監査は既存のpartition方式です。検出された874の依存関係のうち721はpartitionをまたぎ、同じ評価には一緒に入りません。今回確認したのは、source byte coverageと、実行・集約・certificateの整合性です。その721の関係を同時に評価したかどうかは未検証です。
+
+自己監査と独立検証が終わった後に、次のものを研究記録へ追記しました。この節の要約の検証の項目、保存した記録の表の自己監査の行、この「検証」、次の「残る制約と未検証事項」です。Git ignore対象の`artifacts.json`も、その後に作りました。したがって、上のsnapshot hashは追記の直前の監査対象を表します。監査の後に、実装・テスト・プロンプトは変えていません。
+
+### 残る制約と未検証事項
+
+- change用の質問と詳細評価の質問の判定精度は、測っていません。新しいfingerprintで識別できるのは、質問の版だけです。自己監査も`--details`なしのproject reviewなので、詳細評価の質問は送っていません。
+- 揺れ0.090は、現行版のdev 3回（同じ日の約75分）から求めた最大差です。testの揺れは測っていません。testの比較は、各版1回の測定です。
+- 前節の24案の採否を0.090で判定し直す作業は、次の作業に残します。
+- 変更前のtestは、`0edf45b`を展開したものに、この作業のハーネス2ファイルを入れて測りました。確認したのは、`promptFingerprint`が`078ec654…`であることと、送信なしの`plan`の本文byte数が元のハーネスと一致することです。
+- partitionを使う場合の評価方針の文、`staged`レビューのtaskに入る名前、候補位置の作り方は、どのfingerprintにも含まれません。これらが変わっても、記録のfingerprintは変わりません。
+- Jevでは、作業ツリーの差分に対するchange reviewが、予算判定によって送信前にERRORになります。このため、この作業の差分はchange reviewで評価していません。
+- 自己監査で、partitionをまたぐ721の依存関係を同時に評価したかどうかは未検証です。

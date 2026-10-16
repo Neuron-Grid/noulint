@@ -1,7 +1,14 @@
 import { hashJson } from "../../src/review/audit.ts";
+import { DEFAULT_AUDIT_RULE_IDS } from "../../src/review/audit-rules.ts";
+import {
+    buildDetailWork,
+    DETAIL_FOCUS_POLICY,
+    plannedQuestions,
+} from "../../src/review/details/questions.ts";
 import { parseStrictJson } from "../../src/review/providers/strict-json.ts";
-import { PROJECT_QUESTIONS } from "../../src/review/rules.ts";
+import { PROJECT_QUESTIONS, QUESTIONS } from "../../src/review/rules.ts";
 import { buildReviewState } from "../../src/review/state.ts";
+import type { ReviewLocation } from "../../src/type/review/details.ts";
 import type { ReviewInput } from "../../src/type/review/source.ts";
 import {
     DATASET_SPLITS,
@@ -15,16 +22,27 @@ import type { Prediction, SampleEvaluation } from "./evaluate.ts";
 
 /**
  * One JSONL line per evaluated sample, and the summary over a complete split.
- * Records carry the prompt fingerprint and sample content hash so a summary
+ * Records carry the prompt fingerprints and sample content hash so a summary
  * can refuse stale labels or a mixture of prompt versions.
  */
 
-export const RESULT_SCHEMA = "noulint-prompt-quality/v1";
+export const RESULT_SCHEMA = "noulint-prompt-quality/v2";
+/** Records written before the change and detail fingerprints were recorded. */
+const LEGACY_RESULT_SCHEMA = "noulint-prompt-quality/v1";
 
-export type ResultRecord = {
-    schema: typeof RESULT_SCHEMA;
-    runId: string;
+/**
+ * The project fingerprint identifies the measured prompt. The change and
+ * detail fingerprints identify prompts that sample runs never send, so a
+ * record still names the version of every evaluation prompt it ran with.
+ */
+export type PromptFingerprints = {
     promptFingerprint: string;
+    changePromptFingerprint: string;
+    detailPromptFingerprint: string;
+};
+
+type RecordFields = {
+    runId: string;
     sample: {
         id: string;
         rule: string;
@@ -36,6 +54,17 @@ export type ResultRecord = {
     };
     evaluation: SampleEvaluation;
 };
+
+export type CurrentResultRecord = RecordFields &
+    PromptFingerprints & { schema: typeof RESULT_SCHEMA };
+
+/** A record without change and detail fingerprints; summaries still read it. */
+export type LegacyResultRecord = RecordFields &
+    Pick<PromptFingerprints, "promptFingerprint"> & {
+        schema: typeof LEGACY_RESULT_SCHEMA;
+    };
+
+export type ResultRecord = CurrentResultRecord | LegacyResultRecord;
 
 const EMPTY_PROJECT: ReviewInput = {
     source: "project",
@@ -49,6 +78,13 @@ const EMPTY_PROJECT: ReviewInput = {
     skippedUnsupported: [],
 };
 
+/** A source-free diff input; its change label appears in the task sentence. */
+const EMPTY_CHANGE: ReviewInput = {
+    ...EMPTY_PROJECT,
+    source: "diff",
+    labels: { ...EMPTY_PROJECT.labels, change: "git diff" },
+};
+
 /**
  * Hash of the project questions and the source-free project state (task and
  * evaluation policy) that every unpartitioned sample request carries.
@@ -59,14 +95,86 @@ export const promptFingerprint = () =>
         state: buildReviewState(EMPTY_PROJECT, { partitioned: false }),
     });
 
+/** Hash of the change questions and the source-free state of an unpartitioned diff review. */
+export const changePromptFingerprint = () =>
+    hashJson({
+        questions: QUESTIONS,
+        state: buildReviewState(EMPTY_CHANGE, { partitioned: false }),
+    });
+
+/** Review targets of the detail fingerprint and the side of their synthetic candidate. */
+const DETAIL_TARGETS: readonly {
+    input: ReviewInput;
+    side: ReviewLocation["side"];
+}[] = [
+    { input: EMPTY_PROJECT, side: "project" },
+    { input: EMPTY_CHANGE, side: "new" },
+];
+
+/** One rule's candidate questions for the target's fixed synthetic candidate. */
+const syntheticDetailQuestions = (
+    { input, side }: (typeof DETAIL_TARGETS)[number],
+    rule: string,
+) => {
+    const work = buildDetailWork({
+        scope: {
+            index: 1,
+            input,
+            result: {
+                answers: {},
+                model: "synthetic-model",
+                usage: { input_tokens: 0, output_tokens: 0 },
+            },
+            partitioned: false,
+        },
+        row: { rule, probability: 1, status: "BLOCK", channel: "error" },
+    });
+    const candidate = {
+        id: "c1",
+        locations: [{ path: "candidate.txt", side, startLine: 1, endLine: 1 }],
+        content: "candidate content\n",
+    };
+    return plannedQuestions({ ...work, candidates: [candidate] }).map(
+        ({ id, question }) => ({ id, question }),
+    );
+};
+
+/**
+ * What the detail fingerprint hashes: for the project and diff targets, the
+ * generated candidate questions of every audited rule for one fixed synthetic
+ * candidate, and the source-free unpartitioned detail state.
+ */
+export const detailPromptInput = () =>
+    DETAIL_TARGETS.map((target) => ({
+        source: target.input.source,
+        questions: DEFAULT_AUDIT_RULE_IDS.flatMap((rule) =>
+            syntheticDetailQuestions(target, rule),
+        ),
+        state: buildReviewState(
+            target.input,
+            { partitioned: false },
+            DETAIL_FOCUS_POLICY,
+        ),
+    }));
+
+export const detailPromptFingerprint = () => hashJson(detailPromptInput());
+
+export const promptFingerprints = (): PromptFingerprints => ({
+    promptFingerprint: promptFingerprint(),
+    changePromptFingerprint: changePromptFingerprint(),
+    detailPromptFingerprint: detailPromptFingerprint(),
+});
+
 export const resultRecord = (
-    run: Readonly<{ runId: string; promptFingerprint: string }>,
+    run: Readonly<{ runId: string } & PromptFingerprints>,
     sample: LoadedSample,
     evaluation: SampleEvaluation,
-): ResultRecord => ({
+): CurrentResultRecord => ({
     schema: RESULT_SCHEMA,
     runId: run.runId,
     promptFingerprint: run.promptFingerprint,
+    changePromptFingerprint: run.changePromptFingerprint,
+    detailPromptFingerprint: run.detailPromptFingerprint,
     sample: {
         id: sample.id,
         rule: sample.rule,
@@ -133,13 +241,20 @@ const isSampleReference = (value: unknown) =>
     DATASET_SPLITS.some((split) => split === value["split"]) &&
     typeof value["contentHash"] === "string";
 
-const isResultRecord = (value: unknown): value is ResultRecord =>
-    isRecord(value) &&
-    value["schema"] === RESULT_SCHEMA &&
+const hasRecordFields = (value: Record<string, unknown>) =>
     typeof value["runId"] === "string" &&
     typeof value["promptFingerprint"] === "string" &&
     isSampleReference(value["sample"]) &&
     isEvaluation(value["evaluation"]);
+
+/** A current record must name all three fingerprints; a legacy record names only the project one. */
+const isResultRecord = (value: unknown): value is ResultRecord =>
+    isRecord(value) &&
+    hasRecordFields(value) &&
+    (value["schema"] === LEGACY_RESULT_SCHEMA ||
+        (value["schema"] === RESULT_SCHEMA &&
+            typeof value["changePromptFingerprint"] === "string" &&
+            typeof value["detailPromptFingerprint"] === "string"));
 
 /** Parses JSONL result text; every nonblank line must be a valid record. */
 export const parseResultLines = (
@@ -178,9 +293,47 @@ export type ResultCoverage = {
     missing: readonly string[];
 };
 
+/** A current record's change or detail fingerprint; null for a legacy record. */
+const recordedFingerprint =
+    (key: "changePromptFingerprint" | "detailPromptFingerprint") =>
+    (record: ResultRecord): string | null =>
+        record.schema === RESULT_SCHEMA ? record[key] : null;
+
+/** Every identified prompt, with the name used in coverage issues. */
+const PROMPT_IDENTITIES: readonly {
+    prompt: string;
+    name: string;
+    of: (record: ResultRecord) => string | null;
+}[] = [
+    {
+        prompt: "project",
+        name: "prompt fingerprint",
+        of: ({ promptFingerprint }) => promptFingerprint,
+    },
+    {
+        prompt: "change",
+        name: "change prompt fingerprint",
+        of: recordedFingerprint("changePromptFingerprint"),
+    },
+    {
+        prompt: "detail",
+        name: "detail prompt fingerprint",
+        of: recordedFingerprint("detailPromptFingerprint"),
+    },
+];
+
+/** Distinct values of each identified prompt's fingerprint, in first-seen order. */
+const fingerprintsOf = (records: readonly ResultRecord[]) =>
+    PROMPT_IDENTITIES.map(
+        ({ prompt, name, of }) =>
+            [prompt, name, [...new Set(records.map(of))]] as const,
+    );
+
 /**
  * Each record must name a current sample of the split with unchanged label and
- * content, at most once, and every record must come from one prompt version.
+ * content, at most once, and all records must agree on every prompt
+ * fingerprint. A legacy record's unrecorded change and detail fingerprints
+ * count as one more value.
  */
 export const checkResultCoverage = (
     records: readonly ResultRecord[],
@@ -195,9 +348,6 @@ export const checkResultCoverage = (
     const counts = new Map<string, number>();
     for (const { sample } of records)
         counts.set(sample.id, (counts.get(sample.id) ?? 0) + 1);
-    const fingerprints = new Set(
-        records.map(({ promptFingerprint }) => promptFingerprint),
-    );
     return {
         issues: [
             ...records.flatMap((record) => {
@@ -211,9 +361,9 @@ export const checkResultCoverage = (
             ...[...counts]
                 .filter(([, count]) => count > 1)
                 .map(([id]) => `${id}: recorded more than once`),
-            ...(fingerprints.size > 1
-                ? ["records come from more than one prompt fingerprint"]
-                : []),
+            ...fingerprintsOf(records)
+                .filter(([, , values]) => values.length > 1)
+                .map(([, name]) => `records come from more than one ${name}`),
         ],
         missing: [...samples.keys()].filter((id) => !counts.has(id)),
     };
@@ -298,6 +448,8 @@ export type ResultSummary = {
     requestBodyBytes: number;
     usage: UsageTotals;
     unknownUsageRecords: number;
+    /** Each identified prompt's distinct fingerprints; null stands for legacy records. */
+    fingerprints: readonly (readonly [string, readonly (string | null)[]])[];
 };
 
 const modelOf = ({ evaluation }: ResultRecord) =>
@@ -354,6 +506,9 @@ export const summarizeResults = (
                 ledger.usage === null ||
                 ledger.unknownUsage > 0,
         ).length,
+        fingerprints: fingerprintsOf(records).map(
+            ([prompt, , values]) => [prompt, values] as const,
+        ),
     };
 };
 
@@ -391,4 +546,10 @@ export const renderSummary = (summary: ResultSummary) => [
             )
             .join(", ") || "none"
     }; records with unknown usage: ${summary.unknownUsageRecords}`,
+    `Prompt fingerprints: ${summary.fingerprints
+        .map(
+            ([prompt, values]) =>
+                `${prompt} ${values.map((value) => value ?? "not recorded").join(", ") || "none"}`,
+        )
+        .join("; ")}`,
 ];
