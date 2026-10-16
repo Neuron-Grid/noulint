@@ -1376,7 +1376,7 @@ ruleごとの確率平均を4版で比べると、2つの変更の効果は次�
 
 20 ruleすべてを1 ruleずつ比較し、4 ruleでは第2案も測定しました。採用はF07・S08・S03の3 ruleです。最終devは正解100→107/120、UNCERTAIN 16→13、誤検出0→0、見逃し4→0でした。最終testは1回だけ実行し、指定された旧baselineに対して正解91→96/120、UNCERTAIN 27→24、誤検出0→0、見逃し2→0です。最終prompt fingerprintは`22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d`、全測定の報告modelは`jev-1.13.0`です。
 
-（後日の訂正）上の最終devは、24案から選んだ試行23の測定値です。testの比較対象は、devと異なる基準です。また、詳細評価の質問は全20 ruleで変わっています。同じ基準でのtest比較、選択に使っていないdevの追加測定、揺れの再推定、詳細評価の変更範囲は、「2026-10-17 TASK 5 フォローアップ（測定基盤）」節に記録しました。
+（後日の訂正）上の最終devは、24案から選んだ試行23の測定値です。testの比較対象は、devと異なる基準です。また、詳細評価の質問は全20 ruleで変わっています。同じ基準でのtest比較、選択に使っていないdevの追加測定、揺れの再推定、詳細評価の変更範囲は、「2026-10-17 TASK 5 フォローアップ（測定基盤）」節に記録しました。現行版のtestは、その後に手動でもう1回実行しました（「2026-10-17 test splitの手動実行（現行版2回目）」節）。
 
 ### 現行プロンプトを再測定した結果
 
@@ -1579,7 +1579,7 @@ F07の採用時、全体の見逃しは実測では1件から2件へ増えまし
 
 - 各ruleのdev/testはそれぞれ6件で、同じ意図のclean/violationを3言語で実装しています。幅広い独立した6状況を測っているわけではなく、ほかの設計・言語・プロジェクトへの一般化は未検証です。
 - 揺れの基準0.100は、同じ現行プロンプトを測った2回の最大差です。全sampleへ同じ幅を保守的に適用しました。統計的な信頼区間や、今後の最大変動幅を示す値ではありません。（後日の訂正）最終版を3回測定して再推定した値は、「2026-10-17 TASK 5 フォローアップ（測定基盤）」節にあります。
-- 補助調査の検索出力にtest manifestの説明文が一部含まれました。候補の作成・採否判断には使っていませんが、testの説明まで完全に未見の評価とは主張しません。testの実API測定は最終確認の1回だけです。
+- 補助調査の検索出力にtest manifestの説明文が一部含まれました。候補の作成・採否判断には使っていませんが、testの説明まで完全に未見の評価とは主張しません。testの実API測定は最終確認の1回だけです。（後日の訂正）この作業の後、現行版のtestを手動でもう1回実行しました。プロンプトの調整には使っていません（「2026-10-17 test splitの手動実行（現行版2回目）」節）。
 - 複合条件とUNCERTAINの因果関係を分離した実験ではありません。instructionsだけでなくcriteriaも変え、F07では意味の境界も限定したためです。
 - 閾値0.3/0.7/0.9、aggregation、partition、MECE検証、provider adapter、rule数・ID、`.noulint.json`とGit ignore設定は変更していません。評価データセットにも変更はありません。既存のsource exclusionsを使い、findingを消すための除外は追加していません。
 - 変更前後の送信質問を比較し、採用した3 rule以外の17 ruleが両modeで同一であること、共通の`evaluation_policy`がbyte単位で不変であること、整形後の最終fingerprintが採用測定と同じであることを確認しました。（後日の訂正）この比較はrule評価の質問だけが対象です。詳細評価の質問は全20 ruleで変わりました。このfingerprintにも詳細評価の質問は含まれていません。
@@ -1741,7 +1741,7 @@ testの比較基準をdevと同じ`078ec654…`にそろえ、次の表を正と
 
 同じ基準での比較で、分類が変わったのは10件です。すべてviolation sampleで、違反を検出する方向へ変わりました。9件は採用した3 rule（F07・S03・S08）の3言語分で、確率差は+0.270〜+0.530です。残る1件は`ts-test-f08-violation`（UNCERTAIN 0.690→WARN 0.730、+0.040）で、後述の揺れ0.090の範囲内です。確率差が0.090を超えたsampleは12件で、すべてF07・S03・S08です。9件は上の違反sampleで、残る3件はS03のclean 3言語分です。clean 3件はPASSのままですが、確率は0.060から0.240〜0.290へ上がりました。
 
-解釈: 同じ基準で見ると、testの差は採用した3 ruleに集まっています。2026-10-16 baselineとの比較で見えたcleanの変化（60→58）とS02の変化は、変更前の`078ec654…`の測定にもすでに表れています。今回の単純化より前の変更で生じた差と考えられます（各版1回の測定です）。一方、S03のclean 3件はPASSの閾値0.3に近づきました。devでも`rs-dev-s03-clean`が3回でPASS 0.280・UNCERTAIN 0.330・PASS 0.300と閾値をまたいでおり、同じ傾向です。testは各版1回だけなので、test上の揺れは測っていません。
+解釈: 同じ基準で見ると、testの差は採用した3 ruleに集まっています。2026-10-16 baselineとの比較で見えたcleanの変化（60→58）とS02の変化は、変更前の`078ec654…`の測定にもすでに表れています。今回の単純化より前の変更で生じた差と考えられます（各版1回の測定です）。一方、S03のclean 3件はPASSの閾値0.3に近づきました。devでも`rs-dev-s03-clean`が3回でPASS 0.280・UNCERTAIN 0.330・PASS 0.300と閾値をまたいでおり、同じ傾向です。testは各版1回だけなので、test上の揺れは測っていません。（後日の訂正）現行版のtestは、その後に手動でもう1回測りました。同じ版の2回で分類が変わったのは4件、対象ruleの確率の差は最大0.070です（「2026-10-17 test splitの手動実行（現行版2回目）」節）。
 
 ### 揺れの再推定と、選択に使っていないdevの値（指摘3）
 
@@ -1896,9 +1896,84 @@ question manifest hashは前節の自己監査と同じです。srcもHEAD（e62
 ### 残る制約と未検証事項
 
 - change用の質問と詳細評価の質問の判定精度は、測っていません。新しいfingerprintで識別できるのは、質問の版だけです。自己監査も`--details`なしのproject reviewなので、詳細評価の質問は送っていません。
-- 揺れ0.090は、現行版のdev 3回（同じ日の約75分）から求めた最大差です。testの揺れは測っていません。testの比較は、各版1回の測定です。
+- 揺れ0.090は、現行版のdev 3回（同じ日の約75分）から求めた最大差です。testの揺れは測っていません。testの比較は、各版1回の測定です。（後日の訂正）現行版のtestは2回になり、2回の差は最大0.070でした。変更前の`078ec654…`と2026-10-16 baselineのtestは、各1回のままです（「2026-10-17 test splitの手動実行（現行版2回目）」節）。
 - 前節の24案の採否を0.090で判定し直す作業は、次の作業に残します。
 - 変更前のtestは、`0edf45b`を展開したものに、この作業のハーネス2ファイルを入れて測りました。確認したのは、`promptFingerprint`が`078ec654…`であることと、送信なしの`plan`の本文byte数が元のハーネスと一致することです。
 - partitionを使う場合の評価方針の文、`staged`レビューのtaskに入る名前、候補位置の作り方は、どのfingerprintにも含まれません。これらが変わっても、記録のfingerprintは変わりません。
 - Jevでは、作業ツリーの差分に対するchange reviewが、予算判定によって送信前にERRORになります。このため、この作業の差分はchange reviewで評価していません。
 - 自己監査で、partitionをまたぐ721の依存関係を同時に評価したかどうかは未検証です。
+
+## 2026-10-17 test splitの手動実行（現行版2回目）
+
+### 目的と回数
+
+ユーザーが、現行版のtestを手動で1回実行しました（120 sample、120 request）。目的は、記録済みの結果を手元で再現できるかの確認です。プロンプトの調整には使っていません。この結果を見た後も、プロンプトは変更していません。
+
+現行版（`22ce7a37…`）のtestは、「test splitの最終確認（1回のみ）」節の1回（`2026-10-17-jev-simplification-test-final.jsonl`）と合わせて2回になりました。`eval/prompt-quality/results/`にあるtestの記録は、版を問わず4回です（2026-10-16の`8ae4df74…`、2026-10-17の`22ce7a37…`、`078ec654…`、今回の`22ce7a37…`）。
+
+### 実行条件
+
+- 日時: 2026-10-17 08:18（JST、runId `2026-10-16T23:18:07.301Z`）
+- commit: `3624735`（fix(eval): strengthen prompt measurement provenance）
+- provider/model: `NOULINT_PROVIDER=typesafe`、全120応答の報告modelは`jev-1.13.0`
+- prompt fingerprint: project `22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d`、change `dc8d98dc3fc4af8c80a9ced33830e761c3320356a13e4603ba440bd8b1cd2148`、detail `654ecb0737ad9e6afbb74062903132bbbde07507b82fd9ac12fc1a37836510cb`。3種類とも前回の現行版testと同じです。
+- HTTP requests: 120（送信なしの`plan`の120と一致）
+- 本文bytes: 2,107,439（`plan`と一致）
+- usage: input 429,643 tokens、output 57,240 tokens
+- ERROR、missing、retry、failed attemptは0件です。120件すべてが`answered`です。
+
+```sh
+bun --no-env-file scripts/eval-prompt-quality.ts plan --split test
+NOULINT_PROVIDER=typesafe bun --env-file=".env" scripts/eval-prompt-quality.ts run --split test --out "eval/prompt-quality/results/2026-10-17-jev-manual-test.jsonl"
+bun --no-env-file scripts/eval-prompt-quality.ts summarize --split test "eval/prompt-quality/results/2026-10-17-jev-manual-test.jsonl"
+```
+
+記録ファイルは`eval/prompt-quality/results/2026-10-17-jev-manual-test.jsonl`（200,232 bytes、SHA-256 `b0295990a030233fec79a636a18bba9ba5d7085216c055a53c7d13b338d25dd5`）です。
+
+### 集計結果
+
+各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。
+
+| 区分 | 現行 `22ce7a37…` 1回目 | 現行 `22ce7a37…` 2回目（今回） |
+| --- | --- | --- |
+| 全体120件 | 96/24/0/0 | 97/23/0/0 |
+| clean 60件 | 58/2/0/0 | 57/3/0/0 |
+| violation 60件 | 38/22/0/0 | 40/20/0/0 |
+| typescript 40件 | 31/9/0/0 | 33/7/0/0 |
+| python 40件 | 33/7/0/0 | 32/8/0/0 |
+| rust 40件 | 32/8/0/0 | 32/8/0/0 |
+| F01_SHARED_MUTABLE_STATE | 6/0/0/0 | 6/0/0/0 |
+| F02_MUTATION_SCOPE | 3/3/0/0 | 4/2/0/0 |
+| F03_EFFECT_SEPARATION | 6/0/0/0 | 6/0/0/0 |
+| F04_EFFECT_LOCALITY | 6/0/0/0 | 6/0/0/0 |
+| F05_HIDDEN_STATE_DEPENDENCY | 6/0/0/0 | 6/0/0/0 |
+| F06_NONDETERMINISTIC_INPUT | 6/0/0/0 | 6/0/0/0 |
+| F07_EXPLICIT_DATA_FLOW | 5/1/0/0 | 5/1/0/0 |
+| F08_VALUE_TRANSFORMATION | 6/0/0/0 | 6/0/0/0 |
+| F09_FUNCTION_COMPOSITION | 3/3/0/0 | 3/3/0/0 |
+| F10_FAILURE_AS_DATA | 6/0/0/0 | 6/0/0/0 |
+| S01_TYPE_MODULE_RESPONSIBILITY | 3/3/0/0 | 3/3/0/0 |
+| S02_FUNCTION_RESPONSIBILITY | 3/3/0/0 | 4/2/0/0 |
+| S03_VARIANT_EXTENSION | 4/2/0/0 | 3/3/0/0 |
+| S04_BEHAVIOR_EXTENSION | 3/3/0/0 | 3/3/0/0 |
+| S05_LSP_PRECONDITIONS | 4/2/0/0 | 4/2/0/0 |
+| S06_LSP_POSTCONDITIONS | 6/0/0/0 | 6/0/0/0 |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | 3/3/0/0 | 3/3/0/0 |
+| S08_CONSUMER_INTERFACE | 6/0/0/0 | 6/0/0/0 |
+| S09_IMPLEMENTATION_INTERFACE | 5/1/0/0 | 5/1/0/0 |
+| S10_DEPENDENCY_INVERSION | 6/0/0/0 | 6/0/0/0 |
+
+### 1回目との差
+
+分類が変わったのは4件です。
+
+| sample | 1回目 | 2回目 |
+| --- | --- | --- |
+| `ts-test-f02-violation` | UNCERTAIN 0.640 | WARN 0.700 |
+| `ts-test-s02-violation` | UNCERTAIN 0.680 | WARN 0.700 |
+| `py-test-f05-violation` | WARN 0.890 | BLOCK 0.900 |
+| `py-test-s03-clean` | PASS 0.290 | UNCERTAIN 0.310 |
+
+`py-test-f05-violation`はどちらも正解です。対象ruleの確率の差は、全120 sampleで最大0.070（`rs-test-s08-violation`、`rs-test-s05-violation`）でした。dev 3回から求めた揺れ0.090を超えたsampleはありません。
+
+解釈: 同じ版の2回の差は、閾値の近くにあるsampleの分類の入れ替わりにとどまっています。`py-test-s03-clean`の変化は、前節で述べたS03のcleanがPASSの閾値0.3に近づいた傾向と同じです。testの揺れは、この2回の比較だけからの値です。
