@@ -2632,3 +2632,15 @@ Git ignore対象の自己監査の記録と`artifacts.json`も、その後に保
 - 自己監査のF06のWARN（0.820）が、F06の文面の変更によるものかどうかは切り分けていません。sourceも前節の自己監査から変わっています。
 - Jevでは、作業ツリーの差分に対するchange reviewが、予算判定によって送信前にERRORになります。このため、この作業の差分はchange reviewで評価していません。
 - 自己監査で、partitionをまたぐ717の依存関係を同時に評価したかどうかは未検証です。
+
+## 2026-10-17 全テストの実行コマンド
+
+今後の全テストは、`--parallel`と`--concurrent`を付けて実行します。
+
+```sh
+bun --no-env-file test --parallel --concurrent
+```
+
+`package.json`の`test` script、`README.md`、`README-ja.md`のコマンドも、この形に変更しました。`bun run test`を使う場合も、同じフラグで実行されます。
+
+これより前の節に記録した全テストの結果は、記録した時点のコマンドによるものです。過去の記録なので、変更していません。

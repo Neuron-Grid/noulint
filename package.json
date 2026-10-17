@@ -32,7 +32,7 @@
     "build": "bun --no-env-file scripts/build.ts",
     "build:release": "bun --no-env-file scripts/build.ts --all",
     "checksums": "bun --no-env-file scripts/checksums.ts",
-    "test": "bun --no-env-file test",
+    "test": "bun --no-env-file test --parallel --concurrent",
     "typecheck": "tsc --noEmit"
   }
 }

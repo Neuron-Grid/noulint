@@ -436,7 +436,7 @@ production adapterを使った限定API conformance確認を[証跡](docs/decisi
 ```zsh
 bun install --frozen-lockfile
 bun --no-env-file run typecheck
-bun --no-env-file test
+bun --no-env-file test --parallel --concurrent
 bun --no-env-file run build
 ```
 

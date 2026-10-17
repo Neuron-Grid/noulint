@@ -374,7 +374,7 @@ Maintainers need Bun 1.4 or newer. From a source checkout:
 ```zsh
 bun install --frozen-lockfile
 bun --no-env-file run typecheck
-bun --no-env-file test
+bun --no-env-file test --parallel --concurrent
 bun --no-env-file run build
 ```
 
