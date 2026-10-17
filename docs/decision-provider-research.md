@@ -1423,7 +1423,7 @@ criteriaの移動に合わせ、詳細評価のcandidate questionにも元のYES
 
 - F07: instructionsを「変換の間で値が暗黙・間接の経路を通るか」に絞りました。YES側で隠れた状態変更、呼出順に依存する伝達、ほかの間接経路を示し、NO側で明示されたデータ依存と局所的な実装を区別します。元の`difficult to trace`は、依存が明示されていても複雑で追跡しにくいフローを含み得ました。新しい文面はその場合を対象外にするため、この範囲ではruleの意味を狭めています。主観的な追跡の難しさを、コードから確認できる経路へ置き換えるための変更です。
 - S08: instructionsを「consumerが使わない操作・データ・capabilityを要求されるか」に絞りました。YES側は未使用のmemberも供給する必要がある依存、NO側は使う範囲に限られた依存です。`need`を`use`へ具体化し、既存の共通方針の`forced to depend on operations it does not use`に合わせました。特定の言語のinterface名や構文には依存しません。
-- S03: instructionsにはvariant別の条件分岐によるdispatchを残し、拡張可能な概念と既存dispatchの編集が必要であることをYES側へ、有限のprotocol・CLI grammar・status・input-state mappingなどの除外をNO側へ移しました。元のopen-ended familyと有限mappingの区別を維持します。共通方針の`scattered stable-consumer changes`も変更していないため、単一dispatch箇所だけの例を必ず検出するという保証はありません。
+- S03: instructionsにはvariant別の条件分岐によるdispatchを残し、拡張可能な概念と既存dispatchの編集が必要であることをYES側へ、有限のprotocol・CLI grammar・status・input-state mappingなどの除外をNO側へ移しました。元のopen-ended familyと有限mappingの区別を維持します。共通方針の`scattered stable-consumer changes`も変更していないため、単一dispatch箇所だけの例を必ず検出するという保証はありません。（後日の訂正）この第2案は、後で加えた採用条件3（cleanのUNCERTAINが増えない）を満たしません。共通方針の有限mappingの文は、その後共通方針から外してS03のcriteriaに統合しました。この文はS04にも当てはまる文面で、外した後にS04の確率が上がりました（「2026-10-17 TASK 5 フォローアップ（プロンプト修正）」節）。
 
 採用時点の対象ruleの変化は次のとおりです。確率差はいずれも観測した揺れを超えています。
 
@@ -1447,7 +1447,7 @@ F07の採用時、全体の見逃しは実測では1件から2件へ増えまし
 
 ### 24案の採否とfingerprint
 
-各セルは正解/UNCERTAIN/誤検出/見逃しの件数です。「判定用」は確率差0.100以内を比較対象と同じ評価として数え直した値で、API実測値とは区別します。
+各セルは正解/UNCERTAIN/誤検出/見逃しの件数です。「判定用」は確率差0.100以内を比較対象と同じ評価として数え直した値で、API実測値とは区別します。（後日の訂正）24案は、その後、揺れ0.090とcleanのUNCERTAINを含む3条件で判定し直しました。判定が変わったのは試行23だけで、不採用になります（「2026-10-17 TASK 5 フォローアップ（プロンプト修正）」節）。
 
 | 試行 | rule | 対象6件：基準 → 実測 → 判定用 | 全体120件：基準 → 実測 → 判定用 | 採否 |
 | ---: | --- | --- | --- | --- |
@@ -1823,7 +1823,7 @@ devの値は次のとおりです。各セルは正解/UNCERTAIN/誤検出/見�
 - 0.090は3回の測定で観測した最大値です。統計的な信頼区間ではなく、今後の最大変動幅も保証しません。
 - 変更前の版の2回で観測した最大差0.100（`rs-dev-f06-clean`、0.520と0.620）は、今回の0.090より大きい値です。版の違う測定を合わせると、観測した最大差は0.100です。0.090を使う判定は、前節の基準より狭い幅を「変化なし」とみなします。
 - dev 3回は同じ日の約75分の間に測りました。日をまたいだ揺れや、modelの更新による変化は含みません。
-- 前節の24案の採否は0.100で判定したものです。0.090で判定し直した場合の扱いは、次の作業に残します。
+- 前節の24案の採否は0.100で判定したものです。0.090で判定し直した場合の扱いは、次の作業に残します。（後日の訂正）判定し直した結果は「2026-10-17 TASK 5 フォローアップ（プロンプト修正）」節にあります。
 
 ### 実APIの使用量と保存した記録
 
@@ -1897,7 +1897,7 @@ question manifest hashは前節の自己監査と同じです。srcもHEAD（e62
 
 - change用の質問と詳細評価の質問の判定精度は、測っていません。新しいfingerprintで識別できるのは、質問の版だけです。自己監査も`--details`なしのproject reviewなので、詳細評価の質問は送っていません。
 - 揺れ0.090は、現行版のdev 3回（同じ日の約75分）から求めた最大差です。testの揺れは測っていません。testの比較は、各版1回の測定です。（後日の訂正）現行版のtestは2回になり、2回の差は最大0.070でした。変更前の`078ec654…`と2026-10-16 baselineのtestは、各1回のままです（「2026-10-17 test splitの手動実行（現行版2回目）」節）。
-- 前節の24案の採否を0.090で判定し直す作業は、次の作業に残します。
+- 前節の24案の採否を0.090で判定し直す作業は、次の作業に残します。（後日の訂正）この作業は「2026-10-17 TASK 5 フォローアップ（プロンプト修正）」節で行いました。
 - 変更前のtestは、`0edf45b`を展開したものに、この作業のハーネス2ファイルを入れて測りました。確認したのは、`promptFingerprint`が`078ec654…`であることと、送信なしの`plan`の本文byte数が元のハーネスと一致することです。
 - partitionを使う場合の評価方針の文、`staged`レビューのtaskに入る名前、候補位置の作り方は、どのfingerprintにも含まれません。これらが変わっても、記録のfingerprintは変わりません。
 - Jevでは、作業ツリーの差分に対するchange reviewが、予算判定によって送信前にERRORになります。このため、この作業の差分はchange reviewで評価していません。
@@ -1977,3 +1977,658 @@ bun --no-env-file scripts/eval-prompt-quality.ts summarize --split test "eval/pr
 `py-test-f05-violation`はどちらも正解です。対象ruleの確率の差は、全120 sampleで最大0.070（`rs-test-s08-violation`、`rs-test-s05-violation`）でした。dev 3回から求めた揺れ0.090を超えたsampleはありません。
 
 解釈: 同じ版の2回の差は、閾値の近くにあるsampleの分類の入れ替わりにとどまっています。`py-test-s03-clean`の変化は、前節で述べたS03のcleanがPASSの閾値0.3に近づいた傾向と同じです。testの揺れは、この2回の比較だけからの値です。
+
+## 2026-10-17 TASK 5 フォローアップ（プロンプト修正）
+
+TASK 5の後のレビューで、2つの指摘を受けました。指摘2は、cleanのUNCERTAINが増えたのに、採用条件が誤検出と見逃しだけを見ていた点です。指摘4は、不採用の17 ruleに主観語が残っている点と、共通方針に残るS03向けの文が新しいS03のcriteriaと重なる点です。この節では、採用条件を加えてTASK 5の24案を判定し直し、評価プロンプトを修正した結果を記録します。
+
+比較の起点は現行版（`22ce7a37…`）です。devの値には、前節の追加測定2回（どちらも106/14/0/0）を使いました。閾値0.3/0.7/0.9、aggregation、partition、MECE検証、provider adapter、評価データセット、`.noulint.json`、Git ignore設定は変更していません。関数型10 rule・SOLID 10 ruleの構成も、rule IDと順序も変えていません。
+
+- 指摘2: 採用条件に条件3（cleanのUNCERTAINが比較対象より増えない）を加えました。TASK 5の24案は、保存済みの記録だけで判定し直しました。判定が変わったのは試行23（S03の第2案）だけで、採用から不採用になりました。条件に反したsampleは`py-dev-s03-clean`（PASS 0.060→UNCERTAIN 0.380）です。採用済みのF07とS08は3条件を満たします。
+- 指摘2・4: 共通方針から有限mappingの文を外し、S03のcriteriaに統合しました（試行1）。現行版のdev 2回のどちらと比べても3条件を満たしたので、採用しました。devのS03のclean 3件はすべてPASSになりました。
+- 指摘4: 17 ruleの主観語を確認しました。11 ruleで置き換え案を作り、1案ずつ測りました。採用したのはF06の1案だけです。残る10案は不採用とし、文面を戻しました。10案のうち7案は、比較対象で対象ruleがすでに6/0/0/0だったため、条件1を満たし得ませんでした。主観語がない4 ruleと、主観語がruleの意味を表す2 ruleには、案を作っていません。
+- 最終版（project fingerprint `3a7a13cd…`）のdevは、2回で107/13/0/0と109/11/0/0でした。現行版の追加測定は2回とも106/14/0/0です。cleanは2回とも59/1/0/0でした（現行版は57/3/0/0）。
+- 最終版のtest（1回）は100/20/0/0でした。同じ基準の変更前（`078ec654…`）は89/27/0/4、現行版の2回は96/24/0/0と97/23/0/0です。testのcleanは58/2/0/0で、変更前・現行版1回目と同じ件数です。
+- 共通方針から外した文は、open/closed違反一般についての文で、S04にも当てはまっていました。外した後、S04の確率が全体に上がりました。testでは`rs-test-s04-clean`がUNCERTAIN 0.310になりました。この分析はtestの後に行ったため、プロンプトは変えていません（「S04の確率の変化（testの後に確認）」）。
+- 試行1の採用は、揺れの幅0.090に依存しています。0.100以上で数え直すと、現行版の追加2との比較で条件1を満たしません。最終版のdev 3回の最大差は0.110でした。
+- 評価ハーネスの全1,800応答で、報告modelは`jev-1.13.0`でした。
+- typecheck、Biome、全テスト、buildは成功しました。Noulintの自己監査（Jev）はexit code 0で終わり、certificateの独立検証は`verified`、`--replan`は`planHash reproduced`でした。自己監査の判定はPASS 3、UNCERTAIN 16、WARN 1（F06）です。作業ツリーの差分に対するchange reviewは、Jevの予算判定により送信前にERRORになりました。
+
+### 採用条件の追加と24案の再判定（指摘2）
+
+#### 以前の前提
+
+TASK 5の採用条件は次の2つでした。どちらも、確率差0.100以内のsampleを「変化なし」として数えます。
+
+1. 対象ruleの正解が増える、または正解が同じでUNCERTAINが減る。
+2. dev全体で、誤検出と見逃しが比較対象より増えない。
+
+cleanのUNCERTAINは、条件に入っていませんでした。そのため、S03の第2案（試行23）は採用されました。この案では、devのcleanが59/1/0/0から57/3/0/0に変わり、`py-dev-s03-clean`もPASS 0.060からUNCERTAIN 0.380に上がっていました。
+
+#### 判断を変えた根拠
+
+2つの条件に、次の条件3を加えました。
+
+3. 確率差が揺れの範囲内のsampleを変化なしとして数えたとき、cleanのUNCERTAINが比較対象より増えない。
+
+揺れの範囲は、3条件とも前節で求めた0.090です。条件3の「clean」はdev全体のclean 60件を指します。対象ruleのclean 3件だけで数えても、24案の判定は同じでした。
+
+TASK 5の24案は、保存済みの測定記録だけで判定し直しました。再測定はしていません。比較対象は、TASK 5で各案を判定したときと同じ記録です（`2026-10-17-jev-simplification-sequence.json`の`referencePath`）。
+
+まず揺れ0.100と2条件で計算し、24案すべてでTASK 5の集計値（実測、判定用、比較対象）と採否が再現されることを確かめました。そのうえで、0.090と3条件で判定しました。確率は0.001単位の整数に直して比べています。
+
+各セルは正解/UNCERTAIN/誤検出/見逃しの件数です。「判定用」は、確率差0.090以内のsampleを比較対象と同じ評価として数え直した値です。条件の列は、条件1・2・3を満たすものを○、満たさないものを×で示します。
+
+| 試行 | rule | 対象6件：基準 → 実測 → 判定用 | 全体120件：基準 → 実測 → 判定用 | clean 60件：基準 → 実測 → 判定用 | 条件1・2・3 | TASK 5の採否 → 再判定 |
+| ---: | --- | --- | --- | --- | --- | --- |
+| 1 | S03 | 3/1/0/2 → 3/1/0/2 → 3/1/0/2 | 100/16/0/4 → 99/18/0/3 → 99/17/0/4 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 2 | S04 | 3/2/0/1 → 3/3/0/0 → 3/3/0/0 | 100/16/0/4 → 100/17/0/3 → 100/17/0/3 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 3 | S08 | 3/2/0/1 → 6/0/0/0 → 6/0/0/0 | 100/16/0/4 → 102/17/0/1 → 103/14/0/3 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | ○・○・○ | 採用 → 採用 |
+| 4 | F02 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 102/17/0/1 → 103/16/0/1 → 102/17/0/1 | 58/2/0/0 → 59/1/0/0 → 58/2/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 5 | F07 | 3/3/0/0 → 6/0/0/0 → 6/0/0/0 | 102/17/0/1 → 106/12/0/2 → 105/14/0/1 | 58/2/0/0 → 59/1/0/0 → 58/2/0/0 | ○・○・○ | 採用 → 採用 |
+| 6 | F09 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 106/12/0/2 → 106/12/0/2 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 7 | F06 | 5/1/0/0 → 5/1/0/0 → 5/1/0/0 | 106/12/0/2 → 106/12/0/2 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 8 | F08 | 5/1/0/0 → 5/1/0/0 → 5/1/0/0 | 106/12/0/2 → 105/14/0/1 → 106/12/0/2 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 9 | F01 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 107/10/0/3 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 10 | F03 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 104/14/0/2 → 105/13/0/2 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 11 | F04 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 105/14/0/1 → 106/12/0/2 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 12 | F05 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/11/0/3 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 13 | F10 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/11/0/3 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 14 | S01 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 105/14/0/1 → 106/12/0/2 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 15 | S02 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/12/0/2 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 16 | S05 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/12/0/2 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 17 | S06 | 6/0/0/0 → 2/4/0/0 → 2/4/0/0 | 106/12/0/2 → 102/16/0/2 → 102/16/0/2 | 59/1/0/0 → 55/5/0/0 → 56/4/0/0 | ×・○・× | 不採用 → 不採用 |
+| 18 | S07 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 107/10/0/3 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 19 | S09 | 6/0/0/0 → 4/2/0/0 → 4/2/0/0 | 106/12/0/2 → 104/14/0/2 → 104/14/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 20 | S10 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 106/12/0/2 → 106/13/0/1 → 106/12/0/2 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 21 | F02 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 106/12/0/2 → 105/13/0/2 → 106/12/0/2 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 22 | F09 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 106/12/0/2 → 105/13/0/2 → 106/12/0/2 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | ×・○・○ | 不採用 → 不採用 |
+| 23 | S03 | 3/1/0/2 → 4/2/0/0 → 4/2/0/0 | 106/12/0/2 → 107/13/0/0 → 107/13/0/0 | 59/1/0/0 → 57/3/0/0 → 58/2/0/0 | ○・○・× | 採用 → 不採用 |
+| 24 | S04 | 3/3/0/0 → 3/2/0/1 → 3/2/0/1 | 107/13/0/0 → 105/14/0/1 → 107/12/0/1 | 57/3/0/0 → 56/4/0/0 → 57/3/0/0 | ○・×・○ | 不採用 → 不採用 |
+
+判定が変わったのは試行23（S03の第2案）だけです。条件3を満たさず、採用から不採用に変わりました。ほかの23案の判定は変わりません。揺れの幅を0.100から0.090に変えたことで判定用の値が変わったのは、試行1の全体（100/16/0/4→99/17/0/4）だけです。試行1の採否は変わりません。参考として、揺れの幅を0.100と0.110にしても計算しました。どちらの幅でも、3条件を満たすのは試行3と試行5だけです。
+
+試行23で条件3に反したsampleは`py-dev-s03-clean`です。比較対象ではPASS 0.060でしたが、UNCERTAIN 0.380に上がりました（+0.320）。`ts-dev-s03-clean`（0.050→0.290、+0.240）と`rs-dev-s03-clean`（0.050→0.280、+0.230）も揺れを超えて上がりましたが、PASSのままなので件数は変わりません。試行17（S06の第1案）も条件3に反します（`ts-dev-s06-clean`、`py-dev-s06-clean`、`rs-dev-s06-clean`）が、TASK 5でも不採用でした。
+
+#### 現在の判断
+
+- 採用済みのF07（試行5）とS08（試行3）は、3条件をすべて満たします。この2 ruleの文面は変えません。
+- 採用済みのS03（試行23）は、条件3を満たしません。現行版にはこのS03の文面が入っているため、次項以降でS03を扱いました。
+- この節で作った案は、1案ずつdev全120件で測り、3条件で採否を決めました。採用した案の測定を次の比較対象にしました。不採用の案は、採用済みのファイルへ正確に戻しました。
+
+### S03のcleanの確率が上がった原因（指摘2）
+
+S03の文面は、次の3版を測っています。いずれもproject用の文面です。
+
+| 版 | instructions | criteria（ruleごとの部分） | 共通方針の有限mappingの文 |
+| --- | --- | --- | --- |
+| 元の版（`078ec654…`、`49911298…`） | `create or expand conditional branches, type checks, multi-way branches such as switch, match, or case constructs, or equivalent dispatch logic over an open-ended family that must repeatedly be modified whenever another variant of the same concept is introduced? Do not count a finite protocol, CLI grammar, status mapping, or input-state distinction.` | なし | あり |
+| TASK 5の第2案（試行23、現行版`22ce7a37…`） | `encode variant-specific behavior in existing conditional dispatch?` | YES: `The code enumerates concrete variants in conditionals, type checks, or equivalent dispatch for a concept that permits additional variants. Supporting a new variant requires editing that existing logic.` NO: `The concept is closed, such as a finite protocol, CLI grammar, status set, or input-state mapping, or adding a variant does not require edits to existing dispatch logic.` | あり |
+| この節の案2-A（後述の試行1） | 第2案と同じ | 後述 | なし |
+
+共通方針の有限mappingの文は、`Finite exhaustive mappings for statuses, protocols, release targets, or CLI grammar are not open/closed violations merely because adding a variant updates the mapping; require evidence of an open-ended family with scattered stable-consumer changes.`です（変更前の`src/review/state.ts:34`）。
+
+devのS03の確率は次のとおりです。右の2列は、S03以外のruleの114 sampleでのS03の確率です。これらのsampleはS03について採点していないため、誤検出とは数えません。文面がS03以外のコードにどの程度反応するかを見るために使います。
+
+| 測定 | ts clean | py clean | rs clean | ts violation | py violation | rs violation | S03以外の平均 | S03以外で0.3超 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 元の版、保存済み（`078ec654…`） | 0.050 | 0.050 | 0.050 | 0.240 | 0.260 | 0.450 | 0.060 | 0/114 |
+| 元の版、再測定（`078ec654…`） | 0.050 | 0.060 | 0.050 | 0.210 | 0.290 | 0.410 | 0.060 | 0/114 |
+| 試行23の比較対象（試行5、`49911298…`） | 0.050 | 0.060 | 0.050 | 0.230 | 0.290 | 0.410 | 0.061 | 0/114 |
+| 第2案、試行23（`22ce7a37…`） | 0.290 | 0.380 | 0.280 | 0.620 | 0.760 | 0.770 | 0.160 | 17/114 |
+| 第2案、追加1（`22ce7a37…`） | 0.290 | 0.370 | 0.330 | 0.660 | 0.750 | 0.780 | 0.159 | 16/114 |
+| 第2案、追加2（`22ce7a37…`） | 0.290 | 0.350 | 0.300 | 0.650 | 0.720 | 0.790 | 0.160 | 18/114 |
+
+事実:
+
+- 第2案では、S03のclean 3件が+0.230〜+0.320、violation 3件が+0.360〜+0.470上がりました。cleanだけが上がったのではなく、S03の確率が全体に上がっています。
+- S03以外のsampleでも、S03の確率の平均は0.061から0.160に上がりました。0.3を超えるsampleは、0件から16〜18件になりました。最大は`rs-dev-f09-clean`の0.110→0.710（試行23）です。
+- S03のcleanは、閉じた4つの注文状態を表示名に写すmappingと、状態を使う2つの判定関数です。dev manifestの`boundary`は`finite-status-mapping`です。
+
+原因の解釈（criteriaの文面と上の確率からの推定です。文面の一部だけを変えて切り分ける測定はしていません）:
+
+1. 第2案のinstructionsは、「既存の条件分岐のdispatchにvariant別の振る舞いを書いているか」だけを問います。open-ended familyという条件と有限mappingの除外は、criteriaに移りました。cleanの状態mappingも、文字どおりにはこのinstructionsに当てはまります。S03以外のsampleでも確率が上がったことは、この文面が条件分岐を含むコード全般に反応しやすくなったことと合います。
+2. YES側の`a concept that permits additional variants`は、有限の状態集合を除外しません。状態集合にも後から状態を加えられ、そのときはmappingの編集が必要になるためです。cleanはYES側の`Supporting a new variant requires editing that existing logic`も満たします。一方で、NO側は`status set`を閉じた概念の例に挙げています。cleanはYES側とNO側の両方に部分的に当てはまります。0.28〜0.38という中間の確率は、このことと合います。
+3. 共通方針の文は、「open-ended familyで、安定したconsumerの変更が散らばる」ことを求めます。第2案のcriteriaは、既存dispatchの編集だけを求めます。dispatchが1か所だけのコードでは、2つの基準の結論が食い違うことがあります。
+
+### 有限mappingの文をS03のcriteriaに統合する案（試行1、指摘2・4）
+
+#### 以前の前提
+
+TASK 5では共通の`evaluation_policy`を変えず、S03の境界をcriteriaに移しました。その結果、S03の境界は2か所に書かれていました。
+
+- 共通方針（`src/review/state.ts`）: 有限mappingはopen/closed違反ではない。open-ended familyで、安定したconsumerの変更が散らばることを求める。
+- S03のcriteria: 既存dispatchの編集が必要なら違反。
+
+この作業では指摘4に従い、共通方針のこの文をS03専用の文として扱いました。
+
+#### 判断を変えた根拠
+
+共通方針からこの文を外し、S03のcriteriaに統合する案2-Aを作りました。instructionsは変えていません。境界は、YES側とNO側で同じ1つの基準にしました。
+
+- YES: open-ended familyの具体的なvariantを、条件分岐などで列挙している。variantを追加すると、既存dispatchの編集が必要になる。
+- NO: 既存dispatchの編集が不要である。または、有限集合に対する網羅的なmappingである。有限mappingは、要素を追加するときにmappingを更新するとしても、open-ended familyではない。
+
+前項の原因2に合わせ、YES側の`a concept that permits additional variants`を`an open-ended family`に置き換えました。共通方針の`release targets`は、NO側の例に移しました。共通方針の`scattered stable-consumer changes`は統合していません。指定された境界（有限mappingは対象外、既存dispatchの編集が必要）とは別の、2つ目の基準になるためです。
+
+| 項目 | 変更前（`22ce7a37…`） | 2-A |
+| --- | --- | --- |
+| 共通方針の有限mappingの文 | あり | 削除 |
+| criteria YES | `The code enumerates concrete variants in conditionals, type checks, or equivalent dispatch for a concept that permits additional variants. Supporting a new variant requires editing that existing logic.` | `The code enumerates concrete variants of an open-ended family in conditionals, type checks, or equivalent dispatch, so supporting another variant requires editing that existing dispatch logic.` |
+| criteria NO | `The concept is closed, such as a finite protocol, CLI grammar, status set, or input-state mapping, or adding a variant does not require edits to existing dispatch logic.` | `Supporting another variant requires no edits to existing dispatch logic, or the dispatch is an exhaustive mapping over a finite set such as a protocol, CLI grammar, status set, release targets, or input-state distinction; such a mapping is not an open-ended family even when adding a member updates it.` |
+
+criteriaは、change用とproject用で共通です。送信前のJSONを比べ、次の2点を確認しました。
+
+- change用・project用・両modeの詳細評価で、変わった質問はS03だけである。
+- stateの差は、共通方針の1文の削除だけである。
+
+共通方針は全ruleの評価に入るため、dev全120件で判断しました。
+
+比較対象は、現行版の追加測定2回（追加1・追加2）です。2回それぞれに対して3条件を判定し、両方で満たす場合だけ採用としました。
+
+| 比較対象 | 対象6件：基準 → 実測 → 判定用 | 全体120件：基準 → 実測 → 判定用 | clean 60件：基準 → 実測 → 判定用 | 条件1・2・3 |
+| --- | --- | --- | --- | --- |
+| 追加1 | 3/3/0/0 → 5/1/0/0 → 5/1/0/0 | 106/14/0/0 → 107/13/0/0 → 108/12/0/0 | 57/3/0/0 → 58/2/0/0 → 59/1/0/0 | ○・○・○ |
+| 追加2 | 4/2/0/0 → 5/1/0/0 → 5/1/0/0 | 106/14/0/0 → 107/13/0/0 → 107/13/0/0 | 57/3/0/0 → 58/2/0/0 → 58/2/0/0 | ○・○・○ |
+
+S03のsampleの確率は次のとおりです。
+
+| sample | 追加1 | 追加2 | 2-A |
+| --- | --- | --- | --- |
+| `ts-dev-s03-clean` | PASS 0.290 | PASS 0.290 | PASS 0.180 |
+| `py-dev-s03-clean` | UNCERTAIN 0.370 | UNCERTAIN 0.350 | PASS 0.250 |
+| `rs-dev-s03-clean` | UNCERTAIN 0.330 | PASS 0.300 | PASS 0.160 |
+| `ts-dev-s03-violation` | UNCERTAIN 0.660 | UNCERTAIN 0.650 | UNCERTAIN 0.620 |
+| `py-dev-s03-violation` | WARN 0.750 | WARN 0.720 | WARN 0.710 |
+| `rs-dev-s03-violation` | WARN 0.780 | WARN 0.790 | WARN 0.830 |
+
+S03以外の114 sampleでのS03の確率は、平均が0.159・0.160から0.134に下がりました。0.3を超えるsampleは、16・18件から14件になりました。ただし、元の版（0.060、0件）よりは高いままです。
+
+揺れの0.090を超えて変わったのは、S03のclean 3件と、S04のviolation 3件です。S04のviolationは`ts-dev-s04-violation`が0.430・0.400→0.670、`py-dev-s04-violation`が0.310・0.370→0.540、`rs-dev-s04-violation`が0.470・0.450→0.660で、3件ともUNCERTAINのままです。追加1との比較では、`rs-dev-s06-violation`（WARN 0.810→0.700）も揺れを超えましたが、WARNのままです。
+
+#### 現在の判断
+
+2-Aを採用しました（project fingerprint `4ebdd281a38c387c876b83e3b0fe683f0b117e0449ef208e0478b7957d18a8f0`、change `08e1a0838ac9334ccf82ebdce077de85db37bd4b4cb2188f2b0fba78651e07c3`、detail `524dac85bba6520cc3b3e7d70bf9297bae316ace1ef0dd610f699b18a54749a9`）。この測定を、次の試行の比較対象にしました。
+
+- devのS03のclean 3件は、すべてPASSになりました。cleanのUNCERTAINは3件から2件に減りました。残る2件は、F06のcleanです（`py-dev-f06-clean` 0.320、`rs-dev-f06-clean` 0.570）。
+- S03の境界は、S03のcriteriaだけに書かれています。共通方針と食い違う基準は残っていません。
+- 解釈: S03以外のsampleでのS03の確率は、元の版より高いままです。前項の原因1（instructionsが条件分岐全般に当てはまる）を、この案では変えていないためと考えられます。instructionsの変更は、今回の範囲に含めていません。
+- `py-dev-s03-violation`の0.710は、WARNの閾値0.7に近い値です。
+- 共通方針の文を外したので、`test/review-request-payload.test.ts`の`sharedPolicy`からも同じ1文を削除しました。このtestは、方針の全文を期待値に持っています。
+- 採否を決めた時点では、外した文がS04にも当てはまることを考えていませんでした。S04のviolation 3件が上がったことは上に記録しましたが、S04の件数は変わっていません。S04への影響は、後述の「S04の確率の変化（testの後に確認）」にまとめました。
+- この採用は、揺れの幅0.090に依存しています（「測定結果の解釈と制限」）。
+
+### 主観語の置き換え（指摘4）
+
+#### 以前の前提
+
+TASK 5の不採用案（`candidates-initial.json`、`candidates-v2.json`）は、3つの変更を同時に行っていました。instructionsの書き換え、境界のcriteriaへの移動、主観語の置き換えです。24案のどれもが、instructionsを書き直し、ruleごとのYES/NOのcriteriaを加えたものでした。不採用になった17 ruleには、`reasonably`、`unnecessarily`、`appropriate`、`meaningful`、`difficult`などが残っていました。
+
+#### 判断を変えた根拠
+
+S03の採否を決めた後に、17 ruleの文面を1語ずつ確認しました。今回は主観語の置き換えだけに限りました。質問の構造（1つのinstructions、criteriaの有無、文の順序、除外文）は変えていません。置き換えた語句は、change用とproject用の同じ行で同じにしました。
+
+今回の案は、元のinstructionsの文と除外文を残し、該当語句だけを置き換えたものです。criteriaは加えていないので、TASK 5の不採用案と同じ変更ではありません。ただし、置き換え後の語句には、TASK 5の案のinstructionsに近い表現もあります（例: F06の第1案の`acquire nondeterministic inputs internally`）。
+
+| rule | 確認した語句 | 対応 | 理由 |
+| --- | --- | --- | --- |
+| F01 | `not reasonably necessary` | 置き換え案 | 共有が必要かどうかを、値を明示的に渡せるかで表しました。 |
+| F02 | `narrowest`、`reasonably required` | 置き換え案 | 状態を読み書きする関数・objectの外へ出るかで表しました。 |
+| F03 | `unnecessarily`、`could reasonably remain independent` | 置き換え案 | 計算の結果が引数で渡せる値だけで決まるかで表しました。 |
+| F04 | `hidden`、`surprising`、`difficult to identify`、`difficult to control` | 置き換え案 | 名前と宣言されたsignatureが副作用を示すか、呼び出し側が有効化・無効化・置き換えできるかで表しました。 |
+| F05 | `hidden`、`implicit` | 案なし | 主観語はありません。`hidden`と`implicit`は、同じ文の`instead of making that dependency explicit`で定義されています。 |
+| F06 | `could reasonably be supplied explicitly` | 置き換え案 | logicが自分で読むか、parameterや注入された依存として受け取るかで表しました。 |
+| F08 | `would reasonably provide clearer and simpler data flow` | 維持 | より明瞭で単純なdata flowという便益が、このruleの意味そのものです。局所的なaccumulatorなどの境界は、共通方針の別の文が定めています。 |
+| F09 | `meaningful`、`monolithic`（置き換え）、`coherent`、`would reasonably improve clarity, testability, or reuse`（維持） | 置き換え案 | `meaningful`と`monolithic`は、入出力の値が異なる複数の変換と、1つの手続きで表しました。合成の便益と、責務の範囲を示す`coherent`は、ruleの意味として残しました。 |
+| F10 | `could reasonably be represented explicitly`（置き換え）、`expected and recoverable`（維持） | 置き換え案 | 失敗を確認・回復する呼び出し側が、戻り値やその宣言された型から失敗を読めるかで表しました。予期された回復可能な失敗という対象は、ruleの意味として残しました。 |
+| S01 | `closely related operations over the same concern` | 維持 | 同じ関心事への凝集は、単一責任の原則の意味そのものです。「同じdataを読み書きする」などの代理条件にすると、同じdataを読む無関係な責務の集まりを凝集とみなすおそれがあります。 |
+| S02 | なし | 案なし | `distinct responsibilities`は`different reasons to change`で定義されています。 |
+| S04 | `appropriate`、`could reasonably allow`（置き換え）、`established`、`stable`（維持） | 置き換え案 | 実装をparameterやinterface・trait・protocolなどの抽象を通して渡せば変更せずに追加できるかで表しました。既存の振る舞いと安定したconsumerは、開放閉鎖の原則で修正しない対象を表すため残しました。 |
+| S05 | なし | 案なし | 主観語はありません。 |
+| S06 | なし | 案なし | 主観語はありません。 |
+| S07 | `reasonable` | 置き換え案 | 抽象のdocumentation、宣言された契約、操作名が定める期待として表しました。 |
+| S09 | `irrelevant`、`meaningless`、`inappropriate` | 置き換え案 | 抽象の契約どおりに実行できず、拒否・未実装・仮の結果しか返せないかで表しました。 |
+| S10 | `appropriate`、`reasonably`、`meaningful` | 置き換え案 | 抽象へ依存すればpolicyを編集せずに別の実装を使えるかで表しました。 |
+
+主観語がない4 rule（F05・S02・S05・S06）には、案を作っていません。ruleの意味そのものを表す語だけが残る2 rule（F08・S01）も同様です。残る11 ruleで、1案ずつ作りました。
+
+#### 各案の文面
+
+置き換えた語句は、change用とproject用で同じです。change用の文は、主語が`the supplied change`になる点だけが異なります。
+
+| 試行 | rule | 置き換え前 | 置き換え後 |
+| ---: | --- | --- | --- |
+| 2 | F02 | `beyond the narrowest scope reasonably required for the operation?` | `beyond the function or object that reads and updates it?` |
+| 3 | F06 | `non-deterministic input that could reasonably be supplied explicitly?` | `non-deterministic input that it reads itself instead of receiving it as a parameter or injected dependency?` |
+| 4 | F09 | `couple multiple meaningful data transformations into a monolithic procedure where` | `couple multiple data transformations with different input and output values into one procedure where` |
+| 5 | S04 | `core logic where an appropriate extension boundary could reasonably allow the new behavior to be added without those modifications?` | `core logic where passing the implementation through a parameter or an abstraction such as an interface, trait, or protocol would allow the new behavior to be added without those modifications?` |
+| 6 | F01 | `or execution contexts when that sharing is not reasonably necessary?` | `or execution contexts when those parts could pass the values explicitly instead of sharing one mutable instance?` |
+| 7 | F03 | `unnecessarily mix` … `mutation with computation that could reasonably remain independent of those effects?` | `mix` … `mutation with computation whose result depends only on values that could be passed to it as arguments?` |
+| 8 | F04 | `in locations where those effects are hidden, surprising, difficult to identify, or difficult to control from the calling code?` | `in locations where the operation's name and declared signature do not indicate those effects, or where the calling code cannot enable, disable, or replace them?` |
+| 9 | F10 | `where the failure could reasonably be represented explicitly in the return value or its declared type?` | `when callers that check for or recover from the failure could instead read it from the return value or its declared type?` |
+| 10 | S07 | `invariants or reasonable behavioral expectations established by the abstraction it implements?` | `invariants or behavioral expectations established by the documentation, declared contract, or operation names of the abstraction it implements?` |
+| 11 | S09 | `other capabilities, that are irrelevant, unsupported, meaningless, or inappropriate for that implementation?` | `other capabilities, that it cannot perform consistently with that abstraction's contract, so it can only reject them, leave them unimplemented, or return placeholder results?` |
+| 12 | S10 | `that policy, where introducing or using an appropriate abstraction would reasonably reduce meaningful structural coupling?` | `that policy, where depending on an abstraction instead would let the policy use another implementation without editing the policy?` |
+
+各案では、送信前のJSONを採用済みの版と比べ、次の2点を確かめました。
+
+- change用・project用・両modeの詳細評価で、変わった質問は対象ruleだけである。
+- source以外のstateは変わらない。
+
+不採用の案は、採用済みの`src/review/rules.ts`をbyte単位で戻しました。3種類のfingerprintとruleごとのhashが採用済みの版と一致することを確かめてから、次の案へ進みました。予定のrequest数と本文byte数は、すべての案で送信なしの`plan`と一致しました。
+
+#### 各案の結果
+
+各セルは正解/UNCERTAIN/誤検出/見逃しの件数です。「判定用」は、確率差0.090以内のsampleを比較対象と同じ評価として数え直した値です。
+
+- 比較対象の「追加1」「追加2」は、現行版のdevの追加測定です。
+- 「試行1」「試行3」は、この節で採用した案の測定です。
+- 試行1はS03の案2-Aです。2つの比較対象の両方で3条件を満たす場合だけ、採用としました。
+
+| 試行 | rule | 比較対象 | 対象6件：基準 → 実測 → 判定用 | 全体120件：基準 → 実測 → 判定用 | clean 60件：基準 → 実測 → 判定用 | violation 60件：基準 → 実測 → 判定用 | 条件1・2・3 | 採否 |
+| ---: | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | S03 | 追加1 | 3/3/0/0 → 5/1/0/0 → 5/1/0/0 | 106/14/0/0 → 107/13/0/0 → 108/12/0/0 | 57/3/0/0 → 58/2/0/0 → 59/1/0/0 | 49/11/0/0 → 49/11/0/0 → 49/11/0/0 | ○・○・○ | 採用 |
+| 1 | S03 | 追加2 | 4/2/0/0 → 5/1/0/0 → 5/1/0/0 | 106/14/0/0 → 107/13/0/0 → 107/13/0/0 | 57/3/0/0 → 58/2/0/0 → 58/2/0/0 | 49/11/0/0 → 49/11/0/0 → 49/11/0/0 | ○・○・○ | 採用 |
+| 2 | F02 | 試行1 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 107/13/0/0 → 108/12/0/0 → 107/13/0/0 | 58/2/0/0 → 59/1/0/0 → 58/2/0/0 | 49/11/0/0 → 49/11/0/0 → 49/11/0/0 | ×・○・○ | 不採用 |
+| 3 | F06 | 試行1 | 4/2/0/0 → 5/1/0/0 → 5/1/0/0 | 107/13/0/0 → 108/12/0/0 → 108/12/0/0 | 58/2/0/0 → 59/1/0/0 → 59/1/0/0 | 49/11/0/0 → 49/11/0/0 → 49/11/0/0 | ○・○・○ | 採用 |
+| 4 | F09 | 試行3 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 108/12/0/0 → 108/12/0/0 → 108/12/0/0 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | 49/11/0/0 → 49/11/0/0 → 49/11/0/0 | ×・○・○ | 不採用 |
+| 5 | S04 | 試行3 | 3/3/0/0 → 3/3/0/0 → 3/3/0/0 | 108/12/0/0 → 108/12/0/0 → 108/12/0/0 | 59/1/0/0 → 58/2/0/0 → 59/1/0/0 | 49/11/0/0 → 50/10/0/0 → 49/11/0/0 | ×・○・○ | 不採用 |
+| 6 | F01 | 試行3 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 108/12/0/0 → 106/14/0/0 → 108/12/0/0 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | 49/11/0/0 → 47/13/0/0 → 49/11/0/0 | ×・○・○ | 不採用 |
+| 7 | F03 | 試行3 | 6/0/0/0 → 4/2/0/0 → 4/2/0/0 | 108/12/0/0 → 105/15/0/0 → 106/14/0/0 | 59/1/0/0 → 57/3/0/0 → 57/3/0/0 | 49/11/0/0 → 48/12/0/0 → 49/11/0/0 | ×・○・× | 不採用 |
+| 8 | F04 | 試行3 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 108/12/0/0 → 109/11/0/0 → 107/13/0/0 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | 49/11/0/0 → 50/10/0/0 → 48/12/0/0 | ×・○・○ | 不採用 |
+| 9 | F10 | 試行3 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 108/12/0/0 → 108/12/0/0 → 108/12/0/0 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | 49/11/0/0 → 49/11/0/0 → 49/11/0/0 | ×・○・○ | 不採用 |
+| 10 | S07 | 試行3 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 108/12/0/0 → 107/13/0/0 → 108/12/0/0 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | 49/11/0/0 → 48/12/0/0 → 49/11/0/0 | ×・○・○ | 不採用 |
+| 11 | S09 | 試行3 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 108/12/0/0 → 107/13/0/0 → 108/12/0/0 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | 49/11/0/0 → 48/12/0/0 → 49/11/0/0 | ×・○・○ | 不採用 |
+| 12 | S10 | 試行3 | 6/0/0/0 → 6/0/0/0 → 6/0/0/0 | 108/12/0/0 → 109/11/0/0 → 108/12/0/0 | 59/1/0/0 → 59/1/0/0 → 59/1/0/0 | 49/11/0/0 → 50/10/0/0 → 49/11/0/0 | ×・○・○ | 不採用 |
+
+3条件を満たしたのは、試行1（S03）と試行3（F06）です。
+
+試行3では、対象6件が4/2/0/0から5/1/0/0になりました。`py-dev-f06-clean`がUNCERTAIN 0.320からPASS 0.140に変わったため、cleanのUNCERTAINも2件から1件に減りました。`rs-dev-f06-clean`はUNCERTAIN 0.570から0.590で、揺れの範囲内です。
+
+不採用の10案は次のとおりです。
+
+- F02（試行2）・F09（試行4）・S04（試行5）: 比較対象は3/3/0/0で、件数は変わりませんでした。F02では、violation 2件が揺れを超えて上がりました（`py-dev-f02-violation` 0.410→0.550、`rs-dev-f02-violation` 0.430→0.540）が、UNCERTAINのままです。S04では、`ts-dev-s04-violation`が0.650から0.510に下がりました。
+- F03（試行7）: 対象6件が6/0/0/0から4/2/0/0に悪化し、条件3も満たしません。`ts-dev-f03-clean`（0.170→0.370）と`rs-dev-f03-clean`（0.130→0.310）が、UNCERTAINになりました。
+- F01・F04・F10・S07・S09・S10（試行6・8〜12）: 対象6件は6/0/0/0のままでした。比較対象がすでに6/0/0/0なので、条件1（正解が増える、または正解が同じでUNCERTAINが減る）は満たせません。F04（試行8）では、判定用の全体が108/12/0/0から107/13/0/0になりました（`rs-dev-s06-violation` WARN 0.800→UNCERTAIN 0.690）。
+
+各試行の3種類のfingerprintは次のとおりです。測定記録のfingerprintは、12案すべてで、送信前に計算した値と一致しました。全応答の報告modelは`jev-1.13.0`です。
+
+| 試行 | rule | project | change | detail |
+| ---: | --- | --- | --- | --- |
+| 比較対象 | 現行版（`22ce7a37…`） | `22ce7a3744a45d5f87db2dfa7e058c5d2246826567f60439c3c1326d298d807d` | `dc8d98dc3fc4af8c80a9ced33830e761c3320356a13e4603ba440bd8b1cd2148` | `654ecb0737ad9e6afbb74062903132bbbde07507b82fd9ac12fc1a37836510cb` |
+| 1 | S03 | `4ebdd281a38c387c876b83e3b0fe683f0b117e0449ef208e0478b7957d18a8f0` | `08e1a0838ac9334ccf82ebdce077de85db37bd4b4cb2188f2b0fba78651e07c3` | `524dac85bba6520cc3b3e7d70bf9297bae316ace1ef0dd610f699b18a54749a9` |
+| 2 | F02 | `b0e4c46ff92766c23084d6f8d92fe2e06617c5d2958505e0da26b25a813d0eba` | `563f48175c52b953f220b40e7aac6a8e2cab6358ae8903c626a5eb0f5bfd5b89` | `2fed2f047f98a17bae078343d7562cc1a2c51c976cda9cd14be718e812523c61` |
+| 3 | F06 | `3a7a13cdff0f01f25c7167825fb76282fda1f47e3de594ebb0815710ce650549` | `9583dcefe8378c895dd07ab7ab40d0e834721dbba67178052f796b77d6085552` | `a44d41ecafa36196e1598d86c02f12eea961314f22ea4910ce6853db378bc28c` |
+| 4 | F09 | `d7fe807923cd527910ea893afe5823384f02db0fcd27daf0acd0fe90906dbc26` | `99fb109a41ca130a5553f5d3a13b0529c734f05f1624aa34de6acb3a61454d63` | `e260559328d72ef6b86caa7a2adf0402cd54dfdb51b3a49ed44ee69f041ec949` |
+| 5 | S04 | `65cd6803086d46661525cd92b2dd10f64a33c2ecc236d72584c1c77336dcfeb8` | `1bdf2c7804e20f63109ff17cbbc1b47dcf66c219f05141fca7776dde1bfebf4b` | `7b402ef2eb830c3a661f3cdd620ef1903ea373de70fc3b126fa61a0ae841f17e` |
+| 6 | F01 | `96758cfe6b19a91711b6a14917da7ba9922b65224ee1527347c5252796215fcf` | `bdddecc00f461ce2446f0c20bbbf46f88917aa249fbf3fbdb75c0d263741dba5` | `2237098932579a12cbd0ce7f3830123ca7cf00173dc8307f6fc93c80f0ad417b` |
+| 7 | F03 | `fa5d6aaa7eb40347501397c6e488397295c8a68de618b130a04ae96887ae6740` | `a746fb4c576e1cecb284c8c416c94cadfed236b8081f88fc60a6cad4e3e72a45` | `31da9ad497cf6b4a9f20d4a68ca9e41cb565e50a8148d7948b5d65bc6223c166` |
+| 8 | F04 | `322ee6c5268c7273f3bd4b9e1df58195c0b2e25103e752ee62d71884390695c6` | `06493cdc438fa566bf38feb049a183b411c058f67fa1fc492a65f531494531ce` | `c312bac18e06aaa791e9bcaed123fed95edd9341942d585ae813e262856da749` |
+| 9 | F10 | `4dfd2debbe5d7b97b6246defaf45a2aaac073dae0e52d8f4bc952b7e33cb6def` | `2ae263a9e87081c6800070fbcadc25767e5ff03fdc14009a2dc3a588f70d8888` | `c184ef3290d7a143a4ec7a5ebc68566829c34eba81b3bae66e07748cb0889f53` |
+| 10 | S07 | `d0d66b101f5c3c7e90762c3a470e630dfac09ff72394c208702f05fe109ebe13` | `a989340a08782aa7c70b4857f59ab51ba25714b9345e575e5dc5f19d1208b046` | `a50e1c5e5237341a8c71cee8695e0893d9583c0aa078ff8e710eadb07a5f03b7` |
+| 11 | S09 | `f217c331cb19efa77515b84b8796e87c20bf9c7f773cd750be1300e82e07487e` | `631e4f42bb1ce77ba52b3ed554ed44fbb1f367c07cd0a5691c5510bdbaa340bd` | `95cf2ee9cf99af2d7797933670020bbb9d4c4da475de4d3caf3b3040d0925ec9` |
+| 12 | S10 | `56758e48373e085c1ee2c24fcebaa246d06c9c9fdcefd9db846fdbc04d51ce50` | `29b979001a23a892dacb3c435b4a64c305abd304764fb4f79712ceaf88e4740f` | `3376dc2dbad5dd99f0f971d3ea6ad1341c1698ad388db39c98d3f4b5159668cb` |
+
+次の表は、揺れの0.090を超えて変わったsampleと、分類が変わったsampleです。確率は、各sampleの対象ruleの値です。揺れの範囲内で分類が変わったものには、注記を付けました。全120 sampleの前後の値は、`2026-10-17-jev-prompt-revision-sequence.json`に保存しています。
+
+| 試行 | rule | 比較対象 | sample | 比較対象の判定 | 測定の判定 | 差 |
+| ---: | --- | --- | --- | --- | --- | ---: |
+| 1 | S03 | 追加1 | `py-dev-f06-clean` | PASS 0.290 | UNCERTAIN 0.320 | +0.030（揺れの範囲内） |
+| 1 | S03 | 追加1 | `py-dev-s03-clean` | UNCERTAIN 0.370 | PASS 0.250 | -0.120 |
+| 1 | S03 | 追加1 | `py-dev-s04-violation` | UNCERTAIN 0.310 | UNCERTAIN 0.540 | +0.230 |
+| 1 | S03 | 追加1 | `rs-dev-s03-clean` | UNCERTAIN 0.330 | PASS 0.160 | -0.170 |
+| 1 | S03 | 追加1 | `rs-dev-s04-violation` | UNCERTAIN 0.470 | UNCERTAIN 0.660 | +0.190 |
+| 1 | S03 | 追加1 | `rs-dev-s06-violation` | WARN 0.810 | WARN 0.700 | -0.110 |
+| 1 | S03 | 追加1 | `ts-dev-s03-clean` | PASS 0.290 | PASS 0.180 | -0.110 |
+| 1 | S03 | 追加1 | `ts-dev-s04-violation` | UNCERTAIN 0.430 | UNCERTAIN 0.670 | +0.240 |
+| 1 | S03 | 追加2 | `py-dev-s03-clean` | UNCERTAIN 0.350 | PASS 0.250 | -0.100 |
+| 1 | S03 | 追加2 | `py-dev-s04-violation` | UNCERTAIN 0.370 | UNCERTAIN 0.540 | +0.170 |
+| 1 | S03 | 追加2 | `rs-dev-s03-clean` | PASS 0.300 | PASS 0.160 | -0.140 |
+| 1 | S03 | 追加2 | `rs-dev-s04-violation` | UNCERTAIN 0.450 | UNCERTAIN 0.660 | +0.210 |
+| 1 | S03 | 追加2 | `ts-dev-s03-clean` | PASS 0.290 | PASS 0.180 | -0.110 |
+| 1 | S03 | 追加2 | `ts-dev-s04-violation` | UNCERTAIN 0.400 | UNCERTAIN 0.670 | +0.270 |
+| 2 | F02 | 試行1 | `py-dev-f02-violation` | UNCERTAIN 0.410 | UNCERTAIN 0.550 | +0.140 |
+| 2 | F02 | 試行1 | `py-dev-f06-clean` | UNCERTAIN 0.320 | PASS 0.240 | -0.080（揺れの範囲内） |
+| 2 | F02 | 試行1 | `rs-dev-f02-violation` | UNCERTAIN 0.430 | UNCERTAIN 0.540 | +0.110 |
+| 3 | F06 | 試行1 | `py-dev-f06-clean` | UNCERTAIN 0.320 | PASS 0.140 | -0.180 |
+| 3 | F06 | 試行1 | `py-dev-s03-violation` | WARN 0.710 | UNCERTAIN 0.670 | -0.040（揺れの範囲内） |
+| 3 | F06 | 試行1 | `rs-dev-f08-violation` | UNCERTAIN 0.680 | WARN 0.710 | +0.030（揺れの範囲内） |
+| 3 | F06 | 試行1 | `rs-dev-s06-violation` | WARN 0.700 | WARN 0.800 | +0.100 |
+| 3 | F06 | 試行1 | `ts-dev-s05-violation` | WARN 0.810 | WARN 0.710 | -0.100 |
+| 4 | F09 | 試行3 | `py-dev-f09-clean` | PASS 0.150 | PASS 0.250 | +0.100 |
+| 4 | F09 | 試行3 | `py-dev-s03-violation` | UNCERTAIN 0.670 | WARN 0.720 | +0.050（揺れの範囲内） |
+| 4 | F09 | 試行3 | `rs-dev-f08-violation` | WARN 0.710 | UNCERTAIN 0.680 | -0.030（揺れの範囲内） |
+| 5 | S04 | 試行3 | `py-dev-s03-violation` | UNCERTAIN 0.670 | WARN 0.700 | +0.030（揺れの範囲内） |
+| 5 | S04 | 試行3 | `py-dev-s06-clean` | PASS 0.290 | UNCERTAIN 0.310 | +0.020（揺れの範囲内） |
+| 5 | S04 | 試行3 | `ts-dev-s04-violation` | UNCERTAIN 0.650 | UNCERTAIN 0.510 | -0.140 |
+| 6 | F01 | 試行3 | `rs-dev-f01-violation` | WARN 0.790 | BLOCK 0.930 | +0.140 |
+| 6 | F01 | 試行3 | `rs-dev-f06-clean` | UNCERTAIN 0.590 | UNCERTAIN 0.470 | -0.120 |
+| 6 | F01 | 試行3 | `rs-dev-f08-violation` | WARN 0.710 | UNCERTAIN 0.690 | -0.020（揺れの範囲内） |
+| 6 | F01 | 試行3 | `ts-dev-f01-violation` | WARN 0.810 | BLOCK 0.940 | +0.130 |
+| 6 | F01 | 試行3 | `ts-dev-s05-violation` | WARN 0.710 | UNCERTAIN 0.690 | -0.020（揺れの範囲内） |
+| 6 | F01 | 試行3 | `ts-dev-s08-violation` | WARN 0.830 | WARN 0.720 | -0.110 |
+| 7 | F03 | 試行3 | `py-dev-f03-clean` | PASS 0.140 | PASS 0.240 | +0.100 |
+| 7 | F03 | 試行3 | `rs-dev-f03-clean` | PASS 0.130 | UNCERTAIN 0.310 | +0.180 |
+| 7 | F03 | 試行3 | `rs-dev-f08-violation` | WARN 0.710 | UNCERTAIN 0.680 | -0.030（揺れの範囲内） |
+| 7 | F03 | 試行3 | `ts-dev-f03-clean` | PASS 0.170 | UNCERTAIN 0.370 | +0.200 |
+| 8 | F04 | 試行3 | `py-dev-s03-violation` | UNCERTAIN 0.670 | WARN 0.710 | +0.040（揺れの範囲内） |
+| 8 | F04 | 試行3 | `rs-dev-s04-violation` | UNCERTAIN 0.690 | WARN 0.710 | +0.020（揺れの範囲内） |
+| 8 | F04 | 試行3 | `rs-dev-s06-violation` | WARN 0.800 | UNCERTAIN 0.690 | -0.110 |
+| 9 | F10 | 試行3 | `py-dev-f10-violation` | WARN 0.870 | WARN 0.750 | -0.120 |
+| 9 | F10 | 試行3 | `py-dev-s06-clean` | PASS 0.290 | PASS 0.180 | -0.110 |
+| 9 | F10 | 試行3 | `rs-dev-f08-violation` | WARN 0.710 | UNCERTAIN 0.680 | -0.030（揺れの範囲内） |
+| 9 | F10 | 試行3 | `rs-dev-s04-violation` | UNCERTAIN 0.690 | WARN 0.700 | +0.010（揺れの範囲内） |
+| 10 | S07 | 試行3 | `rs-dev-f08-violation` | WARN 0.710 | UNCERTAIN 0.690 | -0.020（揺れの範囲内） |
+| 11 | S09 | 試行3 | `rs-dev-f08-violation` | WARN 0.710 | UNCERTAIN 0.680 | -0.030（揺れの範囲内） |
+| 12 | S10 | 試行3 | `py-dev-s03-violation` | UNCERTAIN 0.670 | WARN 0.730 | +0.060（揺れの範囲内） |
+| 12 | S10 | 試行3 | `rs-dev-f08-violation` | WARN 0.710 | UNCERTAIN 0.670 | -0.040（揺れの範囲内） |
+| 12 | S10 | 試行3 | `rs-dev-s04-violation` | UNCERTAIN 0.690 | WARN 0.700 | +0.010（揺れの範囲内） |
+
+#### 現在の判断
+
+- F06の案（試行3）を採用しました。`could reasonably be supplied explicitly`は、logicが自分で読むか、parameterや注入された依存として受け取るかで表します。解釈: 元の文面にあった「明示的に渡すのが妥当か」という判断はなくなります。除外は、既存の「実行entrypointが値を読み、明示的に渡す場合」の文だけになります。この範囲で、ruleの対象は広がった可能性があります。
+- F01・F03・F04・F10・S07・S09・S10は、比較対象ですでに6/0/0/0だったため、条件1を満たし得ませんでした。これらのruleの主観語は残っています。主観語を残したことは、主観語が必要であることの証拠ではありません。今の採用条件とこのデータセットの件数では、置き換えの効果を判定できないということです。
+- F02・F09・S04は3/3/0/0のままで、主観語も残っています。
+
+### 最終版の測定
+
+#### 文面とfingerprint
+
+最終版は、現行版（`22ce7a37…`）に試行1（S03の案2-A）と試行3（F06）を加えたものです。
+
+| ファイル | 変更 | SHA-256 |
+| --- | --- | --- |
+| `src/review/state.ts` | 共通方針から有限mappingの文を削除 | `6b328f141df9706c1012386f032759e2661e6292c70883249c9d855b8684ff41` |
+| `src/review/rules.ts` | S03のcriteria、F06のchange用・project用のinstructions | `351806c576e09017cb7e08ee712930546f90dfe5bb5a9dfc3a36fb3cf382f893` |
+| `test/review-request-payload.test.ts` | 共通方針の全文を期待値に持つ`sharedPolicy`から同じ1文を削除 | `08f04fa1a75427361aab98fd70ea2bb642448c7dcf2bbd256fa60aca8a473f1c` |
+
+fingerprintは、project `3a7a13cdff0f01f25c7167825fb76282fda1f47e3de594ebb0815710ce650549`、change `9583dcefe8378c895dd07ab7ab40d0e834721dbba67178052f796b77d6085552`、detail `a44d41ecafa36196e1598d86c02f12eea961314f22ea4910ce6853db378bc28c`です。試行3の測定と同じ値です。最終版の各測定の前に、作業ツリーのproject fingerprintがこの値であることを確かめました。
+
+現行版と比べて変わったrule質問は、S03（criteria）とF06（instructions）の2 ruleです。change用・project用・両modeの詳細評価のどれでも、この2 ruleだけが変わりました。詳細評価の質問は、元ruleの質問文とcriteriaを引用するためです。stateの差は、共通方針の1文の削除だけです。
+
+#### dev（2回）
+
+各セルは正解/UNCERTAIN/誤検出/見逃しの実測件数です。最終版の2回は、プロンプトを固定した後の追加測定です。試行3は採否の判断に使った値なので、参考として右端の列に置きました。変更前の2回と現行版の2回は、前節の表と同じ記録です。
+
+| 区分 | 変更前 保存済み | 変更前 再測定 | 現行 追加1 | 現行 追加2 | 最終 1回目 | 最終 2回目 | 参考: 最終 試行3 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 全体120件 | 100/16/0/4 | 100/18/0/2 | 106/14/0/0 | 106/14/0/0 | 107/13/0/0 | 109/11/0/0 | 108/12/0/0 |
+| clean 60件 | 59/1/0/0 | 58/2/0/0 | 57/3/0/0 | 57/3/0/0 | 59/1/0/0 | 59/1/0/0 | 59/1/0/0 |
+| violation 60件 | 41/15/0/4 | 42/16/0/2 | 49/11/0/0 | 49/11/0/0 | 48/12/0/0 | 50/10/0/0 | 49/11/0/0 |
+| typescript 40件 | 34/5/0/1 | 34/5/0/1 | 36/4/0/0 | 36/4/0/0 | 36/4/0/0 | 36/4/0/0 | 36/4/0/0 |
+| python 40件 | 34/4/0/2 | 33/6/0/1 | 36/4/0/0 | 35/5/0/0 | 36/4/0/0 | 37/3/0/0 | 36/4/0/0 |
+| rust 40件 | 32/7/0/1 | 33/7/0/0 | 34/6/0/0 | 35/5/0/0 | 35/5/0/0 | 36/4/0/0 | 36/4/0/0 |
+| F01_SHARED_MUTABLE_STATE | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F02_MUTATION_SCOPE | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| F03_EFFECT_SEPARATION | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F04_EFFECT_LOCALITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F05_HIDDEN_STATE_DEPENDENCY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F06_NONDETERMINISTIC_INPUT | 5/1/0/0 | 4/2/0/0 | 5/1/0/0 | 4/2/0/0 | 5/1/0/0 | 5/1/0/0 | 5/1/0/0 |
+| F07_EXPLICIT_DATA_FLOW | 3/3/0/0 | 3/3/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F08_VALUE_TRANSFORMATION | 5/1/0/0 | 6/0/0/0 | 5/1/0/0 | 5/1/0/0 | 5/1/0/0 | 5/1/0/0 | 6/0/0/0 |
+| F09_FUNCTION_COMPOSITION | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| F10_FAILURE_AS_DATA | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S01_TYPE_MODULE_RESPONSIBILITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S02_FUNCTION_RESPONSIBILITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S03_VARIANT_EXTENSION | 3/1/0/2 | 3/1/0/2 | 3/3/0/0 | 4/2/0/0 | 4/2/0/0 | 5/1/0/0 | 4/2/0/0 |
+| S04_BEHAVIOR_EXTENSION | 3/2/0/1 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 4/2/0/0 | 3/3/0/0 |
+| S05_LSP_PRECONDITIONS | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S06_LSP_POSTCONDITIONS | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S08_CONSUMER_INTERFACE | 3/2/0/1 | 3/3/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S09_IMPLEMENTATION_INTERFACE | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S10_DEPENDENCY_INVERSION | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+
+最終版のdev 3回（試行3、最終1回目、最終2回目）の揺れは、次のとおりです。算出方法は前節と同じです。
+
+| 項目 | 値 |
+| --- | ---: |
+| 揺れ（120 sampleの最大差） | 0.110 |
+| 最大差のsample | `rs-dev-s08-violation`（試行3 0.730、最終1回目 0.840、最終2回目 0.750） |
+| 対ごとの最大差 | 試行3と最終1回目 0.110、試行3と最終2回目 0.050、最終1回目と最終2回目 0.100 |
+| sampleごとの差の平均・中央値 | 0.017・0.010 |
+| 差が0のsample | 24/120 |
+| 差が0.020以下・0.050以下のsample | 93/120・115/120 |
+| 差が0.090を超えたsample | 2/120（`rs-dev-s08-violation` 0.110、`rs-dev-f06-clean` 0.100） |
+
+3回の間で分類が変わったのは、次の6件です。件数に影響したのは、`py-dev-s03-violation`、`rs-dev-f08-violation`、`rs-dev-s04-violation`の3件です。
+
+| sample | 試行3 | 最終1回目 | 最終2回目 | 差 |
+| --- | --- | --- | --- | ---: |
+| `py-dev-f04-violation` | WARN 0.890 | WARN 0.890 | BLOCK 0.900 | 0.010 |
+| `py-dev-s03-violation` | UNCERTAIN 0.670 | UNCERTAIN 0.680 | WARN 0.710 | 0.040 |
+| `rs-dev-f08-violation` | WARN 0.710 | UNCERTAIN 0.690 | UNCERTAIN 0.680 | 0.030 |
+| `rs-dev-f10-violation` | BLOCK 0.910 | BLOCK 0.900 | WARN 0.890 | 0.020 |
+| `rs-dev-s04-violation` | UNCERTAIN 0.690 | UNCERTAIN 0.670 | WARN 0.710 | 0.040 |
+| `ts-dev-s01-violation` | BLOCK 0.900 | WARN 0.890 | WARN 0.880 | 0.020 |
+
+cleanのUNCERTAINは、3回とも`rs-dev-f06-clean`の1件だけでした（0.590、0.520、0.620）。
+
+#### test（1回）
+
+testは、最終版で1回だけ実行しました。比較対象は、変更前（`078ec654…`）の1回と、現行版（`22ce7a37…`）の2回です。現行版の1回目は「test splitの最終確認（1回のみ）」節、2回目は「2026-10-17 test splitの手動実行（現行版2回目）」節の記録です。testの結果を見た後は、プロンプトを変更していません。
+
+| 区分 | 変更前 `078ec654…` | 現行 `22ce7a37…` 1回目 | 現行 `22ce7a37…` 2回目 | 最終 `3a7a13cd…` |
+| --- | --- | --- | --- | --- |
+| 全体120件 | 89/27/0/4 | 96/24/0/0 | 97/23/0/0 | 100/20/0/0 |
+| clean 60件 | 58/2/0/0 | 58/2/0/0 | 57/3/0/0 | 58/2/0/0 |
+| violation 60件 | 31/25/0/4 | 38/22/0/0 | 40/20/0/0 | 42/18/0/0 |
+| typescript 40件 | 28/10/0/2 | 31/9/0/0 | 33/7/0/0 | 33/7/0/0 |
+| python 40件 | 32/6/0/2 | 33/7/0/0 | 32/8/0/0 | 35/5/0/0 |
+| rust 40件 | 29/11/0/0 | 32/8/0/0 | 32/8/0/0 | 32/8/0/0 |
+| F01_SHARED_MUTABLE_STATE | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F02_MUTATION_SCOPE | 3/3/0/0 | 3/3/0/0 | 4/2/0/0 | 3/3/0/0 |
+| F03_EFFECT_SEPARATION | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F04_EFFECT_LOCALITY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F05_HIDDEN_STATE_DEPENDENCY | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F06_NONDETERMINISTIC_INPUT | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F07_EXPLICIT_DATA_FLOW | 3/2/0/1 | 5/1/0/0 | 5/1/0/0 | 5/1/0/0 |
+| F08_VALUE_TRANSFORMATION | 5/1/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| F09_FUNCTION_COMPOSITION | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| F10_FAILURE_AS_DATA | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S01_TYPE_MODULE_RESPONSIBILITY | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| S02_FUNCTION_RESPONSIBILITY | 3/3/0/0 | 3/3/0/0 | 4/2/0/0 | 5/1/0/0 |
+| S03_VARIANT_EXTENSION | 3/1/0/2 | 4/2/0/0 | 3/3/0/0 | 5/1/0/0 |
+| S04_BEHAVIOR_EXTENSION | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 4/2/0/0 |
+| S05_LSP_PRECONDITIONS | 4/2/0/0 | 4/2/0/0 | 4/2/0/0 | 4/2/0/0 |
+| S06_LSP_POSTCONDITIONS | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 | 3/3/0/0 |
+| S08_CONSUMER_INTERFACE | 3/2/0/1 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+| S09_IMPLEMENTATION_INTERFACE | 5/1/0/0 | 5/1/0/0 | 5/1/0/0 | 5/1/0/0 |
+| S10_DEPENDENCY_INVERSION | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 | 6/0/0/0 |
+
+次の表は、最終版の値が現行版の2回の少なくとも一方と0.090を超えて違うsample、または現行版のどちらかと分類が違うsampleです。
+
+| sample | 変更前 `078ec654…` | 現行 `22ce7a37…` 1回目 | 現行 `22ce7a37…` 2回目 | 最終 | 最終と現行2回の差 |
+| --- | --- | --- | --- | --- | --- |
+| `py-test-s03-clean` | PASS 0.060 | PASS 0.290 | UNCERTAIN 0.310 | PASS 0.200 | -0.090・-0.110（片方は揺れの範囲内） |
+| `py-test-s03-violation` | PASS 0.300 | UNCERTAIN 0.620 | UNCERTAIN 0.680 | WARN 0.710 | +0.090・+0.030（片方は揺れの範囲内） |
+| `py-test-s04-clean` | PASS 0.110 | PASS 0.120 | PASS 0.120 | PASS 0.280 | +0.160・+0.160 |
+| `py-test-s04-violation` | UNCERTAIN 0.510 | UNCERTAIN 0.500 | UNCERTAIN 0.520 | WARN 0.720 | +0.220・+0.200 |
+| `rs-test-f06-clean` | PASS 0.170 | PASS 0.190 | PASS 0.180 | PASS 0.070 | -0.120・-0.110 |
+| `rs-test-s03-clean` | PASS 0.060 | PASS 0.240 | PASS 0.250 | PASS 0.140 | -0.100・-0.110 |
+| `rs-test-s04-clean` | PASS 0.130 | PASS 0.130 | PASS 0.130 | UNCERTAIN 0.310 | +0.180・+0.180 |
+| `rs-test-s04-violation` | UNCERTAIN 0.490 | UNCERTAIN 0.490 | UNCERTAIN 0.430 | WARN 0.710 | +0.220・+0.280 |
+| `ts-test-f02-violation` | UNCERTAIN 0.690 | UNCERTAIN 0.640 | WARN 0.700 | UNCERTAIN 0.650 | +0.010・-0.050（片方は揺れの範囲内） |
+| `ts-test-s02-clean` | UNCERTAIN 0.310 | UNCERTAIN 0.350 | UNCERTAIN 0.350 | PASS 0.290 | -0.060・-0.060（片方は揺れの範囲内） |
+| `ts-test-s02-violation` | UNCERTAIN 0.670 | UNCERTAIN 0.680 | WARN 0.700 | WARN 0.700 | +0.020・+0.000（片方は揺れの範囲内） |
+| `ts-test-s04-clean` | PASS 0.100 | PASS 0.120 | PASS 0.110 | PASS 0.250 | +0.130・+0.140 |
+| `ts-test-s04-violation` | UNCERTAIN 0.390 | UNCERTAIN 0.430 | UNCERTAIN 0.370 | UNCERTAIN 0.600 | +0.170・+0.230 |
+
+事実:
+
+- 最終版の値が現行版の2回のどちらとも0.090を超えて違ったのは、8件です。S04の6件はすべて上がり、`rs-test-f06-clean`と`rs-test-s03-clean`の2件は下がりました。
+- testのcleanのUNCERTAINは、`rs-test-s02-clean`（0.440）と`rs-test-s04-clean`（0.310）の2件です。`rs-test-s02-clean`は、4回すべてでUNCERTAIN（0.330〜0.440）でした。`ts-test-s02-clean`は、現行版の2回のUNCERTAIN 0.350から、PASS 0.290に変わりました。
+- testのS03のclean 3件は0.140〜0.200で、現行版の2回（0.240〜0.310）より下がりました。変更前（0.060）よりは高い値です。
+
+### S04の確率の変化（testの後に確認）
+
+#### 以前の前提
+
+指摘4は、共通方針の文をS03専用の文として挙げていました。この作業でもS03専用の文として扱い、試行1で共通方針から外しました。ほかのruleへの影響は、dev全体の3条件で確認するだけでした。
+
+#### 判断を変えた根拠
+
+外した文は`... are not open/closed violations ...`と、open/closed違反一般について述べています。S04（behavior extension）もopen/closedのruleです。S04の質問にはcriteriaがなく、有限mappingを除外する文は共通方針のこの文だけでした。
+
+testの後に、S04の確率をdevとtestの全記録で比べました。右の2列は、S04以外のruleの114 sampleでのS04の確率です。これらのsampleはS04について採点していないため、誤検出とは数えません。
+
+dev:
+
+| 測定 | ts clean | py clean | rs clean | ts violation | py violation | rs violation | S04以外の平均 | S04以外で0.3超 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 変更前 保存済み | 0.110 | 0.120 | 0.140 | 0.390 | 0.290 | 0.420 | 0.204 | 19/114 |
+| 現行 追加1 | 0.100 | 0.120 | 0.130 | 0.430 | 0.310 | 0.470 | 0.205 | 20/114 |
+| 現行 追加2 | 0.110 | 0.120 | 0.130 | 0.400 | 0.370 | 0.450 | 0.205 | 19/114 |
+| 試行1（2-A） | 0.110 | 0.130 | 0.160 | 0.670 | 0.540 | 0.660 | 0.338 | 54/114 |
+| 試行3 | 0.120 | 0.130 | 0.160 | 0.650 | 0.550 | 0.690 | 0.339 | 54/114 |
+| 最終1回目 | 0.120 | 0.120 | 0.160 | 0.670 | 0.590 | 0.670 | 0.336 | 54/114 |
+| 最終2回目 | 0.120 | 0.120 | 0.160 | 0.650 | 0.550 | 0.710 | 0.338 | 56/114 |
+
+test:
+
+| 測定 | ts clean | py clean | rs clean | ts violation | py violation | rs violation | S04以外の平均 | S04以外で0.3超 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 変更前 `078ec654…` | 0.100 | 0.110 | 0.130 | 0.390 | 0.510 | 0.490 | 0.216 | 29/114 |
+| 現行 `22ce7a37…` 1回目 | 0.120 | 0.120 | 0.130 | 0.430 | 0.500 | 0.490 | 0.214 | 29/114 |
+| 現行 `22ce7a37…` 2回目 | 0.110 | 0.120 | 0.130 | 0.370 | 0.520 | 0.430 | 0.216 | 33/114 |
+| 最終 `3a7a13cd…` | 0.250 | 0.280 | 0.310 | 0.600 | 0.720 | 0.710 | 0.340 | 50/114 |
+
+事実:
+
+- devのS04のviolation 3件は、現行版の0.31〜0.47から、試行1以降の0.54〜0.71に上がりました。clean 3件は、0.10〜0.16の範囲のままです。最終版の2回のS04の件数は、3/3/0/0と4/2/0/0です。
+- S04以外のsampleでのS04の確率も、devで上がりました。平均は0.204〜0.205から0.336〜0.339に、0.3を超えるsampleは19〜20件から54〜56件になりました。変化は試行1で起き、その後の試行と最終版の2回でもほぼ同じ値です。
+- testでは、S04のclean 3件が0.10〜0.13から0.25〜0.31に上がりました。`rs-test-s04-clean`はUNCERTAIN 0.310になりました。violation 3件は0.37〜0.52から0.60〜0.72に上がり、2件がWARNになりました。S04の件数は、3/3/0/0から4/2/0/0になりました。
+- 試行1の時点のdevの記録だけでも、S04の確率の上昇は確認できました。S04のviolation 3件の上昇は試行1の項に記録しましたが、S04以外のsampleでの上昇と、外した文との関係は、testの後に調べました。
+
+原因の解釈（推定です。試行1では、共通方針の文の削除とS03のcriteriaの変更を同時に行いました。切り分けの測定はしていません）: S04の質問には有限mappingの除外がなく、共通方針の文がS04の境界も担っていたと考えられます。文を外したことで、有限の分岐やmappingを持つコードに対して、S04の確率が上がりやすくなったと考えられます。
+
+#### 現在の判断
+
+- testの結果を見た後なので、この作業ではプロンプトを変更しません。最終版のS04は、上の状態のままです。
+- 共通方針から外した文は、S03専用ではなく、S03とS04に共通の境界だったと記録を改めます。この節では、この文を「有限mappingの文」と呼んでいます。
+- 次の作業の候補は、S04に有限mappingの境界を戻す案（例えばS04のcriteriaに加える案）をdevで測ることです。解釈: そのときは3条件に加えて、対象rule以外のsampleでの確率の分布も確認する必要があると考えます。testは、採否を決めた後に1回だけ使います。
+
+### 測定結果の解釈と制限
+
+- 試行1の採用は、揺れの幅0.090に依存します。0.100以上で数え直すと、追加2との比較で`py-dev-s03-clean`の差（0.350→0.250、-0.100）が揺れの範囲内になります。対象6件の判定用は4/2/0/0のままになり、条件1を満たしません。追加1との比較では、0.110まで3条件を満たします。試行3（F06）の採否と24案の再判定の結果は、0.100と0.110でも変わりません。
+- 一方で、S03のclean 3件の値は、版の間で重なっていません。現行版のdev 3回（試行23、追加1、追加2）は0.280〜0.380、案2-Aを含む版のdev 4回（試行1、試行3、最終1回目、最終2回目）は0.160〜0.250でした。testでも、現行版の2回の0.240〜0.310に対し、最終版は0.140〜0.200です。
+- 最終版のdev 3回の最大差0.110は、採否の判定に使った0.090より大きい値です。版ごとに観測した最大差は、変更前0.100（2回）、現行版0.090（3回）、最終版0.110（3回）です。0.090は判定に使った基準で、今後の揺れの上限ではありません。
+- 条件1は、比較対象で対象ruleが6/0/0/0のときは満たせません。今回の11案のうち7案が、この状態でした。このようなruleでは、主観語の置き換えの効果を、このデータセットの件数では測れません。
+- S03のinstructions（`encode variant-specific behavior in existing conditional dispatch?`）は変えていません。S03以外のsampleでのS03の確率は、最終版のdevで平均0.131〜0.132、0.3を超えるsampleは13件でした。変更前（0.060、0件）より高いままです。
+- devとtestの全体の差を、採用した2 ruleだけの効果とはみなしません。1 requestに20 questionが入るため、変更していないruleの確率も変わります。S04がその例です。
+- 評価ハーネスが測るのは、project modeのrule評価だけです。change用の質問と詳細評価の質問の判定精度は測っていません。F06の文面とS03のcriteriaは、両modeで同じように変えています。
+- 各ruleのdev/testは6件で、同じ意図のclean/violationを3言語で実装したものです。ほかの設計・言語・プロジェクトへの一般化は未検証です。
+- 最終版のdevの本文は2,104,748 bytes（現行版2,115,428）、input tokensは429,972（現行版431,892）です。共通方針の1文を外し、S03のcriteriaとF06の文が長くなった結果です。usageは監査metadataとして記録し、監査完全性の証拠には使いません。
+
+### 実APIの使用量と保存した記録
+
+評価ハーネスでproviderに送ったrequestは、次のとおりです。自己監査で送ったrequestは、後の「検証」に記録します。
+
+| 段階 | HTTP requests | 本文bytes | input tokens | output tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 試行1〜12のdev（12回） | 1,440 | 25,283,256 | 5,165,784 | 686,880 |
+| 最終版のdev、2回 | 240 | 4,209,496 | 859,944 | 114,480 |
+| 最終版のtest、1回 | 120 | 2,096,759 | 427,723 | 57,240 |
+| 合計 | 1,800 | 31,589,511 | 6,453,451 | 858,600 |
+
+全1,800応答のprovider IDは`typesafe`、model IDは`jev`、報告modelは`jev-1.13.0`です。retry、failed attempt、unknown usage、ERROR、missingは0件でした。1,800件すべてが`answered`で、どれもcertificateの独立検証に成功しています（ハーネスは、検証済みのcertificateからだけ`answered`の記録を作ります）。各測定の実際のrequest数と本文byte数は、送信なしの`plan`と一致しました。
+
+測定は2026-10-17T01:22Z〜02:04Zに行いました。Jevは、この作業のユーザー指示に従い、承認を求めずに使いました。`NOULINT_PROVIDER=typesafe`を指定し、Cloudflare（Clef）は使っていません。
+
+実行したコマンドの形は次のとおりです。
+
+```sh
+bun --no-env-file "scripts/eval-prompt-quality.ts" plan --split dev
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split dev --out "eval/prompt-quality/results/2026-10-17-jev-prompt-revision-<案名>-dev.jsonl"
+bun --no-env-file "scripts/eval-prompt-quality.ts" summarize --split dev "eval/prompt-quality/results/2026-10-17-jev-prompt-revision-<案名>-dev.jsonl"
+# 最終版（出力名は final-dev-1、final-dev-2、final-test）
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "scripts/eval-prompt-quality.ts" run --split test --out "eval/prompt-quality/results/2026-10-17-jev-prompt-revision-final-test.jsonl"
+```
+
+記録は、既存のGit ignore対象である`eval/prompt-quality/results/`に、`2026-10-17-jev-prompt-revision-`のprefixで保存しました。このprefixは、既存のファイルと重なりません。
+
+| ファイル（prefixの後） | 内容 |
+| --- | --- |
+| `S03-policy-dev.jsonl` | 試行1（S03の案2-A）のdev |
+| `F02-dev.jsonl`、`F06-dev.jsonl`、`F09-dev.jsonl`、`S04-dev.jsonl`、`F01-dev.jsonl`、`F03-dev.jsonl`、`F04-dev.jsonl`、`F10-dev.jsonl`、`S07-dev.jsonl`、`S09-dev.jsonl`、`S10-dev.jsonl` | 試行2〜12のdev |
+| `final-dev-1.jsonl`、`final-dev-2.jsonl`、`final-test.jsonl` | 最終版のdev 2回とtest 1回 |
+| `rejudge.json` | TASK 5の24案の再判定（0.100・2条件での再現、0.090・3条件の判定、全sampleの比較） |
+| `candidates.json` | 試行1〜12の文面（置き換え前後）と、共通方針から外した文 |
+| `sequence.json` | 試行1〜12の比較対象、fingerprint、`plan`と実測、3条件、集計、全sampleの確率差 |
+| `prompt-identity.json` | 現行版・各試行・最終版の、ruleごとの質問hash、state hash、3種類のfingerprint。最終版の質問の全文 |
+| `analysis.json` | 最終版のdev 3回の揺れ、testの全sample比較、S03・S04の確率の分布、揺れの幅を変えた再判定 |
+| `self-certificate.json`、`self-audit-summary.json`、`self-audit.log`、`self-verify.json` | 自己監査のcertificate、要約、CLI出力、独立検証の出力 |
+| `change-review.log` | 作業ツリーの差分に対するchange reviewのCLI出力（送信前のERROR） |
+| `artifacts.json` | 上記ファイルと、読み取りだけに使った既存記録のbyte数とSHA-256 |
+
+保存したのは、正規化した評価結果と監査metadataです。credential、Authorization header、providerのraw responseは保存していません。commit、push、branch作成は行っていません。
+
+### 検証
+
+プロンプトを固定した後に、`bun run typecheck`、`bunx --no-install biome check .`、`bun --no-env-file test --parallel --concurrent`、`bun run build`が成功しました。全テストは635 pass・5 skip・0 fail（640 tests、52 files）です。同じ全テストを`bun run test`（逐次実行）でも実行し、同じ件数でした。PowerShell／Windows依存の5 skipと、Biomeの`noSkippedTests`警告5件は既存のものです。
+
+作業ツリーの差分に対するNoulintのchange review（Jev）は、providerへ送る前にfail closedしました（exit code 2）。差分は4ファイル、84,611 bytesで、研究記録の追記を含みます。20 obligationすべてが`request-not-admitted`のERRORになり、certificateは発行されていません。理由は前節と同じ`context-partition-base-exceeds-budget`、`input-byte-budget`、`state-plus-longest-question-budget`です。20 requestのどれにもusageとresponseの記録はなく、HTTP requestは送っていません。
+
+差分のreviewを使えないため、Noulintの検証にはproject全体の自己監査を使いました。研究記録の本文を確定した後、実際のJev production adapterで次のコマンドを実行しました。
+
+```sh
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "src/cli/cli.ts" --project --certificate "<一時ディレクトリ>/self-certificate.json"
+bun --no-env-file "scripts/verify-certificate.ts" "<一時ディレクトリ>/self-certificate.json" --repo "." --replan
+```
+
+自己監査はexit code 0で終了しました。判定は3 ruleがPASS、16 ruleがUNCERTAIN、1 ruleがWARN（F06、0.820）で、BLOCKは0です。`--details`を指定していないので、詳細評価の質問は送っていません。
+
+certificateを保存した後、研究記録を追記する前に、現行checkoutに対する独立検証と`--replan`を実行しました。結果は`verified`と`planHash reproduced`です。照合した内容は次のとおりです。
+
+- 226 source（2,158,615 bytes、切り詰め0件）
+- 20 rule・question・obligation・ContextPlan
+- 140 partition/request、2,800 evaluation、20 aggregation
+
+obligation IDの集合は、obligation一覧、planned、ContextPlan、evaluated、evaluation記録、aggregated、aggregation結果、状態の8か所で一致しました。全20件のevaluation/aggregation/certificate状態は`complete`です。140 requestはすべてHTTP 200で成功し、retry、failed attempt、unknown usageは0件です。全2,800 evaluationは`answered`で、provider IDは`typesafe`、model IDは`jev`、報告modelは`jev-1.13.0`です。
+
+- plan ID: `mece:1c578e8977d6349c4566ef25646f120b43a453cd585997aa802887f37883b24f`
+- plan hash: `12be4686d21da16b3a4e30b578c7c8db72cf2beaae24a6a7e5c94e9622928fa3`
+- snapshot hash: `f2473e08c17bcca06fd6c46d48ff6d2209b1f5f224f36a4cbcf5f0c494e1893f`
+- question manifest hash: `bd2a0c2259a1dd59b5e1361804694ffc7b6508dfa8c6ba78702732af2504c4a9`
+- certificate hash: `88a078b5914487aa71b440bb5aaeb278bcb9630b68f91b0097f8abe3b9d3cb72`
+
+question manifest hashは、前節の自己監査（`cd04a63f…`）から変わりました。S03とF06のrule質問を変えたためです。rule manifest hash（`2627761d…`）は前節と同じです。
+
+前節の自己監査（現行版のプロンプト）と比べて、分類が変わったruleは次の3つです。sourceも変わっているため（研究記録の追記などで2,075,729→2,158,615 bytes、partitionは136→140）、プロンプトの変更だけによる差とはみなしません。S04はUNCERTAINのままですが、0.350から0.470に上がりました。
+
+| rule | 前節の自己監査 | この自己監査 |
+| --- | --- | --- |
+| F01_SHARED_MUTABLE_STATE | PASS 0.300 | UNCERTAIN 0.330 |
+| F04_EFFECT_LOCALITY | PASS 0.290 | UNCERTAIN 0.310 |
+| F06_NONDETERMINISTIC_INPUT | UNCERTAIN 0.590 | WARN 0.820 |
+
+F06のWARNを決めたpartitionは1つです。`src/git/command.ts`、`src/git/paths.ts`、`src/git/repository.ts`、`src/git/root.ts`、`src/type/git.ts`、`test/git-paths.test.ts`が入っていました。このpartitionで時刻・乱数・環境変数などを直接読む箇所を検索すると、`src/git/command.ts:30`の`process.env`の確認だけが見つかりました。Gitのrepository-local環境変数を拒否する処理です。このpartitionには、Gitを実行して結果を返す関数も入っています。`--details`を指定していないため、modelがどの箇所を根拠にしたかは記録にありません。
+
+解釈: F06の文面から「明示的に渡すのが妥当か」という判断を外したため、外部プロセスを起動するadapterが環境を直接確認する処理も、対象に入りやすくなった可能性があります（「主観語の置き換え」の現在の判断）。このWARNはmodel judgmentの結果で、監査完全性の問題ではありません。自己監査の指摘を消す目的で、プロンプトやコードを変更してはいません。
+
+自己監査のusageは140 request、input 1,101,290 tokens、output 66,780 tokensです。評価ハーネスの1,800 requestと合わせると、この作業の合計は1,940 request、input 7,554,741 tokens、output 925,380 tokensです。change reviewでは、requestを送っていません。
+
+この自己監査は既存のpartition方式です。検出された874の依存関係のうち717はpartitionをまたぎ、同じ評価には一緒に入りません。今回確認したのは、source byte coverageと、実行・集約・certificateの整合性です。その717の関係を同時に評価したかどうかは未検証です。
+
+自己監査と独立検証が終わった後に、次のものを研究記録へ追記しました。
+
+- この節の要約の、検証の項目
+- 保存した記録の表の`change-review.log`の行
+- この「検証」のchange reviewと自己監査の部分
+- 次の「残る制約と未検証事項」の、自己監査とchange reviewの項目
+
+Git ignore対象の自己監査の記録と`artifacts.json`も、その後に保存しました。したがって、上のsnapshot hashは追記の直前の監査対象を表します。監査の後に、実装・テスト・プロンプトは変えていません。
+
+### 残る制約と未検証事項
+
+- S04: 共通方針から外した有限mappingの文は、S04の境界も担っていた可能性があります。最終版ではS04の確率が全体に上がり、testでは`rs-test-s04-clean`がUNCERTAINになりました。共通方針の文の削除とS03のcriteriaの変更のどちらによる変化かは、切り分けていません。S04に境界を戻す案は、測っていません。
+- 試行1の採用は、揺れの幅0.090に依存します。0.100以上では、追加2との比較で条件1を満たしません。
+- F01・F03・F04・F10・S07・S09・S10の主観語は、条件1の上限のため置き換えを採用できず、残っています。F02・F09・S04の主観語も残っています。このデータセットの件数で置き換えの効果を測る方法は、まだありません。
+- S03のinstructionsは条件分岐全般に当てはまる文面のままで、S03以外のsampleでのS03の確率は変更前より高いままです。
+- change用の質問と詳細評価の質問の判定精度は、測っていません。
+- 最終版のtestは1回だけです。testの揺れは、現行版の2回の比較（最大0.070）しかありません。
+- `rs-test-s02-clean`は、testの4回すべてでUNCERTAINです。S02は、この作業で変更していません。
+- 自己監査のF06のWARN（0.820）が、F06の文面の変更によるものかどうかは切り分けていません。sourceも前節の自己監査から変わっています。
+- Jevでは、作業ツリーの差分に対するchange reviewが、予算判定によって送信前にERRORになります。このため、この作業の差分はchange reviewで評価していません。
+- 自己監査で、partitionをまたぐ717の依存関係を同時に評価したかどうかは未検証です。
