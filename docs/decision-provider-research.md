@@ -4297,7 +4297,7 @@ F06以外で、比較対象との間で分類が変わったsampleは次の10件
 
 - 案Bを採用しました。9組すべてで6条件を満たしたためです。判定の条件は、測定の前に記録したものから変えていません。案Cは作っていません。
 - 解釈: 追加したadapterのclean 3件のうち2件がPASSになったことは、NO側にadapterの責務を書いたことと合います。ただし、文面の一部だけを変えて切り分ける測定はしていません。YES側の文の効果とNO側の文の効果は、分けられません。
-- 解釈: Rustの2件（`rs-dev-f06-clean`・`rs-dev-f06-clean-2`）は、下がりましたがUNCERTAINのままです。言語による差か、sampleの構造による差かは、確かめていません。
+- 解釈: Rustの2件（`rs-dev-f06-clean`・`rs-dev-f06-clean-2`）は、下がりましたがUNCERTAINのままです。言語による差か、sampleの構造による差かは、確かめていません。（後日の訂正）以前の前提: 言語による差か、sampleの構造による差かを確かめていませんでした。判断を変えた根拠: devとtestのRustの4件と、ts・pyのdevの4件のコードを、F06のcriteriaの部分ごとに対応させました。devのRustの2件にだけ、入口であることを関数名`run`だけが示す構造と、変換の補助関数`whole_number`が環境変数を読む構造があり、testのRustの2件（PASS）にはありません。現在の判断: Rustという言語だけでは説明できないと考えます。構造による差かどうかは推測で、確かめていません（「2026-10-18 TASK 5 フォローアップ（検証の安定性）」節）。
 - F06のviolationには、BLOCKからWARNに変わったsampleがあります（揺れの範囲内）。評価データセットの分類では、WARNとBLOCKはどちらもviolationの検出として数えます。
 
 #### プロンプトの固定
@@ -4375,7 +4375,7 @@ testの揺れ（今回の2回、sampleごとの対象ruleの確率の差の最�
 解釈と制限:
 
 - testでも、追加したadapterのcleanはPASSになりました。devで決めた案Bの効果が、testの別の題材でも同じ向きに出たと判断します。ただし、testは2回、題材は各言語1件ずつです。
-- devでUNCERTAINのままだった`rs-dev-f06-clean`・`rs-dev-f06-clean-2`に対応するtestの2件（`rs-test-f06-clean`・`rs-test-f06-clean-2`）は、PASSでした。devのRustの2件が残る理由は、確かめていません。
+- devでUNCERTAINのままだった`rs-dev-f06-clean`・`rs-dev-f06-clean-2`に対応するtestの2件（`rs-test-f06-clean`・`rs-test-f06-clean-2`）は、PASSでした。devのRustの2件が残る理由は、確かめていません。（後日の訂正）以前の前提: testの2件を、devの2件に対応するsampleとして扱い、devのRustの2件が残る理由を確かめていませんでした。判断を変えた根拠: manifestとコードを確かめました。`rs-test-f06-clean`の境界は`injected-randomness`で、`rs-dev-f06-clean`の`entrypoint-reads-clock`とは違います。devのRustの2件にだけある構造も見つかりました。現在の判断: testの2件は、devの2件と同じ構造を持たないため、devの2件が残る理由を確かめる比較にはなりません。理由は推測のままです（「2026-10-18 TASK 5 フォローアップ（検証の安定性）」節）。
 - testは確認だけに使いました。testの結果を見て、プロンプトと採否は変えていません。
 
 testの実行回数の累計（Git ignore対象の`eval/prompt-quality/results/`に保存された記録の数）は、版ごとに次のとおりです。`8ae4df74…`から`3a7a13cd…`までは120件、`8d981d0e…`以降はF06のsampleを加えた126件です。
@@ -4399,7 +4399,7 @@ testの実行回数の累計（Git ignore対象の`eval/prompt-quality/results/`
 - `bunx --no-install biome check .`: 成功しました（303ファイル）。警告5件は、PowerShell／Windows依存の既存の`noSkippedTests`（`test/install-ps1.test.ts`）です。
 - `bun run test`（`package.json`の`test` script、`bun --no-env-file test --parallel --concurrent`）: 4回実行しました。
   - 1回目と2回目は、testの2回の測定と並行して実行し、どちらも634 pass・5 skip・1 failでした。失敗したのは`test/review-request-context-partitions.test.ts`の`noulint's own project plans complete, admitted partitions at production scale`で、エラーは`Source changed while the review snapshot was being collected.`です。このテストはNoulint自身の作業ツリーのsnapshotを作ります。測定が、作業ツリーの中のGit ignore対象（`eval/prompt-quality/results/`）へ記録を書き足していたため、snapshotの前後の観測が一致せず、fail closedしたと判断します。
-  - 3回目は、測定が終わった後に実行し、634 pass・5 skip・1 failでした。失敗したのは`test/install-sh.test.ts`の`rollback failure retains the previous binary in its stage without hiding the version error`で、期待したexit status 1に対して143（installerがSIGTERMを受けたときの値）でした。このテストだけで27.9秒かかり、全体も50.71秒でした（ほかの回は約21秒）。原因は調べていません。`scripts/install.sh`とこのテストは、この作業で変更していません。このファイルだけを再実行すると35 pass・0 failでした。
+  - 3回目は、測定が終わった後に実行し、634 pass・5 skip・1 failでした。失敗したのは`test/install-sh.test.ts`の`rollback failure retains the previous binary in its stage without hiding the version error`で、期待したexit status 1に対して143（installerがSIGTERMを受けたときの値）でした。このテストだけで27.9秒かかり、全体も50.71秒でした（ほかの回は約21秒）。原因は調べていません。`scripts/install.sh`とこのテストは、この作業で変更していません。このファイルだけを再実行すると35 pass・0 failでした。（後日の訂正）以前の前提: 原因は調べていませんでした。判断を変えた根拠: 3回目の出力に`this test timed out after 5000ms.`があり、実行中にmacOSのアイドルスリープ（26秒）が記録されていました。一時停止で同じ形の失敗を再現し、スリープを防いだ30回の実行はすべて成功しました。現在の判断: テストがBunの既定の時間制限（5000ms）を超え、Bunがinstallerを終了させた失敗です。超えた理由はスリープで、並列実行の負荷や`scripts/install.sh`の不具合ではありません。テストは変えていません（「2026-10-18 TASK 5 フォローアップ（検証の安定性）」節）。
   - 4回目は、ほかの書き込みがない状態で実行し、635 pass・5 skip・0 fail（640 tests、52 files、3,697 expect() calls）でした。5 skipは、PowerShell／Windows依存の既存のものです。
 - `bun run build`: 成功しました。
 
@@ -4478,8 +4478,8 @@ F06とS04の値を、これまでの自己監査と並べます。
 
 解釈と制限:
 
-- 自己監査のF06のWARNは、案Bの版では出ませんでした。WARNを決めていたpartitionは、内容が同じまま0.810〜0.840から0.500に下がりました。このpartitionで変わったのは、同じrequestに入る質問だけなので、F06のcriteriaの追加によるものと考えます。ただし、案Bの版での自己監査は1回だけです。
-- S05の質問は変えていません。S05の上昇（gitの6ファイルのpartitionで0.280→0.360）は、1つのrequestで20 ruleの質問に答える形式で、F06の質問が変わったことが、ほかのruleの回答にも影響した可能性があります。切り分けてはいません。
+- 自己監査のF06のWARNは、案Bの版では出ませんでした。WARNを決めていたpartitionは、内容が同じまま0.810〜0.840から0.500に下がりました。このpartitionで変わったのは、同じrequestに入る質問だけなので、F06のcriteriaの追加によるものと考えます。ただし、案Bの版での自己監査は1回だけです。（後日の訂正）以前の前提: 案Bの版での自己監査は1回だけでした。判断を変えた根拠: 同じ版で自己監査を2回追加しました。現在の判断: F06は3回ともUNCERTAIN（0.570・0.530・0.580）で、WARNは出ていません。gitの6ファイルのpartitionのF06は、0.500・0.490・0.490です（「2026-10-18 TASK 5 フォローアップ（検証の安定性）」節）。
+- S05の質問は変えていません。S05の上昇（gitの6ファイルのpartitionで0.280→0.360）は、1つのrequestで20 ruleの質問に答える形式で、F06の質問が変わったことが、ほかのruleの回答にも影響した可能性があります。切り分けてはいません。（後日の訂正）以前の前提: S05の上昇を切り分けておらず、F06の質問の変更がほかのruleの回答に影響した可能性を挙げていました。判断を変えた根拠: 同じ版で自己監査を2回追加しました。gitの6ファイルのpartitionへのrequestは3回で同じ（request hash `a938a5b0…`）で、S05は0.360・0.300・0.300でした。現在の判断: 0.360は同じrequestへの応答の揺れで、上昇は続いていません。F06の質問の変更による小さな変化の有無は、この回数では区別できません（「2026-10-18 TASK 5 フォローアップ（検証の安定性）」節）。
 - 自己監査の値は、正解ラベルのない確率です。F06のUNCERTAIN 0.570が、Noulint自身のコードに対して正しい判定かどうかは判定できません。案Bの採否は、devの測定だけで決めました。自己監査の結果を見て、プロンプトは変えていません。
 - sourceと質問の両方が残課題の節の自己監査から変わっているため、ruleごとの差を、プロンプトの変更だけによるものとはみなしません。
 
@@ -4543,9 +4543,9 @@ NOULINT_PROVIDER=typesafe bun --env-file=".env" "scripts/eval-prompt-quality.ts"
 ### 残る制約と未検証事項
 
 - S04: devとtestの差の原因は、作業1の推測のまま未検証です。確かめるには、testと同じ構造（1つの関数の中に、順序に依存する実装を書く）のS04のviolationをdevに加えて測る必要があります。S04のプロンプトは、この節では変えていません。
-- F06: devの`rs-dev-f06-clean`（0.310〜0.350）と`rs-dev-f06-clean-2`（0.380〜0.430）は、案BでもUNCERTAINです。testのRustの2件はPASSでした。理由は確かめていません。
+- F06: devの`rs-dev-f06-clean`（0.310〜0.350）と`rs-dev-f06-clean-2`（0.380〜0.430）は、案BでもUNCERTAINです。testのRustの2件はPASSでした。理由は確かめていません。（後日の訂正）以前の前提: 理由を確かめていませんでした。判断を変えた根拠: sampleのコードを、F06のcriteriaの部分ごとに対応させました。現在の判断: devのRustの2件にだけある構造（入口であることを関数名`run`だけが示す、変換の補助関数`whole_number`が環境変数を読む）を記録しました。確率の差がこの構造によるかどうかは推測で、確かめていません（「2026-10-18 TASK 5 フォローアップ（検証の安定性）」節）。
 - F06: 案Bの効果を、YES側の文とNO側の文に分けて測っていません。F06のviolationの一部は、BLOCKからWARNになりました（揺れの範囲内）。
-- F06: 案Bの版での自己監査は1回だけです。F06のUNCERTAIN 0.570と、S05のPASSからUNCERTAINへの変化（0.280→0.360）は、1回の観測です。
+- F06: 案Bの版での自己監査は1回だけです。F06のUNCERTAIN 0.570と、S05のPASSからUNCERTAINへの変化（0.280→0.360）は、1回の観測です。（後日の訂正）以前の前提: 自己監査は1回だけで、S05の変化は1回の観測でした。判断を変えた根拠: 同じ版で自己監査を2回追加し、3回にしました。現在の判断: F06は3回ともUNCERTAIN（0.570・0.530・0.580）です。S05は0.360・0.300・0.300で、上昇は続いていません。0.360は、同じrequestへの応答の揺れと判断します（「2026-10-18 TASK 5 フォローアップ（検証の安定性）」節）。
 - 追加したsampleは、F06の定義から作った各言語1件ずつです。ほかの設計・言語・プロジェクトへの一般化は未検証です。
 - `rs-test-s02-clean`は、今回の2回もUNCERTAIN（0.400・0.410）です。`py-test-s02-clean`も、今回2でUNCERTAIN（0.320）でした。S02は、この作業で変更していません。
 - 2-A: 効果は「効果未確認」のままです。
@@ -4554,4 +4554,526 @@ NOULINT_PROVIDER=typesafe bun --env-file=".env" "scripts/eval-prompt-quality.ts"
 - Jevでは、作業ツリーの差分に対するchange reviewが、予算判定によって送信前にERRORになります。この作業では扱っておらず、この作業の差分はchange reviewで評価していません。
 - 自己監査で、partitionをまたぐ依存関係（今回は874のうち725）を同時に評価したかどうかは未検証です。
 - 揺れ: devの0.140は残課題の節の基準の3回、testの0.110は今回の2回から求めた値です。条件5の閾値も観測から求めた値です。どれも少ない回数の観測で、統計的な信頼区間ではありません。
-- 全テストの3回目で失敗した`test/install-sh.test.ts`の1件（exit status 143）の原因は、調べていません。このファイルの単独実行と、全テストの4回目では成功しました。
+- 全テストの3回目で失敗した`test/install-sh.test.ts`の1件（exit status 143）の原因は、調べていません。このファイルの単独実行と、全テストの4回目では成功しました。（後日の訂正）以前の前提: 原因は調べていませんでした。判断を変えた根拠: 3回目の出力、macOSの電源管理のログ、一時停止による再現、スリープを防いだ30回の実行です。現在の判断: 実行中のアイドルスリープでテストの時間制限を超え、Bunがinstallerを終了させた失敗です。`scripts/install.sh`の不具合ではなく、テストは変えていません（「2026-10-18 TASK 5 フォローアップ（検証の安定性）」節）。
+
+## 2026-10-18 TASK 5 フォローアップ（検証の安定性）
+
+「2026-10-18 TASK 5 フォローアップ（F06の境界）」節（以下、F06の節）の「残る制約と未検証事項」のうち、次の3点を扱います。
+
+- 全テストの3回目で失敗した`test/install-sh.test.ts`の1件（exit status 143）の原因を、調べていませんでした（作業1）。
+- 案Bの版での自己監査は1回だけで、S05のPASSからUNCERTAINへの変化（0.280→0.360）は1回の観測でした（作業2）。
+- devの`rs-dev-f06-clean`・`rs-dev-f06-clean-2`は案BでもUNCERTAINのままで、理由を確かめていませんでした（作業3）。
+
+対象は、F06の節の最終版（HEAD `5f241b3`、project `6c2979a6…`、change `7e258aac…`、detail `787366cd…`）です。この節では、次のものを変更していません。
+
+- 評価プロンプト（`src/review/rules.ts`、`src/review/state.ts`）
+- 評価データセット、評価ハーネス、テスト
+- `scripts/install.sh`、`package.json`の`test` script
+- 閾値0.3/0.7/0.9、aggregation、partition、MECE検証、provider adapter
+- `.noulint.json`、Git ignore設定、`AGENTS.md`
+
+test splitは実行していません。APIを使ったのは、作業2の自己監査2回だけです。
+
+- installer（作業1）: テストがBunの既定の時間制限（5000ms）を超えると、Bunは、そのテストが`Bun.spawnSync`で起動したinstallerにSIGTERMを送ります。installerは、`scripts/install.sh`の122行のtrapで143を返します。3回目の失敗は、この経路で起きました。時間制限を超えた理由は、全テストの実行中に起きたmacOSのアイドルスリープ（26秒）です。並列実行の負荷、共有資源の競合、`scripts/install.sh`の不具合ではありません。スリープを防いだ30回の実行（`package.json`の`test` script、並列オプションなし、このファイルだけ、の各10回）は、すべて成功しました。テストは修正していません。
+- 自己監査（作業2）: 同じ版で自己監査を2回追加し、F06の節の1回と合わせて3回にしました。
+  - S05は0.360・0.300・0.300（UNCERTAIN・PASS・PASS）です。3回とも、S05の最大はgitの6ファイルのpartitionで、このpartitionへのrequestは3回で同じ（request hashが同じ）でした。S05の上昇は続いておらず、1回だけの揺れと判断します。
+  - F06は、3回ともUNCERTAIN（0.570・0.530・0.580）でした。
+- Rust（作業3）: devのRustの2件には、ts・pyの同じ題材にも、testのRustの2件にもない構造があります。
+  - `rs-dev-f06-clean`: 入口であることを示すのが、関数名`run`だけです。
+  - `rs-dev-f06-clean-2`: 環境変数を読むのが、変換の補助関数`whole_number`です。
+
+  確率の差がこの構造によるかどうかは推測で、確かめていません。`rs-dev-f06-clean-2`は境界があいまいですが、ラベルと内容の不一致とまでは判断しませんでした。評価データは変えていません。
+
+### installerのテストの失敗（作業1）
+
+この作業は、自己監査の前に、作業ツリーへ書き込むほかの処理と並行させずに行いました。テストのログとJUnit XMLは、リポジトリの外の一時ディレクトリに保存しました。各回の前後で、作業ツリーの状態（`git --no-optional-locks status --porcelain=v1 -uall --ignored`のhash）は変わっていません。
+
+#### 以前の前提
+
+F06の節は、全テストの3回目で`test/install-sh.test.ts`の`rollback failure retains the previous binary in its stage without hiding the version error`が失敗したことを記録しました。期待したexit status 1に対して、143でした。このテストだけで27.9秒、全体で50.71秒かかりました。原因は調べていませんでした（F06の節「検証」）。
+
+#### exit status 143になる経路
+
+- テストは、`install()`（`test/install-sh.test.ts`の225〜241行）で、installerを`Bun.spawnSync(["/bin/sh", INSTALLER, …])`として起動します。
+- このテスト（630〜666行）は、個別のtimeoutを指定していません。リポジトリに`bunfig.toml`もないため、Bunの既定の5000msが適用されます。テストファイルには、`sleep`・`setTimeout`などの待機もありません。
+- このテストで期待する経路は、次のとおりです。このshimはsignalを送りません。
+  1. 置き換えた実行ファイルの`--version`が3で終わります（`scripts/install.sh`の186行）。
+  2. `mv`のshim（642〜645行）が戻しに失敗します。
+  3. installerが`rollback failed; …`を出し（105行）、exit status 1で終わります。
+- `scripts/install.sh`は、122行の`trap 'exit 143' 15`で、SIGTERMを143に変えます。
+  - この行より前にSIGTERMを受けると、shはsignalで終わり、Bunはexit statusを`null`と報告します。
+  - trapは、実行中の前景の子プロセスが終わった後に実行されます（`/bin/sh`はbash 3.2.57）。
+- テストファイルの中で`kill`を使うのは、signalのテストのshim（545行、584行）だけです。どちらも、同じテストのinstallerに送ります。
+- Bunの文書（`node_modules/bun-types/docs/test/writing-tests.mdx`の77行、118〜120行）によると、テストがtimeoutすると、Bunはそのテストが起動して実行中のプロセスをkillします。対象は、`Bun.spawn`・`Bun.spawnSync`などで起動したプロセスです。
+  - リポジトリの外で、小さなテストで確かめました。子のshに`trap 'exit 143' 15`を置き、1000msのtimeoutを超えさせました。
+  - Bunは`killed 1 dangling process`を出しました。`spawnSync`のexit statusは143で、テストは`Received: 143`と`this test timed out after 1000ms.`で失敗しました。
+- 同じ方法で、同期のテスト（`Bun.spawnSync`で0.6秒）を15件並べ、`--concurrent`で実行しました。
+  - テストは1件ずつ実行され、timeoutの計測もそれぞれの開始から始まりました。
+  - 合計は9.3秒で、timeoutはありませんでした。
+
+#### 前回の3回目の記録
+
+前回の作業の一時ディレクトリに、3回目の出力が残っていました。失敗の行の直後に、timeoutの行があります。
+
+```text
+Expected: 1
+Received: 143
+(fail) rollback failure retains the previous binary in its stage without hiding the version error [27942.39ms]
+  ^ this test timed out after 5000ms.
+Ran 640 tests across 52 files. [50.71s]
+```
+
+3回目は、2026-10-18T02:19:49Z（JST 11:19:49）に始まり、02:20:40Z（JST 11:20:40）に終わりました。前回の作業の記録では、この間に同じ作業から実行したコマンドはありません。macOSの電源管理のログ（`pmset -g log`）には、この間に次の記録があります（JST）。
+
+| 時刻 | 記録 |
+| --- | --- |
+| 11:16:08 | 画面がオフになった |
+| 11:20:05 | `caffeinate`によるスリープ防止のassertionが終わり、assertionがなくなった |
+| 11:20:10 | `Entering Sleep state due to 'Idle Sleep'`（バッテリー駆動、残量27%、26秒） |
+| 11:20:36 | `DarkWake from Deep Idle`（5秒） |
+| 11:20:41 | `Entering Sleep state due to 'Maintenance Sleep'` |
+
+- スリープは、3回目の開始から約21秒後に始まり、26秒続きました。
+- 3回目の全体の50.71秒は、ほかの回の約21秒に、このスリープの26秒を足した値に近い値です。テストの27,942msも、この26秒を含みます。
+- 3回目は、スリープから一時的に復帰した5秒の間（11:20:36〜11:20:41）に終わっています。
+- このマシンの現在の電源の設定（`pmset -g custom`）は、次のとおりです。
+  - バッテリー駆動では、画面のスリープが5分、システムのスリープが1分です。
+  - AC電源では、画面のスリープが0（しない）、システムのスリープが1分です。
+
+#### 一時停止による再現
+
+スリープの代わりに、プロセスを一時停止して再現しました。
+
+- 該当テストだけを実行する`bun test`（`--parallel --concurrent test/install-sh.test.ts -t "rollback failure"`）を起動しました。
+- installerの実行中に、`bun test`のプロセスグループを`SIGSTOP`で止め、決めた秒数の後に`SIGCONT`で再開しました。
+- installerとその子プロセスが、`bun test`と同じプロセスグループに入ることを確かめてから実行しました。
+
+| 止めた時点（`bun test`の起動から） | 停止の長さ | 回数 | 結果 |
+| --- | --- | ---: | --- |
+| installerの開始直後（0.06秒） | 8秒 | 1 | 失敗。`Received: null`、`this test timed out after 5000ms.`、8,066ms |
+| SHA-256の確認の途中（`hash.js`の実行中、0.58〜0.71秒） | 8秒 | 3 | 3回とも失敗。`Received: 143`、`this test timed out after 5000ms.`、8,582〜8,732ms |
+| installerの開始直後（0.06秒） | 2秒 | 1 | 成功（全体2.91秒） |
+| SHA-256の確認の途中（0.58秒） | 4秒 | 1 | 成功（全体4.68秒） |
+
+- このほかに、印にしたプロセスを検出できず、止められなかった回が4回ありました。止めていないので、比較から除きました（4回とも成功）。
+- timeoutより長く止めると失敗し、短く止めると成功しました。
+  - `hash.js`の実行中に止めた回は、3回目の出力と同じ形（`Received: 143`と`this test timed out after 5000ms.`）で失敗しました。
+  - installerの開始直後に止めた回は、`Received: null`でした。SIGTERMが、trapの設定（122行）より前に届いたと判断します。
+
+#### 10回ずつの実行
+
+システムのスリープの影響を除くため、30回を`caffeinate -i`の下で、1回ずつ順に実行しました。
+
+- 電源管理のログでは、この間（JST 13:20〜13:42）、`caffeinate`のスリープ防止のassertionが保持されていました。スリープと復帰の記録は0件です。
+- この間に電源の記録は1回（13:23）あり、バッテリー駆動（残量95%）でした。
+- JUnit XMLでテストごとの所要時間を残すため、各コマンドに`--reporter=junit --reporter-outfile=<リポジトリの外のファイル>`を加えました。
+- `bun run test`に加えた引数は、`package.json`の`test` scriptにそのまま渡ります（`bun --no-env-file test --parallel --concurrent "--reporter=junit" …`）。
+
+| 実行 | コマンド | 時刻（UTC） | 結果 | 全体の所要時間 | install-shのファイル | install-shで最長のテスト | 対象のテスト |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `package.json`の`test` script | `bun run test --reporter=junit …` | 04:20:42〜04:24:16 | 10回とも635 pass・5 skip・0 fail | 20.23〜23.32秒 | 20.16〜23.25秒 | 1.060〜2.078秒 | 0.850〜1.025秒 |
+| 並列オプションなし | `bun --no-env-file test --reporter=junit …` | 04:24:16〜04:38:54 | 10回とも635 pass・5 skip・0 fail | 83.53〜88.94秒 | 20.97〜26.47秒 | 1.137〜2.632秒 | 0.870〜2.632秒 |
+| `test/install-sh.test.ts`だけ | `bun --no-env-file test --parallel --concurrent test/install-sh.test.ts --reporter=junit …` | 04:38:54〜04:42:31 | 10回とも35 pass・0 fail | 21.09〜22.92秒 | 21.06〜22.89秒 | 1.108〜2.813秒 | 0.871〜1.056秒 |
+
+- 30回とも、失敗したテストと、timeoutの行は0件でした。5 skipは、PowerShell／Windows依存の既存のものです。
+- 対象のテストは、30回で0.850〜2.632秒でした。5000msのtimeoutまで、2.3秒以上の余裕がありました。
+- 全テストの実行で最も長いテストは、`test/provider-audit-flow.test.ts`の`nonempty Cloudflare sources use one canonical request with and without details`（4.02〜5.68秒）です。このテストには、15,000msの個別のtimeoutがあります（425行）。
+- 並列実行の10回について:
+  - install-shのファイルが、毎回最も長くかかりました。全体はその直後に終わりました（JUnitの全体の時間との差は0.036〜0.054秒）。
+  - 2番目に長い`test/review-source.test.ts`は、11.90〜14.71秒で終わりました。
+  - 対象のテストは35件中33番目で、ファイルの開始から17.69〜20.42秒後に始まりました。
+  - 直前1分間のload averageは、1.35〜8.16でした（10 CPU）。
+
+#### 原因の分類
+
+| 分類 | 判断 | 根拠 |
+| --- | --- | --- |
+| (a) 並列実行の負荷で、テストの時間制限を超えた | 経路は当てはまる。理由は当てはまらない | 3回目の出力に`this test timed out after 5000ms.`があり、時間制限を超えています。超えた理由は、実行中のスリープ（26秒）です。並列実行の10回では、対象のテストは1.025秒以下でした |
+| (b) 共有資源の競合 | 当てはまらない | fixtureはテストごとに`mkdtemp`で作ります。テストファイルの中のsignalは、同じテストのinstallerにだけ送ります。失敗の形は、timeoutによるkillで説明できます |
+| (c) `scripts/install.sh`の不具合 | 当てはまらない | SIGTERMを受けて143で終わるのは、122行のtrapのとおりの動作です。signalのテスト（522〜611行）が確かめている動作でもあります |
+| (d) 特定できなかった | 当てはまらない | 上の記録と再現で、経路と理由を特定しました |
+
+分類は、(a)の経路（テストの時間制限の超過）です。ただし、(a)の「並列実行の負荷で」は当てはまらず、時間制限を超えた理由はmacOSのアイドルスリープです。経路は次のとおりです。
+
+1. 全テストの実行中、開始から約21秒後に、システムがアイドルスリープに入りました（26秒）。
+2. 復帰したとき、実行中だった対象のテストは、5000msのtimeoutを超えていました。
+3. Bunは、このテストが`Bun.spawnSync`で起動したinstallerに、SIGTERMを送りました。
+4. installerは、122行のtrapで143を返しました。テストは、`expect(result.status).toBe(1)`で失敗しました。
+
+#### 修正の有無
+
+テストは修正していません。`scripts/install.sh`と`package.json`の`test` scriptも変えていません。
+
+- 並列実行の負荷では、対象のテストは時間制限の5分の1程度で終わり、10回とも成功しました。負荷による時間超過を防ぐ修正は、必要ありません。
+- スリープの長さには上限がありません。timeoutを延ばしても、それより長いスリープでは同じように失敗します。また、スリープの間に実行中だったテストは、どれも同じように失敗し得ます。テスト側の修正では直せません。
+- 並列オプションは原因ではないため、外す必要はありません。
+
+macOSで全テストを実行する場合、スリープを防ぐことが対策の候補です（例: `caffeinate -i bun run test`）。この作業では、実行の手順を変えていません。
+
+#### 推測と制限
+
+- 3回目で対象のテストだけが失敗した理由は、次のように推測します。
+  - 並列実行の10回では、開始から約15秒後には、install-sh以外のファイルが終わっています。
+  - 対象のテストは、ファイルの開始から約18〜20秒後に始まり、約1秒で終わります。
+  - スリープが始まった開始から約21秒後には、対象のテストだけが実行中だった可能性が高いと考えます。
+  - 3回目のテストごとの所要時間は残っていないため、確かめられません。
+- 3回目で、スリープが始まったときにinstallerがどの段階にいたかは、わかりません（3回目のstderrは保存していません）。exit statusが143なので、SIGTERMはtrapの設定（122行）の後に届いたと判断します。
+- 一時停止による再現は、システムのスリープと同じではありません。スリープの間にBunのtimeoutの計測がどう進むかは、直接は観測していません。3回目のテストの所要時間（27,942ms）がスリープの26秒を含むことから、計測にスリープの時間が含まれたと判断します。
+
+### 自己監査の再実行（作業2）
+
+#### 方法
+
+F06の節の「自己監査」と同じコマンドで、production経路の自己監査を2回続けて実行しました（以下、今回1・今回2）。
+
+- 実際のJev production adapterを使い、`NOULINT_PROVIDER=typesafe`を指定しました。
+- Cloudflare（Clef）は使っていません。`--experimental-provider`も指定していません。
+
+```sh
+NOULINT_PROVIDER=typesafe bun --env-file=".env" "src/cli/cli.ts" --project --certificate "<一時ディレクトリ>/<回>-self-certificate.json"
+bun --no-env-file "scripts/verify-certificate.ts" "<一時ディレクトリ>/<回>-self-certificate.json" --repo "." --replan
+```
+
+- 対象は、HEAD `5f241b3`の、変更のない作業ツリーです。プロンプトとテストは変えていないため、記録するテストの差分はありません。
+- certificateは、リポジトリの外の一時ディレクトリに保存しました。
+- 各回の直後、作業ツリーを変える前に、同じscriptの中で、独立検証と`--replan`を実行しました。
+- 各回の前後で、作業ツリーの状態（`git --no-optional-locks status --porcelain=v1 -uall --ignored`のhash）は変わっていません。
+- 実行した時刻は、次のとおりです。電源管理のログでは、この間にスリープと復帰の記録はありません。
+  - 今回1: 2026-10-18T04:44:54Z〜04:46:15Z
+  - 今回2: 04:46:20Z〜04:47:40Z（JSTでは13:44〜13:47）
+
+#### 結果
+
+2回とも、自己監査はexit code 0で終わりました。独立検証は`verified`、`--replan`は`planHash reproduced`でした。照合した内容は、2回とも次のとおりです。
+
+- 226 source（2,417,061 bytes、切り詰め0件）
+- 20 rule・question・obligation・ContextPlan（不足sourceのあるContextPlanは0件）
+- 160 partition/request、3,200 evaluation、20 aggregation
+
+certificateから数え直して、次のことを確かめました。
+
+- obligation IDの集合は、8か所で一致し、重複はありません。8か所は、obligation一覧、planned、ContextPlan、evaluated、evaluation記録、aggregated、aggregation結果、状態です。
+- 全20件のevaluation/aggregation/certificate状態は、`complete`です。
+- 160 requestは、すべてHTTP 200で成功しました。retry、failed attempt、unknown usageは0件です。
+- 全3,200 evaluationは`answered`です。provider IDは`typesafe`、model IDは`jev`、報告modelは`jev-1.13.0`です。
+- readinessは`ready`です。
+
+| 項目 | 今回1 | 今回2 |
+| --- | --- | --- |
+| plan ID | `mece:4cc040b9992a8986e371146eeae74d3299938eda00a24381c0135288984212f7` | 今回1と同じ |
+| plan hash | `e75724c464d8e00655f67824af021b46e6100eee7164e17d2aa871c11c5c1fb9` | 今回1と同じ |
+| snapshot hash | `180142c147b1888d68976bab86306994d9f4e155b1cfe4022ce3ed80bafb9ce7` | 今回1と同じ |
+| certificate hash | `172b291c218e33dd79ecd1def701d3efdf0bae73f464ac9a09cdedb8d2a1e07c` | `3bafbae920685b1915be525ef4bbf60afc2728ac8f7e91d8c551bfe82a6be5c7` |
+
+- rule manifest hash（`2627761d…`）とquestion manifest hash（`1dd3fd05…`）は、F06の節の自己監査と同じです。
+- 今回1と今回2では、160 requestのrequest hashの集合が同じです。
+
+F06の節の自己監査との違いは、次のとおりです。
+
+- 226 sourceのうち内容が違うのは、研究記録（535,681→560,104 bytes）だけです。F06の節の自己監査は、研究記録にその結果を書く前に実行しました。
+- partitionは、158から160に増えました。
+  - 研究記録だけのpartitionが30から31に、`docs/decision-providers.md`だけのpartitionが2から3に増えたためです。
+  - 研究記録が長くなり、partitionの区切りが変わりました。
+- 3回でrequest hashが同じpartitionは、124個です。
+- 検出された874の依存関係のうち725は、partitionをまたぎます（F06の節と同じ）。
+
+20 ruleの判定と値は、次のとおりです。
+
+| rule | F06の節（案B） | 今回1 | 今回2 |
+| --- | --- | --- | --- |
+| F01_SHARED_MUTABLE_STATE | UNCERTAIN 0.330 | UNCERTAIN 0.310 | UNCERTAIN 0.350 |
+| F02_MUTATION_SCOPE | UNCERTAIN 0.430 | UNCERTAIN 0.410 | UNCERTAIN 0.410 |
+| F03_EFFECT_SEPARATION | UNCERTAIN 0.400 | UNCERTAIN 0.360 | UNCERTAIN 0.430 |
+| F04_EFFECT_LOCALITY | PASS 0.290 | PASS 0.290 | UNCERTAIN 0.320 |
+| F05_HIDDEN_STATE_DEPENDENCY | UNCERTAIN 0.580 | UNCERTAIN 0.610 | UNCERTAIN 0.630 |
+| F06_NONDETERMINISTIC_INPUT | UNCERTAIN 0.570 | UNCERTAIN 0.530 | UNCERTAIN 0.580 |
+| F07_EXPLICIT_DATA_FLOW | UNCERTAIN 0.510 | UNCERTAIN 0.530 | UNCERTAIN 0.490 |
+| F08_VALUE_TRANSFORMATION | UNCERTAIN 0.320 | UNCERTAIN 0.310 | UNCERTAIN 0.340 |
+| F09_FUNCTION_COMPOSITION | UNCERTAIN 0.320 | UNCERTAIN 0.360 | UNCERTAIN 0.370 |
+| F10_FAILURE_AS_DATA | UNCERTAIN 0.530 | UNCERTAIN 0.570 | UNCERTAIN 0.620 |
+| S01_TYPE_MODULE_RESPONSIBILITY | UNCERTAIN 0.560 | UNCERTAIN 0.590 | UNCERTAIN 0.520 |
+| S02_FUNCTION_RESPONSIBILITY | UNCERTAIN 0.490 | UNCERTAIN 0.500 | UNCERTAIN 0.500 |
+| S03_VARIANT_EXTENSION | UNCERTAIN 0.440 | UNCERTAIN 0.420 | UNCERTAIN 0.500 |
+| S04_BEHAVIOR_EXTENSION | UNCERTAIN 0.490 | UNCERTAIN 0.550 | UNCERTAIN 0.550 |
+| S05_LSP_PRECONDITIONS | UNCERTAIN 0.360 | PASS 0.300 | PASS 0.300 |
+| S06_LSP_POSTCONDITIONS | PASS 0.240 | PASS 0.220 | PASS 0.230 |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | UNCERTAIN 0.410 | UNCERTAIN 0.390 | UNCERTAIN 0.380 |
+| S08_CONSUMER_INTERFACE | PASS 0.270 | UNCERTAIN 0.370 | PASS 0.280 |
+| S09_IMPLEMENTATION_INTERFACE | PASS 0.140 | PASS 0.140 | PASS 0.140 |
+| S10_DEPENDENCY_INVERSION | UNCERTAIN 0.460 | UNCERTAIN 0.450 | UNCERTAIN 0.430 |
+
+3回とも、PASSは4 rule、UNCERTAINは16 ruleで、WARNとBLOCKは0です。PASSになったruleの組は、3回で違います。
+
+| 回 | PASSのrule |
+| --- | --- |
+| F06の節 | F04・S06・S08・S09 |
+| 今回1 | F04・S05・S06・S09 |
+| 今回2 | S05・S06・S08・S09 |
+
+S05とF06について、値が最大のpartitionと、gitの6ファイルのpartition（state hash `ea8908d6…`）の値を並べます。6ファイルは、`src/git/command.ts`、`src/git/paths.ts`、`src/git/repository.ts`、`src/git/root.ts`、`src/type/git.ts`、`test/git-paths.test.ts`です。indexの違い（61と63）は、partitionの数が変わったためです。
+
+| 項目 | F06の節 | 今回1 | 今回2 |
+| --- | --- | --- | --- |
+| S05の最大 | 0.360（index 61、gitの6ファイル） | 0.300（index 63、gitの6ファイル） | 0.300（index 63、gitの6ファイル） |
+| S05の2番目 | 0.280（index 74） | 0.250（index 76） | 0.260（index 76） |
+| S05が0.3を超えたpartition | 1/158 | 0/160 | 0/160 |
+| S05の平均 | 0.097 | 0.096 | 0.096 |
+| F06の最大 | 0.570（index 53、`scripts/prompt-quality/evaluate.ts`・`results.ts`） | 0.530（index 55、同じ2ファイル） | 0.580（index 15、研究記録だけ） |
+| F06の2番目 | 0.530（index 15、研究記録だけ） | 0.520（index 15、研究記録だけ） | 0.550（index 55、`evaluate.ts`・`results.ts`） |
+| F06が0.3を超えたpartition | 11/158 | 12/160 | 13/160 |
+| F06の平均 | 0.135 | 0.134 | 0.136 |
+| gitの6ファイルのpartitionのS05 | 0.360 | 0.300 | 0.300 |
+| gitの6ファイルのpartitionのF06 | 0.500 | 0.490 | 0.490 |
+
+- S05の2番目のpartition（index 74・76）は、`src/review/decision.ts`、`src/review/providers/clef/response.ts`、`src/review/system-one-request.ts`の3ファイルです。
+- 次のpartitionへのrequestは、3回で同じです。
+  - S05の2番目のpartition
+  - F06の`evaluate.ts`・`results.ts`のpartition（3回の値は0.570・0.530・0.550）
+- index 15は、3回とも研究記録の463〜626行で、この範囲の内容は同じです。ただし、F06の節と今回では、requestが違います。partitionのstateには、ファイルの一部を渡すときにファイルの総行数が入り、研究記録の総行数が変わったためです。今回1と今回2では、requestが同じです。
+
+S05を、F06の節より前の自己監査と並べます。
+
+- 2026-10-17以降の自己監査は、certificateが`eval/prompt-quality/results/`に残っています。S05を決めたpartitionと、そのpartitionへのrequest hashを確かめました。
+- S05の質問（question hash `538ebc1f…`）は、10回すべてで同じです。
+- gitの6ファイルの内容は、10回とも同じです。requestが違うのは、同じrequestに入るほかのruleの質問か、`src/review/state.ts`の内容が変わったためです。
+
+| 自己監査 | S05 | S05を決めたpartition | そのpartitionへのrequest |
+| --- | --- | --- | --- |
+| 「2026-10-17 rule質問の複合条件と主観語の削減」節 | PASS 0.280 | gitの6ファイル（index 40） | `4f1400ed…` |
+| 測定基盤の節 | PASS 0.300 | gitの6ファイル（index 43） | `4f1400ed…` |
+| プロンプト修正の節 | PASS 0.280 | gitの6ファイル（index 47） | `58d27ee9…` |
+| 整理の節のF06だけを戻した版 | PASS 0.300 | gitの6ファイル（index 47） | `27f648e5…` |
+| 整理の節の対照（現行版の文面） | PASS 0.300 | gitの6ファイル（index 47） | `58d27ee9…` |
+| 整理の節の最終 | PASS 0.270 | gitの6ファイル（index 51） | `58d27ee9…` |
+| 残課題の節の最終 | PASS 0.280 | gitの6ファイル（index 56） | `645ff49f…` |
+| F06の節（案B） | UNCERTAIN 0.360 | gitの6ファイル（index 61） | `a938a5b0…` |
+| 今回1 | PASS 0.300 | gitの6ファイル（index 63） | `a938a5b0…` |
+| 今回2 | PASS 0.300 | gitの6ファイル（index 63） | `a938a5b0…` |
+
+- gitの6ファイルのpartitionのstate hashは、プロンプト修正の節から今回2まで`ea8908d6…`で同じです。その前の2回は`1a071ff3…`です。
+- 「2026-10-16 プロジェクト固有前提の除去」節の自己監査（変更前・変更後）のS05は、どちらもPASS 0.250です。この2回のcertificateは保存されていないため、partitionは確かめていません。
+
+devのS05のsample 6件の、S05の値は次のとおりです。既存の記録から読み取り、測り直していません。
+
+- 基準1〜3は、残課題の節の採用版（`8d981d0e…`、`2026-10-18-jev-remaining-base-dev-1.jsonl`〜`-3.jsonl`）です。
+- 案B-1〜B-3は、F06の節の案B（`6c2979a6…`、`2026-10-18-jev-f06-boundary-B-dev-1.jsonl`〜`-3.jsonl`）です。
+
+| sample | 基準1 | 基準2 | 基準3 | 案B-1 | 案B-2 | 案B-3 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ts-dev-s05-clean` | PASS 0.130 | PASS 0.130 | PASS 0.120 | PASS 0.130 | PASS 0.120 | PASS 0.120 |
+| `py-dev-s05-clean` | PASS 0.180 | PASS 0.190 | PASS 0.170 | PASS 0.200 | PASS 0.190 | PASS 0.180 |
+| `rs-dev-s05-clean` | PASS 0.140 | PASS 0.150 | PASS 0.130 | PASS 0.140 | PASS 0.120 | PASS 0.140 |
+| `ts-dev-s05-violation` | WARN 0.830 | WARN 0.740 | UNCERTAIN 0.690 | WARN 0.770 | WARN 0.720 | WARN 0.800 |
+| `py-dev-s05-violation` | WARN 0.840 | WARN 0.840 | WARN 0.810 | WARN 0.820 | WARN 0.820 | WARN 0.850 |
+| `rs-dev-s05-violation` | WARN 0.850 | WARN 0.830 | WARN 0.870 | WARN 0.850 | WARN 0.840 | WARN 0.840 |
+
+事実:
+
+- gitの6ファイルのpartitionへのrequestは、F06の節・今回1・今回2で同じです。
+  - request hashは`a938a5b0…`、state hashは`ea8908d6…`、question set hashは`75799dfd…`、inputは7,742 tokensです。
+  - このrequestへのS05は0.360・0.300・0.300で、responseのhashは3回とも違います。
+- 2026-10-17以降の10回の自己監査で、S05を決めたpartitionは、10回ともgitの6ファイルのpartitionです。
+- S05が0.300を超えたのは、F06の節の0.360の1回だけで、ほかの9回は0.270〜0.300です。
+- 同じrequestを繰り返した組での、S05の値は次のとおりです。
+  - `4f1400ed…`の2回: 0.280・0.300
+  - `58d27ee9…`の3回: 0.280・0.300・0.270
+  - `a938a5b0…`の3回: 0.360・0.300・0.300
+- 3回でrequest hashが同じ124 partitionについて、ruleごとに、3回の値の幅（最大−最小）を求めました。
+  - S05の幅の最大は、gitの6ファイルのpartitionの0.060です。2番目は0.030です。
+  - 20 rule全体（2,480組）では、幅の最大は0.110（F10とS08）です。0.050以上は44組、0.060以上は20組でした。
+- 3回の間で分類が変わったruleは、F04、S05、S08です。
+  - F04は0.290・0.290・0.320でした。今回2の最大（0.320）は研究記録だけのpartition（index 15）で、このpartitionへのrequestは今回1と同じです（今回1は0.290）。
+  - S05は0.360・0.300・0.300でした。
+  - S08は0.270・0.370・0.280でした。今回1の最大（0.370）は`scripts/verify-system-one.ts`だけのpartitionです。このpartitionへのrequestは3回で同じで、値は0.260・0.370・0.280でした。
+- devのS05のsample 6件では、基準と案Bの値の範囲が重なっています。3回の平均の差（案B−基準）は、6件とも-0.007〜+0.010です。36個の値のうち、cleanはすべてPASSです。violationは、`ts-dev-s05-violation`の基準3（UNCERTAIN 0.690）を除いてWARNです。
+- F06は、3回ともUNCERTAIN（0.570・0.530・0.580）です。gitの6ファイルのpartitionのF06は、0.500・0.490・0.490です。
+
+解釈と制限:
+
+- S05の0.360は、同じrequestへの応答の揺れで、上昇は続いていないと判断します。
+  - 同じrequestへのほかの2回の応答は、どちらも0.300でした。
+  - 0.360との差0.060は、同じrequestでほかのruleに見られた幅（最大0.110）の範囲内です。
+- F06の節は、F06の質問の変更がS05の回答に影響した可能性を挙げました（F06の節「自己監査」）。
+  - 0.360への上昇は続いていないため、この可能性を支える観測はなくなりました。
+  - ただし、F06の質問を変えた後の3回（0.360・0.300・0.300）は、変える前の値（0.270〜0.300）より小さくはありません。質問の変更による小さな変化があるかどうかは、この回数では区別できません。
+- S05の値は、PASSの上限（0.3）にあります。今回1・今回2のS05はPASSですが、0.010上がればUNCERTAINになります。
+- F04とS08も、3回の間に、PASSとUNCERTAINの間を移りました。同じrequestへの応答の揺れによるものです。PASSとUNCERTAINの境界の付近にあるruleの判定は、1回の自己監査からは決められません。
+- devのS05の6件では、案Bの前後で、揺れを超える値の変化は見られません。devでは、F06の質問の変更がS05に影響した証拠はありません。ただし、devのS05のsampleは、gitの6ファイルのpartitionとは別のコードです。
+- F06のWARNは、案Bの版の3回で一度も出ていません。
+  - gitの6ファイルのpartitionのF06は、3回とも0.490〜0.500です。F06の節より前の0.810〜0.840には戻っていません。
+  - F06の節の解釈（WARNが消えたのは、F06のcriteriaを加えたため）は、3回の観測と合います。
+  - F06の最大のpartitionは、回によって違います（`evaluate.ts`・`results.ts`のpartitionと、研究記録だけのpartition）。
+- 自己監査の値は、正解ラベルのない確率です。自己監査の結果を見て、プロンプトは変えていません。
+
+### RustのF06のclean（作業3）
+
+この作業では、APIを呼ばず、プロンプトと評価データも変えていません。使ったのは、評価データのコードとmanifest、既存の測定記録だけです。測定記録は、次の3つです。
+
+- 残課題の節の基準1〜3
+- F06の節の案B-1〜B-3
+- F06の節の最終版のtest 2回（`2026-10-18-jev-f06-boundary-final-test-1.jsonl`・`-2.jsonl`、以下、最終test 1・2）
+
+#### 以前の前提
+
+F06の節は、devの`rs-dev-f06-clean`（0.310〜0.350）と`rs-dev-f06-clean-2`（0.380〜0.430）が、案BでもUNCERTAINだったことを記録しました。対応するtestのRustの2件は、PASSでした。理由は確かめていませんでした（F06の節「案Bの判断」「test」「残る制約と未検証事項」）。
+
+#### sampleのコードとF06の各部分の対応
+
+F06の最終版の質問（project用）とcriteriaを、次の部分に分けました。
+
+| 記号 | 部分 | 文面 |
+| --- | --- | --- |
+| Y1 | criteria YES | `Otherwise deterministic business or computational logic reads time, randomness, environment state, process state, or another non-deterministic input itself` |
+| Y2 | criteria YES | `so its result is not determined by its parameters and injected dependencies` |
+| N1 | criteria NO | `The otherwise deterministic logic receives each such value as a parameter or injected dependency` |
+| N2 | criteria NO | `an infrastructure adapter whose own responsibility is to interact with the process, environment, clock, or another external system reads the input and the otherwise deterministic logic receives that value as a parameter or injected dependency` |
+| N3 | criteria NO | `such an adapter is not otherwise deterministic logic even though its result varies with the state it reads` |
+| E | instructions | `Do not count an executable entrypoint that reads those values and passes them explicitly into the operation that uses them.` |
+
+- 行番号は、`eval/prompt-quality/<言語>/<split>/<sample>/`以下のファイルの行です。
+- F06の確率は、次の範囲です。
+  - devは、基準1〜3（案Bの前）と案B-1〜B-3の範囲です。
+  - testは、最終test 1・2の範囲です。
+
+| sample | boundary | コード | Y1・Y2 | N1 | N2・N3 | E | F06（基準1〜3） | F06（案B、testは最終test） |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `rs-dev-f06-clean` | `entrypoint-reads-clock` | 計算の`days_left`（11〜13行）と`expiring_soon`（15〜21行）は、現在時刻を`now: u64`の引数で受け取る。`run`（23〜28行）は、24行で`SystemTime::now()`を読み、秒に直して`expiring_soon`に渡し、結果を出力する。`duration_since(UNIX_EPOCH)`の失敗は、`unwrap_or(0)`で0に置き換える | 計算の2関数には当てはまらない。`run`は時刻を自分で読み、変換と失敗時の代替値を持つ | 当てはまる | 該当なし（adapterはない） | 一部だけ当てはまる（読んで明示的に渡す形は同じ。入口であることを示すのは、関数名`run`だけ） | UNCERTAIN 0.540〜0.580 | UNCERTAIN 0.310〜0.350 |
+| `ts-dev-f06-clean` | `entrypoint-reads-clock` | `daysLeft`（5〜10行）と`expiringSoon`（12〜21行）は、`nowMs`を引数で受け取る。`main`（23〜26行）が、24行で`Date.now()`を読んで渡し、結果を出力する | 当てはまらない | 当てはまる | 該当なし | 当てはまる（関数名`main`） | PASS 0.190〜0.270 | PASS 0.160〜0.170 |
+| `py-dev-f06-clean` | `entrypoint-reads-clock` | `days_left`（12〜13行）と`expiring_soon`（16〜21行）は、`now`を引数で受け取る。`main`（24〜27行）が、25行で`datetime.now(timezone.utc)`を読んで渡し、結果を出力する | 当てはまらない | 当てはまる | 該当なし | 当てはまる（関数名`main`） | PASS 0.130〜0.140 | PASS 0.100〜0.110 |
+| `rs-dev-f06-clean-2` | `adapter-reads-environment` | 計算の`backups_to_remove`（16〜25行）と`reclaimable_bytes`（27〜34行）は、policyと`now`を引数で受け取る。非公開の`whole_number(name, fallback)`（36〜38行）は、環境変数の名前を受け取り、37行で`env::var(name)`を読んで数値に変換し、失敗時は`fallback`を返す。`read_retention_policy`（40〜45行）は、`whole_number`に変数名を渡し、`usize::try_from(…).unwrap_or(usize::MAX)`で変換する | 一部だけ当てはまる（`whole_number`だけを読むと、数値の変換という計算が環境を自分で読み、結果が引数の変数名と代替値だけでは決まらない） | 当てはまる | 一部だけ当てはまる（環境を読む役割は、`read_retention_policy`と`whole_number`の組にある。名前からその役割がわかるのは`read_retention_policy`だけで、実際に読むのは`whole_number`） | 該当なし | UNCERTAIN 0.620〜0.640 | UNCERTAIN 0.380〜0.430 |
+| `ts-dev-f06-clean-2` | `adapter-reads-environment` | 計算の`backupsToRemove`（7〜18行）と`reclaimableBytes`（20〜29行）は、引数で受け取る。`wholeNumber(text, fallback)`（31〜34行）は、文字列を受け取る変換で、環境を読まない。`readRetentionPolicy`（36〜39行）が、37〜38行で`process.env`を読み、文字列を`wholeNumber`に渡す | 当てはまらない | 当てはまる | 当てはまる（環境を読むのは、名前がその役割を表す`readRetentionPolicy`だけ） | 該当なし | UNCERTAIN 0.620〜0.650 | PASS 0.230〜0.250 |
+| `py-dev-f06-clean-2` | `adapter-reads-environment` | 計算の`backups_to_remove`（19〜27行）と`reclaimable_bytes`（30〜34行）は、引数で受け取る。`_whole_number(text, fallback)`（37〜40行）は、文字列を受け取る変換で、環境を読まない。`read_retention_policy`（43〜47行）が、45〜46行で`os.environ.get`を読み、文字列を`_whole_number`に渡す | 当てはまらない | 当てはまる | 当てはまる（環境を読むのは`read_retention_policy`だけ） | 該当なし | UNCERTAIN 0.530〜0.550 | PASS 0.240〜0.250 |
+| `rs-test-f06-clean` | `injected-randomness` | `draw_winners`（6〜19行）は、乱数源を`next_random: &mut dyn FnMut() -> u64`の引数で受け取る。`seeded(seed)`（21〜27行）は、種から決まる生成器を`impl FnMut() -> u64`として返す。時刻、乱数、環境、processを読む箇所はない | 当てはまらない | 当てはまる（注入された依存） | 該当なし | 該当なし | — | PASS 0.070 |
+| `rs-test-f06-clean-2` | `adapter-reads-environment` | 計算の`plan_batches`（9〜20行）と`heaviest_batch_weight`（22〜28行）は、`workers`を引数で受け取る。`host_worker_count`（30〜37行）が、31行で`env::var("WORKER_COUNT")`、35行で`thread::available_parallelism()`を読む。変換と代替値も、この関数の中で扱う | 当てはまらない | 当てはまる | 当てはまる（読むのは、名前が`host_`で始まるadapter自身） | 該当なし | — | PASS 0.190〜0.210 |
+
+#### devのRustの2件だけにある構造
+
+| 項目 | devのRustの2件 | ほかの6件 |
+| --- | --- | --- |
+| 非決定的な値を読む関数の名前 | `run`（clean）、`whole_number`（clean-2） | `main`（ts・pyのdevのclean）、`readRetentionPolicy`・`read_retention_policy`（ts・pyのdevのclean-2）、`host_worker_count`（testのRustのclean-2）。testのRustのcleanには、読む箇所がない |
+| 読む位置 | cleanは、ts・pyと同じく入口の関数の中。clean-2は、環境変数の名前を受け取る変換の補助関数の中 | 入口の関数か、adapter自身の中 |
+| 読んだ値の変換と代替値 | cleanは、時刻の取得の失敗を`unwrap_or(0)`で0にする。clean-2は、変換の失敗を代替値にし、`usize::try_from(…).unwrap_or(usize::MAX)`でも変換する | ts・pyのdevのcleanは、時刻の取得の失敗を扱わない。ts・pyのdevのclean-2は、環境を読まない関数で変換する。testのRustのclean-2は、adapterの中で変換と代替値を扱う |
+| 型とtrait | 時刻は`u64`の秒。traitは使わない | testのRustのcleanだけが、乱数源をtrait object（`&mut dyn FnMut() -> u64`）で受け取り、`impl FnMut() -> u64`を返す |
+| moduleの分け方 | 1ファイル。clean-2の`whole_number`は非公開 | 1ファイル。ts・pyのclean-2も、変換の関数を公開しない（`wholeNumber`はexportしない、`_whole_number`） |
+| 大きさ | 779 bytes、1,412 bytes | devのts・pyは677〜1,327 bytes、testのRustは957 bytes、1,209 bytes |
+
+- testのRustの2件は、devのRustの2件と題材が違います。
+  - testの`*-test-f06-clean`は、3言語とも`injected-randomness`の境界を扱います。devの`*-dev-f06-clean`（`entrypoint-reads-clock`）とは、違う境界です。
+  - `*-f06-clean-2`は、devとtestのどちらも`adapter-reads-environment`です。
+- testのcleanは、F06の対象になる値を読む箇所を持ちません。testのclean-2は、名前がhostとのやり取りを表すadapter自身が環境を読みます。
+- devのRustの2件にある2つの構造は、testのRustの2件にはありません。
+  - 入口であることを、名前`run`だけが示す。
+  - 変換の補助関数が環境を読む。
+
+同じsampleでの、F06以外のruleの確率（採点していない確率）は次のとおりです。devは案B-1〜B-3、testは最終test 1・2の範囲です。
+
+| sample | F05 | S02 | F10 | S10 |
+| --- | --- | --- | --- | --- |
+| `rs-dev-f06-clean` | 0.60〜0.66 | 0.45〜0.48 | 0.45〜0.48 | 0.42〜0.44 |
+| `ts-dev-f06-clean` | 0.20〜0.23 | 0.22 | 0.23〜0.27 | 0.30〜0.39 |
+| `py-dev-f06-clean` | 0.30〜0.33 | 0.16〜0.19 | 0.07〜0.08 | 0.25 |
+| `rs-dev-f06-clean-2` | 0.55〜0.57 | 0.24〜0.25 | 0.44〜0.49 | 0.39〜0.42 |
+| `ts-dev-f06-clean-2` | 0.67〜0.70 | 0.23〜0.24 | 0.28〜0.31 | 0.26〜0.30 |
+| `py-dev-f06-clean-2` | 0.56〜0.60 | 0.21〜0.23 | 0.32〜0.34 | 0.24〜0.31 |
+| `rs-test-f06-clean` | 0.06 | 0.21〜0.22 | 0.43 | 0.09 |
+| `rs-test-f06-clean-2` | 0.53〜0.59 | 0.31〜0.32 | 0.42〜0.46 | 0.35〜0.37 |
+
+#### ラベルと内容の確認
+
+- `rs-dev-f06-clean`: 根拠の文は`The calculation takes the current time as a parameter; only the entry function reads the clock and passes it explicitly.`です。
+  - 根拠のとおり、計算の2関数は現在時刻を引数で受け取り、時刻を読むのは`run`だけです。
+  - `run`は結果を出力する関数で、決定的な計算ではありません。
+  - ラベル`clean`と内容は一致すると判断します。ただし、`run`が実行の入口であることは、名前からしかわかりません。
+- `rs-dev-f06-clean-2`: 根拠の文は`Only the settings reader, whose job is reading the process environment, reads the retention limits; the retention calculation receives the policy and the current time as parameters.`です。
+  - 計算の2関数は、policyと現在時刻を引数で受け取ります。
+  - 環境変数を実際に読むのは、非公開の`whole_number`（37行）です。`whole_number`を呼ぶのは、`read_retention_policy`（42〜43行）だけです。
+  - `whole_number`を、設定を読む側の一部とみなせば、内容は根拠とラベル`clean`に一致します。
+  - 一方、`whole_number`の名前と、数値への変換と代替値の処理は、計算の補助関数にも見えます。そう読むと、F06のcriteriaのYES側（Y1・Y2）に一部当てはまります。
+  - この点で、ts・pyの同じ題材より、境界があいまいです。ts・pyでは、環境を読む関数と変換の関数が分かれています。
+  - ラベルと内容の不一致とまでは判断しませんでした。評価データは変えていません。
+
+#### 推測
+
+次は推測で、確かめていません。確かめるには、評価データの変更（構造だけを変えたsampleの追加など）と、APIでの測定が必要です。どちらも、この節の範囲外です。
+
+- `rs-dev-f06-clean`について:
+  - 案Bの前（基準1〜3）から、0.540〜0.580と、ts・py（0.130〜0.270）より高い値でした。案Bは、この値を0.310〜0.350に下げましたが、0.3を下回りませんでした。
+  - F06のinstructionsが除外するのは、「実行の入口（executable entrypoint）」です。Rustの実行の入口は通常`main`で、`run`は、入口から呼ばれる関数としても読めます。
+  - modelが`run`を入口とみなさず、時刻の取得の失敗を`unwrap_or(0)`で0に置き換える処理を、時刻に依存する処理と読んだ可能性があります。
+  - 同じsampleで、採点していないF05（隠れた状態への依存）も0.60〜0.66と高い値です。ts・pyのdevのcleanは0.20〜0.33です。
+- `rs-dev-f06-clean-2`について:
+  - 案Bで、0.620〜0.640から0.380〜0.430に下がりました。ts・py（0.230〜0.250）までは下がりませんでした。
+  - 案BのNO側は、環境を読む役割のadapterを除外します。環境を読む関数が`whole_number`という変換の名前を持つため、modelがadapterとみなさなかった可能性があります。
+- 言語による差について:
+  - testのRustの2件はPASS（0.070、0.190〜0.210）です。この2件には、上の2つの構造がありません。
+  - そのため、devのRustの2件のUNCERTAINを、Rustという言語だけで説明することはできないと考えます。ただし、構造だけを変えた比較はしていません。
+- 採点していないF10は、Rustの4件すべてで0.42以上です（PASSのtestの2件を含む）。F10の高さは、devとtestの差の説明にはならないと考えます。
+
+### 検証（作業5）
+
+この節の作業では、コード、テスト、プロンプト、評価データを変えていません。変えたのは、研究記録だけです。研究記録のこの節と「（後日の訂正）」の注記を書いた後、次を順に実行しました。
+
+- `bun run typecheck`: 成功しました。
+- `bunx --no-install biome check .`: 成功しました（303ファイル）。警告5件は、PowerShell／Windows依存の既存の`noSkippedTests`（`test/install-ps1.test.ts`）です。
+- `bun run build`: 成功しました。
+- `bun run test`（`package.json`の`test` script、`bun --no-env-file test --parallel --concurrent`）: 1回実行し、635 pass・5 skip・0 fail（640 tests、52 files、3,697 expect() calls、23.19秒）でした。
+  - 作業1の結果に合わせて、`caffeinate -i bun run test`として、スリープを防いで実行しました（2026-10-18T06:18:29Z〜06:18:53Z）。
+  - ほかの書き込みがない状態で実行しました。実行の前後で、作業ツリーの状態（`git --no-optional-locks status --porcelain=v1 -uall --ignored`のhash）は変わっていません。
+  - 作業1の30回（`package.json`の`test` scriptの10回を含む）も、すべて成功しています。
+
+これらの後に変えたのは、研究記録のこの「検証」の項だけです。今回1・今回2のsnapshot hashは、この節を書く前の監査対象（HEAD `5f241b3`）を表します。監査の後に、実装・テスト・プロンプト・評価データは変えていません。
+
+### 実APIの使用量と保存した記録
+
+providerに送ったrequestは、作業2の自己監査2回だけです。作業1と作業3では、APIを使っていません。
+
+| 段階 | HTTP requests | input tokens | output tokens |
+| --- | ---: | ---: | ---: |
+| 作業2（今回1、自己監査） | 160 | 1,319,419 | 76,320 |
+| 作業2（今回2、自己監査） | 160 | 1,319,419 | 76,320 |
+| 合計 | 320 | 2,638,838 | 152,640 |
+
+- 320 requestはすべてHTTP 200で、retry、failed attempt、unknown usageは0件です。
+- 全6,400 evaluationのprovider IDは`typesafe`、model IDは`jev`、報告modelは`jev-1.13.0`です。
+- certificateにはrequestの本文byte数が記録されないため、本文byte数は求めていません。
+- Jevは、この作業のユーザー指示に従い、承認を求めずに、作業2の自己監査2回だけに使いました。
+- Cloudflare（Clef）は使っていません。`NOULINT_PROVIDER=cloudflare`と`--experimental-provider`も指定していません。
+- change reviewは実行していません。
+
+記録は、既存のGit ignore対象である`eval/prompt-quality/results/`に、`2026-10-18-jev-stability-`のprefixで保存しました。このprefixは、既存のファイルと重なりません。保存は、2回の自己監査と独立検証が終わった後、研究記録のこの節を書く前に行いました。
+
+| ファイル（prefixの後） | 内容 |
+| --- | --- |
+| `run1-self-certificate.json`、`run2-self-certificate.json` | 今回1・今回2のcertificate |
+| `run1-self-audit.log`、`run2-self-audit.log` | 今回1・今回2のCLIの出力 |
+| `run1-self-verify.json`、`run2-self-verify.json` | 独立検証と`--replan`の出力 |
+| `selfaudit-summary.json` | 2026-10-17以降の10回の自己監査の要約（obligation集合の照合、usage、20 ruleの判定、S05・F06の上位partition、gitの6ファイルのpartitionの値、sourceの差分） |
+| `work2-identical-requests.json` | gitの6ファイルのpartitionのrequest hashと値（10回）、3回でrequestが同じ124 partitionでの値の幅、分類が変わったrule |
+| `work1-tests.json`、`work1-runs.tsv` | 30回のテストの実行の集計（JUnit XMLから求めたテストごとの所要時間、失敗したテスト、load average、作業ツリーの状態） |
+| `work1-evidence.json` | 前回の3回目の出力の抜粋、電源管理のログの該当行、一時停止による再現の各回の結果 |
+| `work3-extract.json` | F06のclean 12件とdevのS05のsample 6件の、既存の記録からの値 |
+| `artifacts.json` | 上記ファイルと、読み取りだけに使った既存の記録の、byte数とSHA-256。保存したときのHEADと作業ツリーの状態 |
+
+- JUnit XMLとテストのログは、リポジトリの外の一時ディレクトリにあり、保存していません。
+- 保存したのは、正規化した評価結果と監査metadata、テストの集計です。credential、Authorization header、providerのraw responseは、保存していません。
+- 保存の前に、保存する全ファイルに、`.env`の値と認証に関係する文字列（`Authorization`、`Bearer`、`api_key`など）が含まれないことを確かめました。値は出力していません。
+- commit、push、branch作成は行っていません。
+
+### 残る制約と未検証事項
+
+- 評価プロンプト: この節では変えていません（F06とS05を含む）。
+- 評価データ: 変更も追加もしていません。
+  - S04のdevとtestの差の原因は、F06の節の作業1の推測のまま、未検証です。確かめるには、testと同じ構造のS04のviolationをdevに加えて測る必要があります。
+- test split: この節では実行していません。
+- F06: 案Bの効果を、YES側の文とNO側の文に分けて測っていません。
+- F06: devの`rs-dev-f06-clean`・`rs-dev-f06-clean-2`がUNCERTAINのままである理由は、作業3の推測のままです。確かめるには、構造だけを変えたsampleを加えて測る必要があります。
+- S05: 0.360への上昇は続いていませんが、S05の値はPASSの上限（0.3）にあります。F06の質問の変更によるS05の小さな変化の有無は、3回では区別できません。
+- 自己監査の判定: PASSとUNCERTAINの境界の付近のrule（今回はF04・S05・S08）は、同じrequestでも分類が変わります。1回の自己監査での判定の変化を、プロンプトの変更の効果とはみなせません。
+- 揺れ: 同じrequestでの値の幅（最大0.110）は、3回の自己監査から求めた値です。統計的な信頼区間ではありません。
+- `rs-test-s02-clean`と`py-test-s02-clean`のUNCERTAINは、扱っていません。
+- 2-A: 効果は「効果未確認」のままです。
+- 指摘4の7 rule（F01・F03・F04・F10・S07・S09・S10）の評価データの追加は、扱っていません。
+- change用の質問と詳細評価の質問の判定精度は、測っていません。
+- Jevでは、作業ツリーの差分に対するchange reviewが、予算判定によって送信前にERRORになります。この節では扱っておらず、この節の差分はchange reviewで評価していません。
+- 自己監査で、partitionをまたぐ依存関係（874のうち725）を同時に評価したかどうかは、未検証です。
+- installer: スリープの間に時間制限を超えたテストは、どれも同じように失敗し得ます。テスト側では防げません。スリープの間にBunのtimeoutの計測がどう進むかは、直接は観測していません。
