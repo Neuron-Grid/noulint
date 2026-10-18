@@ -124,6 +124,10 @@ const RULE_INSTRUCTIONS = {
             "Do not count an executable entrypoint that reads those values and",
             "passes them explicitly into the operation that uses them.",
         ],
+        criteria: {
+            true: "Otherwise deterministic business or computational logic reads time, randomness, environment state, process state, or another non-deterministic input itself, so its result is not determined by its parameters and injected dependencies.",
+            false: "The otherwise deterministic logic receives each such value as a parameter or injected dependency, or an infrastructure adapter whose own responsibility is to interact with the process, environment, clock, or another external system reads the input and the otherwise deterministic logic receives that value as a parameter or injected dependency; such an adapter is not otherwise deterministic logic even though its result varies with the state it reads.",
+        },
     },
 
     F07_EXPLICIT_DATA_FLOW: {
