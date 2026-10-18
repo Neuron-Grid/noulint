@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/provider-registry.ts";
+import { resolveSystemOneBinding } from "@/src/review/providers/system-one/catalog.ts";
 import {
     hashSystemOneRequest,
     SystemOneProviderError,
@@ -24,6 +25,27 @@ import {
 } from "@/test/system-one-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
+
+const createNoWaitProvider = (
+    providerCase: (typeof providerCases)[number],
+    fetch: Parameters<(typeof providerCases)[number]["createBoundProvider"]>[1],
+) => {
+    const source = resolveSystemOneBinding(providerCase.modelId, {
+        providerId: providerCase.providerId,
+    });
+    const binding: SystemOneProviderModelBinding = {
+        ...source,
+        capabilities: {
+            ...source.capabilities,
+            retry: {
+                ...source.capabilities.retry,
+                initialBackoffMs: 0,
+                maxBackoffMs: 0,
+            },
+        },
+    };
+    return providerCase.createBoundProvider(binding, fetch);
+};
 
 test("Jev provider captures the global fetch at construction", () => {
     const script = `
@@ -215,7 +237,10 @@ for (const providerCase of providerCases) {
             const transport = captureFetch(() =>
                 scoreRoundingResponse(providerCase, 1.819),
             );
-            const provider = providerCase.createProvider(transport.fetch);
+            const provider = createNoWaitProvider(
+                providerCase,
+                transport.fetch,
+            );
 
             if (providerCase.modelId === "clef") {
                 const result = await provider.evaluate(
@@ -241,7 +266,9 @@ for (const providerCase of providerCases) {
                     provider.evaluate(request, contextFor(providerCase)),
                 ).rejects.toBeInstanceOf(SystemOneProviderError);
             }
-            expect(transport.requests).toHaveLength(1);
+            expect(transport.requests).toHaveLength(
+                providerCase.modelId === "clef" ? 1 : 4,
+            );
         });
     }
 
@@ -250,12 +277,15 @@ for (const providerCase of providerCases) {
             const transport = captureFetch(() =>
                 scoreRoundingResponse(providerCase, reportedScore),
             );
-            const provider = providerCase.createProvider(transport.fetch);
+            const provider = createNoWaitProvider(
+                providerCase,
+                transport.fetch,
+            );
 
             await expect(
                 provider.evaluate(request, contextFor(providerCase)),
             ).rejects.toBeInstanceOf(SystemOneProviderError);
-            expect(transport.requests).toHaveLength(1);
+            expect(transport.requests).toHaveLength(4);
         };
 
         test("Clef rejects mismatches outside its three-decimal rounding bound", async () => {
@@ -320,11 +350,14 @@ for (const providerCase of providerCases) {
     test(`${providerCase.name} rejects malformed, duplicate-key and incomplete responses`, async () => {
         for (const body of malformedResponsesFor(providerCase)) {
             const transport = captureFetch(() => new Response(body));
-            const provider = providerCase.createProvider(transport.fetch);
+            const provider = createNoWaitProvider(
+                providerCase,
+                transport.fetch,
+            );
             await expect(
                 provider.evaluate(request, contextFor(providerCase)),
             ).rejects.toBeInstanceOf(SystemOneProviderError);
-            expect(transport.requests).toHaveLength(1);
+            expect(transport.requests).toHaveLength(4);
         }
     });
 

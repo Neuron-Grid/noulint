@@ -1,5 +1,5 @@
 import { analyzeReviewResult, classify } from "@/src/review/analysis.ts";
-import { mapSequentially, settle } from "@/src/review/async.ts";
+import { settle } from "@/src/review/async.ts";
 import type { createReviewRequest } from "@/src/review/client.ts";
 import {
     checkDetailCertificate,
@@ -25,6 +25,7 @@ import type {
     ReviewDetailTarget,
     ReviewLocalResult,
 } from "@/src/type/review/details.ts";
+import type { ReviewResult } from "@/src/type/review/response.ts";
 import type { ReviewDetailLimit } from "@/src/type/review/source.ts";
 
 type ReviewRequest = ReturnType<typeof createReviewRequest>;
@@ -126,8 +127,9 @@ const evaluateBatch = async (
     scope: ReviewDetailScope,
     batch: readonly DetailQuestion[],
     request: ReviewRequest,
-    strictCoverage: boolean,
+    options: { strictCoverage: boolean; notSent: boolean },
 ): Promise<BatchOutcome> => {
+    const { strictCoverage, notSent } = options;
     const response = await settle(() =>
         request(
             scope.input,
@@ -136,6 +138,9 @@ const evaluateBatch = async (
                 questionOverride: questionOverrideFor(batch),
                 questionAnchors: questionAnchorsFor(batch),
                 detailFocusPolicy: DETAIL_FOCUS_POLICY,
+                notSent,
+                validateResult: (result) =>
+                    validateBatchResponse(result, scope, batch, strictCoverage),
             },
         ),
     );
@@ -148,6 +153,23 @@ const evaluateBatch = async (
     return located.length === batch.length
         ? { failed: false, certificate: checked.certificate, located }
         : failedBatch(located);
+};
+
+/** Uses the same detail checks before accepting an attempt and after the request completes. */
+const validateBatchResponse = (
+    result: ReviewResult,
+    scope: ReviewDetailScope,
+    batch: readonly DetailQuestion[],
+    strictCoverage: boolean,
+) => {
+    const checked = strictCoverage
+        ? checkDetailCertificate(result, scope, batch)
+        : { certificate: undefined };
+    if (
+        "failure" in checked ||
+        locatedPrefix(batch, result.answers).length !== batch.length
+    )
+        throw new Error("Detail response failed validation.");
 };
 
 type ScopeDetails = { work: DetailWork[]; questions: DetailQuestion[] };
@@ -313,11 +335,16 @@ export const evaluateReviewDetails = async (
     }
 
     const plan = planBatches(groups);
-    const outcomes = await mapSequentially(plan.batches, ({ scope, batch }) =>
-        evaluateBatch(scope, batch, request, strictCoverage).then(
-            (outcome) => ({ ...outcome, batch }),
-        ),
-    );
+    const outcomes = await plan.batches.reduce<
+        Promise<readonly EvaluatedBatch[]>
+    >(async (previous, { scope, batch }) => {
+        const outcomes = await previous;
+        const outcome = await evaluateBatch(scope, batch, request, {
+            strictCoverage,
+            notSent: outcomes.some(({ failed }) => failed),
+        });
+        return [...outcomes, { ...outcome, batch }];
+    }, Promise.resolve([]));
     const settled = settleDetails(work, plan, outcomes);
     if (onCertificate !== undefined && settled.bundle.complete)
         onCertificate(Object.freeze(settled.bundle.certificates));

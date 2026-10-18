@@ -3,6 +3,7 @@ import {
     type AuditEvaluation,
     createFailedMeceEvaluations,
     createMeceCertificate,
+    createMeceEvaluation,
     createMeceFailureReport,
     createMecePlan,
     evaluateProviderResult,
@@ -134,11 +135,22 @@ const evaluatePlannedRequest = async (
     plan: MecePlan,
     planned: MecePlannedRequest,
     provider: SystemOneProvider,
+    validation: {
+        previous: readonly PlannedRequestDisposition[];
+        validateResult: ReviewRequestModifiers["validateResult"];
+    },
 ): Promise<PlannedRequestOutcome> => {
     const sent = await settle(() =>
         provider.evaluate(
             structuredClone(planned.request),
             meceEvaluationContext(plan, planned),
+            (result) => {
+                const evaluations = createMeceEvaluation(plan, planned, result);
+                validateCompletedResponse(plan, validation, {
+                    evaluations,
+                    attempts: result.usage,
+                });
+            },
         ),
     );
     if (!sent.ok)
@@ -174,10 +186,15 @@ const evaluatePlannedRequest = async (
  * Sends admitted requests in plan order. An inadmissible request means no
  * request is sent; after the first failure, the remaining requests are not sent.
  */
-const sendPlannedRequests = (plan: MecePlan, provider: SystemOneProvider) => {
+const sendPlannedRequests = (
+    plan: MecePlan,
+    provider: SystemOneProvider,
+    modifiers: ReviewRequestModifiers | undefined,
+) => {
     const blocked = plan.requests.some(({ admitted }) => !admitted);
     const halted = (dispositions: readonly PlannedRequestDisposition[]) =>
         blocked ||
+        modifiers?.notSent === true ||
         dispositions.some(
             (disposition) =>
                 disposition.kind === "evaluated" && disposition.outcome.failed,
@@ -193,6 +210,10 @@ const sendPlannedRequests = (plan: MecePlan, provider: SystemOneProvider) => {
                 plan,
                 planned,
                 provider,
+                {
+                    previous: dispositions,
+                    validateResult: modifiers?.validateResult,
+                },
             );
             return [...dispositions, { kind: "evaluated", planned, outcome }];
         },
@@ -233,8 +254,12 @@ const evaluationsFor = (
  * Executes the plan, then records every planned request's evaluations. Every
  * attempt is kept, including when evaluation records cannot be built.
  */
-const executePlan = async (plan: MecePlan, provider: SystemOneProvider) => {
-    const dispositions = await sendPlannedRequests(plan, provider);
+const executePlan = async (
+    plan: MecePlan,
+    provider: SystemOneProvider,
+    modifiers?: ReviewRequestModifiers,
+) => {
+    const dispositions = await sendPlannedRequests(plan, provider, modifiers);
     const attempts = dispositions.flatMap((disposition) =>
         disposition.kind === "evaluated" ? disposition.outcome.usage : [],
     );
@@ -248,6 +273,39 @@ const executePlan = async (plan: MecePlan, provider: SystemOneProvider) => {
     } catch {
         throw new MeceFinalizationError(attempts);
     }
+};
+
+/** Detail checks need the completed response, assembled from the accepted prefix and this attempt. */
+const validateCompletedResponse = (
+    plan: MecePlan,
+    validation: {
+        previous: readonly PlannedRequestDisposition[];
+        validateResult: ReviewRequestModifiers["validateResult"];
+    },
+    current: {
+        evaluations: readonly AuditEvaluation[];
+        attempts: readonly SystemOneUsageAttempt[];
+    },
+) => {
+    if (validation.validateResult === undefined) return;
+    const prefix = validation.previous.flatMap((disposition) =>
+        disposition.kind === "evaluated" && !disposition.outcome.failed
+            ? [disposition.outcome]
+            : [],
+    );
+    if (prefix.length + 1 !== plan.requests.length) return;
+    validation.validateResult(
+        certifiedResult(plan, {
+            evaluations: [
+                ...prefix.flatMap(({ evaluations }) => evaluations),
+                ...current.evaluations,
+            ],
+            attempts: [
+                ...prefix.flatMap(({ usage }) => usage),
+                ...current.attempts,
+            ],
+        }),
+    );
 };
 
 /** Collapses aggregated obligation results to the review API's per-question answers. */
@@ -342,7 +400,11 @@ export const createReviewRequest = (options: ReviewClientOptions) => {
             selection.binding,
             planOptionsFor(experimentalOptIn, modifiers),
         );
-        const execution = await executePlan(plan, selection.provider);
+        const execution = await executePlan(
+            plan,
+            selection.provider,
+            modifiers,
+        );
         try {
             return certifiedResult(plan, execution);
         } catch (error) {

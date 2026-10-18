@@ -95,7 +95,7 @@ partition-localな評価では、異なるpartitionにあるコード同士の�
 
 `--details`の質問（派生rule）は親の組み込みruleの`contextPolicy`を継承し、候補の現在の行範囲を`contextAnchors`として持ちます。partitionに分けたcontextでは、anchorの行を含むpartitionにだけ割り当てます（`assignments`）。どのpartitionにもanchorがない場合は全partitionに割り当てます。削除行だけの候補や除外されたfileの候補がこれに当たります。anchorのないobligationは全partitionで質問します。割り当てはrule manifestのanchorとchunkの行範囲から再計算して検証します。評価の組と集約は、割り当てたpartitionだけを対象にします。
 
-以前の前提は「global ruleは常に全文を1 requestで送り、超えれば送信前にERRORにする。source partition fallbackは行わない」でした。2026-10-10のself-auditでは、約1.3 MBのglobal contextが全20 obligationで必要となり、Jevの予算をすべて超えました。HTTP 0件・certificateなしでfail-closedしています（[自己監査記録](decision-provider-research.md#2026-10-10-production-cli-self-audit)）。暗黙のfallbackや予算緩和は引き続き禁止します。そのうえで、HTTP前に決定論的に計画し、被覆・集約・certificateで証明できるpartitionをrule policyとして明示的に導入しました。provider errorを理由にした再分割やretryは行いません。
+以前の前提は「global ruleは常に全文を1 requestで送り、超えれば送信前にERRORにする。source partition fallbackは行わない」でした。2026-10-10のself-auditでは、約1.3 MBのglobal contextが全20 obligationで必要となり、Jevの予算をすべて超えました。HTTP 0件・certificateなしでfail-closedしています（[自己監査記録](decision-provider-research.md#2026-10-10-production-cli-self-audit)）。暗黙のfallbackや予算緩和は引き続き禁止します。そのうえで、HTTP前に決定論的に計画し、被覆・集約・certificateで証明できるpartitionをrule policyとして明示的に導入しました。provider failure後にrequestを分割し直すことはありません。通常評価の再試行は、同じrequestを最大4 attemptまで送ります。
 
 計画、評価、集約、certificateのobligation ID集合は重複なく一致しなければなりません。unknown、missing、duplicate、unsupported、unverifiable stateはERRORです。モデルが返した確率は判定精度の結果であり、pipeline完全性の証拠とは分けます。
 
@@ -181,11 +181,11 @@ configured exclusionの詳細と設定snapshotもcertificateのローカルevide
 
 request生成時にprovider選択とexperimental opt-inを固定します。呼出側が後から元のoption objectを変更しても、既存requestの許可条件は変わりません。共通HTTP deadlineとretry waitは`node:timers`の関数を使い、global timerの差し替えによって監査中のtimeoutやretryが変わることを防ぎます。
 
-TypeSafeとCloudflareの各bindingは、timeout、retry、request/response size、question type、usage unitを別々に宣言します。現在のTypeSafe、Clef、Clef-flashのnormal evaluationは、設定されたHTTP 429または529 retryを最大3 attemptまで行います。各attemptの成功、失敗、status、usageを証跡に残し、最終結果の完全性を再検証します。別providerへのfallbackはしません。
+TypeSafeとCloudflareの各bindingは、timeout、retry、request/response size、question type、usage unitを別々に宣言します。通常評価では、HTTP 200以外のすべてのstatus、timeout、不正なHTTP 200応答、DNS・到達不可・拒否接続以外の例外を、最大4 attempt（初回を含む）まで同じrequestで再試行します。DNS解決失敗、ネットワーク到達不可、接続拒否は再試行せず、その時点で停止します。詳細監査のbatchも同じ規則を使います。各attemptの成功、失敗、status、usageを証跡に残し、不正応答のusageも保持して最終結果の完全性を再検証します。再試行間隔は初期100 ms、倍率2の指数backoffです。`Retry-After` / `Retry-After-Ms`の値とbackoffの大きい方を使い、待ち時間は1秒を上限とします。1 attemptあたりのdeadlineはbinding設定どおりで、TypeSafeは30秒、ClefとClef-flashは120秒です。別providerへのfallbackはしません。conformance requestは再試行せず、Clef診断も既存の診断用規則のままです。
 
 ERROR時もusage attempt ledgerを保持します。finalization、usage合計overflow、certificate公開の失敗後も個々のattemptを残します。合計値が安全に計算できない場合は不完全なusage合計を出さず、attempt ledgerだけを保持します。provider errorのusageと、ledgerが保持する成功結果は、入力とは独立した深いcopyをfreezeして保存します。呼出側が元の値や返却recordを変更しても、記録済み証跡は変わりません。結果をsnapshotできない場合もfinalization failureとして記録し、取得できたattemptとusageを保持します。状態を持つ記録処理は`request-recorder.ts`、記録済み値からの集計は`request-records.ts`に分離し、`request-ledger.ts`で旧export pathを維持しています。
 
-Oversized request、unsupported capability、source mutation、provider error、invalid response、missing evaluation、aggregation mismatch、certificate mismatchは正常なPASS/WARN/BLOCKを出さずERRORにします。計画済みrequestに不許可のものが1つでもあれば、HTTPは1件も送りません。provider errorまたは応答validation failureの後は、残りのadmitted requestを送らず、`request-not-sent`（`generated-not-sent`）として記録します。usageが不明なattemptもrequest evidenceに残します。usage集計は料金請求額ではありません。
+Oversized request、unsupported capability、source mutation、provider error、invalid response、missing evaluation、aggregation mismatch、certificate mismatchは正常なPASS/WARN/BLOCKを出さずERRORにします。計画済みrequestに不許可のものが1つでもあれば、HTTPは1件も送りません。4 attemptの失敗または接続段階の失敗が確定した後は、通常評価の残りrequestと詳細監査の後続batchを送りません。未送信分を`request-not-sent`（`generated-not-sent`）として記録し、不正応答を含む全attemptとusageを保持します。成功以外のattemptのusageが不明な場合もrequest evidenceに残します。usage集計は料金請求額ではありません。
 
 ### Clefのscore回答正規化
 

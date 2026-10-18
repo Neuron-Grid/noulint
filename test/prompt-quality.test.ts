@@ -295,7 +295,9 @@ test("records a provider failure as an error with its attempt ledger", async () 
         ruleIds: DEFAULT_AUDIT_RULE_IDS,
     });
     expect(evaluation.status).toBe("error");
-    expect(evaluation.attempts.ledger?.httpStatuses).toEqual([500]);
+    expect(evaluation.attempts.ledger?.httpStatuses).toEqual([
+        500, 500, 500, 500,
+    ]);
     expect(JSON.stringify(evaluation)).not.toContain("unavailable");
 });
 

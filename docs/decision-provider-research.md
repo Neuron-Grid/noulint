@@ -5077,3 +5077,13 @@ providerに送ったrequestは、作業2の自己監査2回だけです。作業
 - Jevでは、作業ツリーの差分に対するchange reviewが、予算判定によって送信前にERRORになります。この節では扱っておらず、この節の差分はchange reviewで評価していません。
 - 自己監査で、partitionをまたぐ依存関係（874のうち725）を同時に評価したかどうかは、未検証です。
 - installer: スリープの間に時間制限を超えたテストは、どれも同じように失敗し得ます。テスト側では防げません。スリープの間にBunのtimeoutの計測がどう進むかは、直接は観測していません。
+
+## 2026-10-19 通常監査の再試行と送信停止
+
+以前の前提: 通常評価ではHTTP 429と529だけを最大3 attemptまで再試行し、応答validation failureは再試行せず、詳細監査は失敗したbatchの後も続行する実装でした（当時の設定と経路は`src/review/providers/system-one/catalog.ts`、`src/review/providers/system-one/exchange.ts`、`src/review/details.ts`）。
+
+判断を変えた理由: 2026-10-19の仕様決定では、監査の成功をHTTP 200と既存の応答検証の両方で定義し、HTTP failure、timeout、既存基準で不正と判定されるHTTP 200を同じリクエストの再試行対象としました。再試行や内容検証が失敗確定後に後続の通常requestや詳細batchを送ると、監査の一部だけが実行されるため、未送信として記録して停止する契約に統一します。
+
+現在の設計: 通常評価と詳細batchは計画順に1件ずつ実行し、同じrequestを初回込み最大4 attemptまで送ります。指数backoff（初期100 ms、倍率2）、`Retry-After`の扱いと1秒上限、各bindingのattempt deadline、中断の扱いは維持します。DNS解決失敗、ネットワーク到達不可、接続拒否は即時停止し、それ以外の例外は再試行対象です。4 attemptを使い切るか接続段階の失敗が起きた後は、後続requestとbatchを送らず、既存の未送信記録を使います。全attemptの結果とusageを保持し、不正応答のusageも落としません。送信前の一括admission、MECE、aggregation、snapshot再確認、certificateのfail-closed条件は変えません。conformance、診断、旧SDK evaluatorの個別retry挙動は通常評価契約の対象外です。
+
+この記録は仕様決定を残すもので、実装検証や実API実行の結果を示すものではありません。

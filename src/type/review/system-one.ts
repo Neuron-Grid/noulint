@@ -186,5 +186,6 @@ export type SystemOneProvider = {
     evaluate(
         request: SystemOneRequest,
         context: SystemOneEvaluationContext,
+        validateResult?: (result: SystemOneResult) => void,
     ): Promise<SystemOneResult>;
 };

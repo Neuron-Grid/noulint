@@ -6,7 +6,10 @@ import {
     SystemOneInputLimitError,
     SystemOneProviderError,
 } from "@/src/review/providers/system-one/errors.ts";
-import { fetchSystemOneResponse } from "@/src/review/providers/system-one/http.ts";
+import {
+    fetchSystemOneResponse,
+    SystemOneHttpError,
+} from "@/src/review/providers/system-one/http.ts";
 import { systemOneRetryDelayMs } from "@/src/review/providers/system-one/retry.ts";
 import type { Fetch } from "@/src/type/review/request.ts";
 import type {
@@ -41,6 +44,11 @@ export type SystemOneExchange<Accepted> = {
     inputLimitMessage: (httpStatus: number, payload: unknown) => string | null;
     /** Validates and normalizes a successful payload; throwing marks the response invalid. */
     accept: (payload: unknown) => { usage: AttemptUsage; value: Accepted };
+    /** Core response checks share the transport attempt budget and usage ledger. */
+    validate?: (
+        value: Accepted,
+        usage: readonly SystemOneUsageAttempt[],
+    ) => void;
 };
 
 type Received = Awaited<ReturnType<typeof fetchSystemOneResponse>>;
@@ -50,14 +58,24 @@ type Received = Awaited<ReturnType<typeof fetchSystemOneResponse>>;
  * transport failure, timeout, undecodable body, or unacceptable OK payload.
  */
 type AttemptOutcome<Accepted> =
-    | { kind: "accepted"; record: SystemOneUsageAttempt; value: Accepted }
+    | {
+          kind: "accepted";
+          record: SystemOneUsageAttempt;
+          value: Accepted;
+          headers: Headers;
+      }
     | {
           kind: "rejected";
           record: SystemOneUsageAttempt;
           headers: Headers;
           payload: unknown;
       }
-    | { kind: "invalid"; record: SystemOneUsageAttempt; headers: Headers };
+    | {
+          kind: "invalid";
+          record: SystemOneUsageAttempt;
+          headers: Headers;
+          connectionFailure?: boolean;
+      };
 
 type FailedAttempt<Accepted> = Exclude<
     AttemptOutcome<Accepted>,
@@ -85,13 +103,13 @@ const recordFor =
 
 type RecordAttempt = ReturnType<typeof recordFor>;
 
-const invalidAttempt = <Accepted>(
+const invalidAttempt = (
     record: RecordAttempt,
     httpStatus: number,
     headers: Headers,
     usage?: AttemptUsage,
-): AttemptOutcome<Accepted> => ({
-    kind: "invalid",
+) => ({
+    kind: "invalid" as const,
     record: record(httpStatus === 0 ? "unknown" : "failed", httpStatus, usage),
     headers,
 });
@@ -165,7 +183,7 @@ const classifyResponse = <Accepted>(
 ): AttemptOutcome<Accepted> => {
     const payload = decodePayload(response, exchange.providerName);
     const reportedUsage = exchange.usageFrom(payload);
-    if (!response.ok)
+    if (response.status !== 200)
         return {
             kind: "rejected",
             record: record("failed", response.status, reportedUsage),
@@ -178,6 +196,7 @@ const classifyResponse = <Accepted>(
               kind: "accepted",
               record: record("succeeded", response.status, accepted.usage),
               value: accepted.value,
+              headers: response.headers,
           }
         : invalidAttempt(
               record,
@@ -203,10 +222,15 @@ const sendAttempt = async <Accepted>(
         (error: unknown) => ({
             received: false as const,
             status: statusOf(error, 0),
+            connectionFailure:
+                error instanceof SystemOneHttpError && error.connectionFailure,
         }),
     );
     if (!received.received)
-        return invalidAttempt(record, received.status, new Headers());
+        return {
+            ...invalidAttempt(record, received.status, new Headers()),
+            connectionFailure: received.connectionFailure,
+        };
     try {
         return classifyResponse(exchange, received.response, record);
     } catch {
@@ -254,16 +278,21 @@ export const exchangeSystemOneRequest = async <Accepted>(
     const { capabilities, usagePhase } = exchange;
     const maxAttempts =
         usagePhase === "conformance" ? 1 : capabilities.retry.maxAttempts;
-    const retries = (status: number, attempt: number) =>
-        capabilities.retry.statuses.includes(status) && attempt < maxAttempts;
     const run = async (
         attempt: number,
         ledger: readonly SystemOneUsageAttempt[],
     ): Promise<{ value: Accepted; usage: SystemOneUsageAttempt[] }> => {
-        const outcome = await sendAttempt(exchange, attempt);
+        const outcome = validateAttempt(
+            exchange,
+            await sendAttempt(exchange, attempt),
+            ledger,
+        );
         const usage = [...ledger, outcome.record];
         if (outcome.kind === "accepted") return { value: outcome.value, usage };
-        if (!retries(outcome.record.httpStatus, attempt))
+        if (
+            attempt >= maxAttempts ||
+            (outcome.kind === "invalid" && outcome.connectionFailure)
+        )
             throw failureFor(exchange, outcome, usage);
         await exchange.wait(
             systemOneRetryDelayMs(outcome.headers, attempt, capabilities.retry),
@@ -276,4 +305,23 @@ export const exchangeSystemOneRequest = async <Accepted>(
             [],
         );
     return run(1, []);
+};
+
+/** Invalid content discards this attempt's answers, while retaining its reported usage. */
+const validateAttempt = <Accepted>(
+    exchange: SystemOneExchange<Accepted>,
+    outcome: AttemptOutcome<Accepted>,
+    ledger: readonly SystemOneUsageAttempt[],
+): AttemptOutcome<Accepted> => {
+    if (outcome.kind !== "accepted") return outcome;
+    try {
+        exchange.validate?.(outcome.value, [...ledger, outcome.record]);
+        return outcome;
+    } catch {
+        return {
+            kind: "invalid",
+            record: { ...outcome.record, outcome: "failed" },
+            headers: outcome.headers,
+        };
+    }
 };

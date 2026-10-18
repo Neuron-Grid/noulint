@@ -161,7 +161,7 @@ test.each([
     status: number;
     errorType: string;
 }>)(
-    "$source HTTP $status fails closed without partition retry or publication",
+    "$source HTTP $status exhausts request retries without publication",
     async ({ source, status, errorType }) => {
         const input = createInput(source);
         const requests: RequestPayload[] = [];
@@ -185,7 +185,10 @@ test.each([
 
         expect(captured.outcome.status).toBe("ERROR");
         expect(captured.outcome.exitCode).toBe(2);
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(4);
+        expect(
+            new Set(requests.map((request) => JSON.stringify(request))).size,
+        ).toBe(1);
         expect(requests[0]?.state.review_source).toBe(source);
         expect(requests[0]?.state.review_paths).toEqual(["src/file.ts"]);
         expect(requests[0]?.state).not.toHaveProperty("review_scope");

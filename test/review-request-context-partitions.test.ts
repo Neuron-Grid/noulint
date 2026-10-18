@@ -182,39 +182,62 @@ const expectPartitionedCertificate = (
     expect(result.lines).toContain("BLOCK     F01_SHARED_MUTABLE_STATE: 0.950");
 };
 
-test("a failed partition request fails closed and stops sending later partitions", async () => {
-    const result = await run(multiFileProject(), (body, index) =>
-        index === 1
-            ? Response.json({ detail: "upstream failure" }, { status: 500 })
-            : respond(body, () => 0.1),
-    );
+for (const failureCase of [
+    {
+        name: "exhausted HTTP 500",
+        attempts: 4,
+        fail: () =>
+            Response.json({ detail: "upstream failure" }, { status: 500 }),
+    },
+    ...["ENOTFOUND", "ENETUNREACH", "ECONNREFUSED"].map((code) => ({
+        name: code,
+        attempts: 1,
+        fail: () => {
+            throw Object.assign(new TypeError("connection failed"), { code });
+        },
+    })),
+]) {
+    test(`a partition request with ${failureCase.name} fails closed and stops later partitions`, async () => {
+        const result = await run(multiFileProject(), (body, index) =>
+            index >= 1 ? failureCase.fail() : respond(body, () => 0.1),
+        );
 
-    expect(result.outcome.status).toBe("ERROR");
-    expect(result.outcome.exitCode).toBe(2);
-    expect(result.requests).toHaveLength(2);
-    expect(result.published).toEqual([]);
-    expect(result.lines.join("\n")).not.toContain("Audit integrity: verified");
-    expect(result.lines.join("\n")).not.toContain(API_KEY);
-    if (result.outcome.status !== "ERROR")
-        throw new Error("Expected an incomplete audit.");
-    const report = result.outcome.auditFailure;
-    if (report === undefined) throw new Error("Expected a failure report.");
-    const states = report.lifecycle.map(({ questionState }) => questionState);
-    expect(states.filter((state) => state === "answered")).toHaveLength(20);
-    expect(states.filter((state) => state === "sent-unanswered")).toHaveLength(
-        20,
-    );
-    expect(
-        states.filter((state) => state === "generated-not-sent"),
-    ).toHaveLength(20);
-    expect(
-        report.errors.filter(({ code }) => code === "request-not-sent"),
-    ).toHaveLength(20);
-    expect(report.aggregation).toBe("not-issued");
-    expect(report.certificate).toBe("not-issued");
-    expect(report.failureCount).toBe(20);
-    expect(report.partitionPlans[0]?.partitionIds).toHaveLength(3);
-});
+        expect(result.outcome.status).toBe("ERROR");
+        expect(result.outcome.exitCode).toBe(2);
+        expect(result.requests).toHaveLength(failureCase.attempts + 1);
+        expect(
+            new Set(
+                result.requests.slice(1).map((body) => JSON.stringify(body)),
+            ).size,
+        ).toBe(1);
+        expect(result.published).toEqual([]);
+        expect(result.lines.join("\n")).not.toContain(
+            "Audit integrity: verified",
+        );
+        expect(result.lines.join("\n")).not.toContain(API_KEY);
+        if (result.outcome.status !== "ERROR")
+            throw new Error("Expected an incomplete audit.");
+        const report = result.outcome.auditFailure;
+        if (report === undefined) throw new Error("Expected a failure report.");
+        const states = report.lifecycle.map(
+            ({ questionState }) => questionState,
+        );
+        expect(states.filter((state) => state === "answered")).toHaveLength(20);
+        expect(
+            states.filter((state) => state === "sent-unanswered"),
+        ).toHaveLength(20);
+        expect(
+            states.filter((state) => state === "generated-not-sent"),
+        ).toHaveLength(20);
+        expect(
+            report.errors.filter(({ code }) => code === "request-not-sent"),
+        ).toHaveLength(20);
+        expect(report.aggregation).toBe("not-issued");
+        expect(report.certificate).toBe("not-issued");
+        expect(report.failureCount).toBe(20);
+        expect(report.partitionPlans[0]?.partitionIds).toHaveLength(3);
+    });
+}
 
 test("details on a partitioned project evaluate each candidate in a partition holding it", async () => {
     const result = await run(

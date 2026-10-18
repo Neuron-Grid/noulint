@@ -87,10 +87,10 @@ const expectLegacyReviewOutcomes = (
             url: "https://proxy.example/review/v1/systemone",
             authorization: "Bearer legacy-custom-key",
         },
-        {
+        ...Array.from({ length: 4 }, () => ({
             url: "https://api.typesafe.ai/v1/systemone",
             authorization: "Bearer legacy-default-key",
-        },
+        })),
     ]);
 };
 
@@ -107,7 +107,7 @@ test("public API legacy options keep TypeSafe routing and reject incomplete resp
             authorization: new Headers(init?.headers).get("authorization"),
         });
         return Response.json({
-            answers: responses[requests.length - 1],
+            answers: responses[Math.min(requests.length - 1, 2)],
             model: "jev-1.13.0",
             usage: { input_tokens: 1, output_tokens: 1 },
         });
@@ -144,7 +144,7 @@ test("public API legacy options keep TypeSafe routing and reject incomplete resp
         ),
     ];
     expectLegacyReviewOutcomes(outcomes, requests);
-});
+}, 15_000);
 
 test("programmatic detail limits are validated before input collection", async () => {
     const outcome = await withTemporaryRepository((cwd) =>

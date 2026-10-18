@@ -149,6 +149,7 @@ const evaluateThrough = async (
     options: SystemOneAdapterOptions,
     request: SystemOneRequest,
     context: SystemOneEvaluationContext,
+    validateResult?: (result: SystemOneResult) => void,
 ): Promise<SystemOneResult> => {
     const { binding, protocol } = options;
     const admitted = admitRequest(
@@ -162,21 +163,30 @@ const evaluateThrough = async (
         admitted.request,
         admitted.context.modelId,
     );
-    const exchange = await exchangeSystemOneRequest(
-        exchangeFor(options, wire, admitted.context.usagePhase ?? "evaluation"),
-    );
-    return {
+    const resultFor = (
+        value: NormalizedResponse,
+        usage: readonly SystemOneUsageAttempt[],
+    ): SystemOneResult => ({
         providerId: protocol.providerId,
         modelId: admitted.context.modelId,
         requestedModel: binding.requestModel,
-        reportedModel: exchange.value.reportedModel,
+        reportedModel: value.reportedModel,
         capabilityVersion: binding.capabilities.capabilityVersion,
         questionIds: wire.ids.map(({ canonical }) => canonical),
-        answers: exchange.value.answers,
-        usage: exchange.usage,
+        answers: value.answers,
+        usage,
         hashes,
         context: admitted.context,
-    };
+    });
+    const exchange = await exchangeSystemOneRequest({
+        ...exchangeFor(
+            options,
+            wire,
+            admitted.context.usagePhase ?? "evaluation",
+        ),
+        validate: (value, usage) => validateResult?.(resultFor(value, usage)),
+    });
+    return resultFor(exchange.value, exchange.usage);
 };
 
 /**
@@ -201,7 +211,7 @@ export const createSystemOneAdapter = (
                 );
             return binding.capabilities;
         },
-        evaluate: (request, context) =>
-            evaluateThrough(configured, request, context),
+        evaluate: (request, context, validateResult) =>
+            evaluateThrough(configured, request, context, validateResult),
     };
 };

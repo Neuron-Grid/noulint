@@ -339,9 +339,9 @@ for (const model of ["clef", "clef-flash"] as const) {
         expect(outcome.status).toBe("ERROR");
         expect(outcome.exitCode).toBe(2);
         expect(JSON.stringify(outcome)).not.toContain(CLOUDFLARE_TOKEN);
-        expectCloudflareRequests(http.requests, model, 1);
+        expectCloudflareRequests(http.requests, model, 4);
         expect(warnings.messages).toEqual([]);
-    });
+    }, 15_000);
 }
 
 test("canonical Cloudflare certificate binds full context, hashes, usage, and readiness", async () => {
@@ -453,7 +453,7 @@ for (const model of ["clef", "clef-flash"] as const) {
         await expect(request(input, { partitioned: false })).rejects.toThrow(
             "Audit incomplete",
         );
-        expectCloudflareRequests(http.requests, model, 1);
+        expectCloudflareRequests(http.requests, model, 4);
         const recordedRequest = http.requests[0];
         if (recordedRequest === undefined)
             throw new Error("Expected the initial project request.");
@@ -547,7 +547,7 @@ test("runReviewRequest does not call the certificate callback after evaluation f
     expect(outcome.status).toBe("ERROR");
     expect(outcome.exitCode).toBe(2);
     expect(certificates).toEqual([]);
-    expectCloudflareRequests(requests, "clef-flash", 1);
+    expectCloudflareRequests(requests, "clef-flash", 4);
 });
 
 test("Cloudflare detail request preserves its canonical question ID and full object context", async () => {
@@ -629,7 +629,7 @@ test("TypeSafe input-limit failures do not publish a partial audit or partition 
         throw new Error("Expected input-limit failure to be fail-closed.");
     expect(outcome.exitCode).toBe(2);
     expect(outcome.message).toContain("Audit incomplete");
-    expect(http.requests).toHaveLength(1);
+    expect(http.requests).toHaveLength(4);
     const request = http.requests[0];
     if (request === undefined)
         throw new Error("Expected the whole-project TypeSafe request.");

@@ -10,8 +10,13 @@ export {
 export class SystemOneHttpError extends Error {
     readonly kind: "timeout" | "transport" | "response-too-large";
     readonly status: number;
+    readonly connectionFailure: boolean;
 
-    constructor(kind: SystemOneHttpError["kind"], status = 0) {
+    constructor(
+        kind: SystemOneHttpError["kind"],
+        status = 0,
+        connectionFailure = false,
+    ) {
         super(
             kind === "timeout"
                 ? "System One request timed out."
@@ -22,6 +27,7 @@ export class SystemOneHttpError extends Error {
         this.name = "SystemOneHttpError";
         this.kind = kind;
         this.status = status;
+        this.connectionFailure = connectionFailure;
     }
 }
 
@@ -84,15 +90,35 @@ export const captureGlobalFetch = (): Fetch =>
 export const globalFetch: Fetch = (input, init) =>
     globalThis.fetch(input, init);
 
-const sendWithSignal = (
+const sendWithSignal = async (
     fetch: Fetch,
     url: string,
     init: RequestInit,
     signal: AbortSignal,
-) =>
-    fetch(url, { ...init, redirect: "error", signal }).catch(() => {
-        throw new SystemOneHttpError("transport");
-    });
+) => {
+    try {
+        return await fetch(url, { ...init, redirect: "error", signal });
+    } catch (error) {
+        throw new SystemOneHttpError(
+            "transport",
+            0,
+            isConnectionFailure(error),
+        );
+    }
+};
+
+const isConnectionFailure = (error: unknown) =>
+    error instanceof Error &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    [
+        "ConnectionRefused",
+        "ENOTFOUND",
+        "EAI_AGAIN",
+        "ENETUNREACH",
+        "EHOSTUNREACH",
+        "ECONNREFUSED",
+    ].includes(error.code);
 
 /** Reads a complete HTTP response under one deadline and a decoded-body byte cap.
  * @param fetch HTTP transport.

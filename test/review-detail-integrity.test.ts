@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
 import { hashJson } from "@/src/review/audit.ts";
-import { createReviewRequest } from "@/src/review/client.ts";
+import {
+    createReviewRequest,
+    MeceExecutionError,
+} from "@/src/review/client.ts";
 import {
     evaluateReviewDetails,
     selectDetailTargets,
 } from "@/src/review/details.ts";
 import type { MeceCertificate } from "@/src/review/mece.ts";
+import { createReviewRequestRecorder } from "@/src/review/request-recorder.ts";
 import {
     createReviewSourceSnapshot,
     hashSnapshotValue,
@@ -624,53 +628,148 @@ for (const scenario of invalidCertificateCases) {
     });
 }
 
-test("a failed later question batch retains local results but emits no certificate bundle", async () => {
+test("an invalid HTTP 200 in a later detail batch retries four times and emits no certificate bundle", async () => {
     const scope = createScope(createProjectInput(17));
     const selection = selectDetailTargets([scope], "all");
-    let requestCount = 0;
-    const { request, transport } = createRequestWithResult((result) => {
-        requestCount += 1;
-        return requestCount === 2 ? withoutCertificate(result) : result;
-    });
+    const transport = createDetailHttpTransport();
+    const attemptedBodies: string[] = [];
+    const fetch: Fetch = async (url, init) => {
+        attemptedBodies.push(String(init?.body));
+        if (attemptedBodies.length === 1) return transport.fetch(url, init);
+        return Response.json({
+            success: true,
+            errors: [],
+            messages: [],
+            result: {
+                model: "clef",
+                answers: {},
+                usage: { input_tokens: 7, output_tokens: 3 },
+            },
+        });
+    };
+    const recorder = createReviewRequestRecorder();
     const { results, bundles } = await evaluateWithCertificates(
         selection.targets,
-        request,
+        recorder.record(createClefRequest(fetch)),
     );
 
-    expect(requestCount).toBe(2);
-    expect(transport.requests).toHaveLength(2);
+    expect(
+        attemptedBodies.slice(2).every((body) => body === attemptedBodies[1]),
+    ).toBe(true);
     expect(
         results.map(({ status, locations }) => [status, locations.length]),
     ).toEqual([["error", 16]]);
     expect(bundles).toEqual([]);
+    const records = recorder.records();
+    expect(records[0]?.kind).toBe("succeeded");
+    const failed = records[1];
+    if (
+        failed?.kind !== "failed" ||
+        !(failed.error instanceof MeceExecutionError)
+    )
+        throw new Error(
+            "Expected the exhausted detail batch to be recorded as failed.",
+        );
+    expect(failed.error.attempts).toHaveLength(4);
+    expect(
+        failed.error.attempts.map(({ httpStatus, outcome, usage }) => [
+            httpStatus,
+            outcome,
+            usage,
+        ]),
+    ).toEqual(
+        Array.from({ length: 4 }, () => [
+            200,
+            "failed",
+            { unit: "tokens", input: 7, output: 3 },
+        ]),
+    );
 });
 
-test("does not split a failed question batch into smaller requests", async () => {
-    const scope = createScope(createProjectInput(17));
+test("a detail batch succeeds when an invalid HTTP 200 response is corrected on retry", async () => {
+    const scope = createScope(createProjectInput());
     const selection = selectDetailTargets([scope], "all");
     const transport = createDetailHttpTransport();
     let attempts = 0;
     const fetch: Fetch = async (url, init) => {
         attempts += 1;
         if (attempts === 1) {
-            return Response.json(
-                { success: false, errors: [], messages: [] },
-                { status: 413 },
-            );
+            return Response.json({
+                success: true,
+                errors: [],
+                messages: [],
+                result: {
+                    model: "clef",
+                    answers: {},
+                    usage: { input_tokens: 7, output_tokens: 3 },
+                },
+            });
         }
         return transport.fetch(url, init);
     };
+    const recorder = createReviewRequestRecorder();
     const { results, bundles } = await evaluateWithCertificates(
         selection.targets,
-        createClefRequest(fetch),
+        recorder.record(createClefRequest(fetch)),
     );
 
     expect(attempts).toBe(2);
-    expect(transport.requests).toHaveLength(1);
+    expect(results.map(({ status }) => status)).toEqual(["unlocated"]);
+    expect(bundles).toHaveLength(1);
+    const record = recorder.records()[0];
+    if (record?.kind !== "succeeded")
+        throw new Error("Expected the retried detail batch to succeed.");
+    expect(
+        record.result.certificate?.usage.attempts.map(({ outcome, usage }) => [
+            outcome,
+            usage,
+        ]),
+    ).toEqual([
+        ["failed", { unit: "tokens", input: 7, output: 3 }],
+        ["succeeded", { unit: "tokens", input: 7, output: 3 }],
+    ]);
+});
+
+test("does not send later detail batches after retry exhaustion and records them as unsent", async () => {
+    const scope = createScope(createProjectInput(17));
+    const selection = selectDetailTargets([scope], "all");
+    const attemptedBodies: string[] = [];
+    const fetch: Fetch = async (_url, init) => {
+        attemptedBodies.push(String(init?.body));
+        return Response.json(
+            { success: false, errors: [], messages: [] },
+            { status: 413 },
+        );
+    };
+    const recorder = createReviewRequestRecorder();
+    const { results, bundles } = await evaluateWithCertificates(
+        selection.targets,
+        recorder.record(createClefRequest(fetch)),
+    );
+
+    expect(attemptedBodies).toHaveLength(4);
+    expect(attemptedBodies).toEqual(Array(4).fill(attemptedBodies[0]));
     expect(
         results.map(({ status, locations }) => [status, locations.length]),
-    ).toEqual([["error", 1]]);
+    ).toEqual([["error", 0]]);
     expect(bundles).toEqual([]);
+    const records = recorder.records();
+    expect(records.map(({ kind }) => kind)).toEqual(["failed", "failed"]);
+    const unsent = records[1];
+    if (
+        unsent?.kind !== "failed" ||
+        !(unsent.error instanceof MeceExecutionError)
+    )
+        throw new Error(
+            "Expected the later detail batch to be recorded as unsent.",
+        );
+    expect(unsent.error.attempts).toEqual([]);
+    expect(unsent.error.report.errors.map(({ code }) => code)).toEqual([
+        "request-not-sent",
+    ]);
+    expect(
+        unsent.error.report.lifecycle.map(({ questionState }) => questionState),
+    ).toEqual(["generated-not-sent"]);
 });
 
 test("preflights every selected scope before making any request", async () => {

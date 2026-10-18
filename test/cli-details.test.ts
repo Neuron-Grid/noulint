@@ -484,7 +484,7 @@ test("a detail API failure publishes no normal report or certificate and hides r
     const outcome = run.outcomes[0];
     if (outcome?.status !== "ERROR")
         throw new Error("Expected detail audit failure.");
-    expect(outcome.usageAttempts).toHaveLength(2);
+    expect(outcome.usageAttempts).toHaveLength(5);
     expect(run.outcomes).toMatchObject([
         {
             status: "ERROR",
@@ -493,7 +493,7 @@ test("a detail API failure publishes no normal report or certificate and hides r
                 "Detail audit is incomplete; no certificate or normal verdict was published.",
         },
     ]);
-    expect(run.requests).toHaveLength(2);
+    expect(run.requests).toHaveLength(5);
     expect(Object.keys(callAt(run, 1).payload.questions)).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
     ]);
@@ -510,7 +510,7 @@ test("a detail API failure publishes no normal report or certificate and hides r
     expect(displayed).not.toContain(API_KEY);
     expect(displayed).not.toContain(PRIVATE_CODE);
     expect(displayed).not.toContain(PRIVATE_STATE);
-});
+}, 15_000);
 
 test("an incomplete normal response is ERROR and never starts details", async () => {
     const run = await withTemporaryRepository((cwd) => {
@@ -530,10 +530,10 @@ test("an incomplete normal response is ERROR and never starts details", async ()
     });
     expect(run.outcomes[0]?.status).toBe("ERROR");
     expect(run.outcomes[0]?.exitCode).toBe(2);
-    expect(run.requests).toHaveLength(1);
+    expect(run.requests).toHaveLength(4);
     expect(run.output.all.join("\n")).not.toContain("PASS");
     expect(run.output.all.join("\n")).not.toContain("DETAIL");
-});
+}, 15_000);
 
 test("an unmatched detail response is an error and publishes no normal report", async () => {
     const run = await withTemporaryRepository((cwd) => {
@@ -562,7 +562,7 @@ test("an unmatched detail response is an error and publishes no normal report", 
     const outcome = run.outcomes[0];
     if (outcome?.status !== "ERROR")
         throw new Error("Expected detail audit failure.");
-    expect(outcome.usageAttempts).toHaveLength(2);
+    expect(outcome.usageAttempts).toHaveLength(5);
     expect(run.outcomes).toMatchObject([
         {
             status: "ERROR",
@@ -571,7 +571,7 @@ test("an unmatched detail response is an error and publishes no normal report", 
                 "Detail audit is incomplete; no certificate or normal verdict was published.",
         },
     ]);
-    expect(run.requests).toHaveLength(2);
+    expect(run.requests).toHaveLength(5);
     expect(Object.keys(callAt(run, 1).payload.questions)).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
     ]);
@@ -584,7 +584,7 @@ test("an unmatched detail response is an error and publishes no normal report", 
         ),
     ).toBe(false);
     expect(run.output.all).not.toContain("Audit integrity: verified");
-});
+}, 15_000);
 
 const expectStagedSnapshotEvidence = (run: MainRun) => {
     expect(run.outcomes).toEqual([{ status: "PASS", exitCode: 0 }]);

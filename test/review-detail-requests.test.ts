@@ -357,41 +357,7 @@ test("detail answers map by question ID and keep original review status separate
     expectPrintedTwoCandidateResults(result, output, run.selection);
 });
 
-const expectQuestionBatchRequests = (
-    requests: readonly RequestPayload[],
-    input: ReviewInput,
-    content: string,
-) => {
-    expect(
-        requests.map(({ questions }) => Object.keys(questions).length),
-    ).toEqual([16, 16, 16, 3]);
-    for (const payload of requests) {
-        expect(payload.state.project_source).toEqual(input.sourceContext);
-        expect(payload.state.project_source?.[0]?.content).toBe(content);
-        expect(payload.state.evaluation_policy).toContain(DETAIL_FOCUS_POLICY);
-    }
-};
-
-const expectQuestionBatchResults = (
-    results: Awaited<ReturnType<typeof evaluateReviewDetails>>,
-) => {
-    expect(results.map(({ target }) => target.row.rule)).toEqual([
-        "F01_SHARED_MUTABLE_STATE",
-        "F02_MUTATION_SCOPE",
-        "F03_EFFECT_SEPARATION",
-    ]);
-    expect(results.map(({ status }) => status)).toEqual([
-        "error",
-        "located",
-        "error",
-    ]);
-    expect(results.map(({ locations }) => locations.length)).toEqual([
-        1, 17, 14,
-    ]);
-    expect(results[0]?.locations[0]?.candidate.id).toBe("c17");
-};
-
-test("keeps the planned 16-question batches and never retries an oversized batch", async () => {
+test("keeps planned 16-question batches, retries the same failed batch, and stops later batches", async () => {
     const content = Array.from(
         { length: 785 },
         (_, index) => `line ${index + 1}\n`,
@@ -407,17 +373,11 @@ test("keeps the planned 16-question batches and never retries an oversized batch
     const selection = selectDetailTargets([scope], "all");
     const requests: RequestPayload[] = [];
     const request = createRequest(requests, (payload, requestIndex) => {
-        if (requestIndex === 0) {
-            return Response.json(
-                { detail: { error_type: "max_tokens_exceeded" } },
-                { status: 400 },
-            );
-        }
-        if (requestIndex === 3) {
+        if (requestIndex > 0) {
             return Response.json(
                 {
                     detail: {
-                        error_type: "invalid_request",
+                        error_type: "max_tokens_exceeded",
                         message: "private api failure marker",
                     },
                 },
@@ -434,8 +394,22 @@ test("keeps the planned 16-question batches and never retries an oversized batch
         "F02_MUTATION_SCOPE",
         "F03_EFFECT_SEPARATION",
     ]);
-    expectQuestionBatchRequests(requests, input, content);
-    expectQuestionBatchResults(results);
+    expect(requests).toHaveLength(5);
+    expect(Object.keys(requests[0]?.questions ?? {})).toHaveLength(16);
+    expect(requests.slice(2)).toEqual(Array(3).fill(requests[1]));
+    for (const payload of requests.slice(0, 2)) {
+        expect(payload.state.project_source).toEqual(input.sourceContext);
+        expect(payload.state.project_source?.[0]?.content).toBe(content);
+        expect(payload.state.evaluation_policy).toContain(DETAIL_FOCUS_POLICY);
+    }
+    expect(Object.keys(requests[1]?.questions ?? {})).toHaveLength(16);
+    expect(
+        results.map(({ status, locations }) => [status, locations.length]),
+    ).toEqual([
+        ["error", 16],
+        ["error", 0],
+        ["error", 0],
+    ]);
 
     const output: string[] = [];
     printReviewDetails(results, selection, ({ message }) =>
@@ -449,7 +423,7 @@ test("keeps the planned 16-question batches and never retries an oversized batch
     expect(results[0]).not.toHaveProperty("error");
 });
 
-test("a singleton token-limit failure ends without another request", async () => {
+test("a singleton token-limit failure retries four times without another batch", async () => {
     const input = createInput("project", [
         {
             path: "src/file.ts",
@@ -467,7 +441,8 @@ test("a singleton token-limit failure ends without another request", async () =>
             ),
     );
 
-    expect(requests).toHaveLength(1);
+    expect(requests).toHaveLength(4);
+    expect(requests).toEqual(Array(4).fill(requests[0]));
     expect(Object.keys(requests[0]?.questions ?? {})).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
     ]);
@@ -558,7 +533,7 @@ for (const scenario of invalidResponseCases) {
             throw new Error("Expected one detail result.");
         }
 
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(4);
         expect(result.status).toBe("error");
         expect(result.locations).toEqual([]);
         expect(result).not.toHaveProperty("error");

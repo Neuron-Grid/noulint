@@ -270,8 +270,8 @@ test("a selected detail failure does not refill the limit and hides the raw API 
     expect(certificatePublished).toBe(false);
     if (captured.outcome.status !== "ERROR")
         throw new Error("Expected detail audit failure.");
-    expect(captured.outcome.usageAttempts).toHaveLength(2);
-    expect(requests).toHaveLength(2);
+    expect(captured.outcome.usageAttempts).toHaveLength(5);
+    expect(requests).toHaveLength(5);
     expect(Object.keys(requests[1]?.questions ?? {})).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
         "F02_MUTATION_SCOPE:c1",
@@ -295,7 +295,7 @@ test("an incomplete baseline request makes no detail request and publishes no no
 
     expect(captured.outcome.status).toBe("ERROR");
     expect(captured.outcome.exitCode).toBe(2);
-    expect(requests).toHaveLength(1);
+    expect(requests).toHaveLength(4);
     expect(requests[0]?.state.review_paths).toEqual(["src/work.ts"]);
     expect(
         captured.output.all.some(

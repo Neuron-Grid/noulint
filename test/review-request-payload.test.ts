@@ -78,7 +78,7 @@ const createCapabilityQuestions = () =>
 const createCapabilityBatchRequest = (
     scenario: { status: number; code: number },
     known: Array<{ inputTokens: number; outputTokens: number }>,
-    questionBatchSizes: number[],
+    questionBatches: string[][],
 ) =>
     createReviewRequest({
         provider: {
@@ -93,8 +93,8 @@ const createCapabilityBatchRequest = (
                 questions: Record<string, NoulQuestion>;
             } = JSON.parse(String(init?.body));
             const questionIds = Object.keys(body.questions);
-            questionBatchSizes.push(questionIds.length);
-            if (questionBatchSizes.length === 2) {
+            questionBatches.push(questionIds);
+            if (questionIds.length === 1) {
                 return Response.json(
                     { errors: [{ code: scenario.code }] },
                     { status: scenario.status },
@@ -120,18 +120,63 @@ const createCapabilityBatchRequest = (
         },
     });
 
+const expectExhaustedCapabilityBatch = (
+    failure: ProviderUsageError,
+    questionBatches: readonly string[][],
+    known: Array<{ inputTokens: number; outputTokens: number }>,
+    status: number,
+) => {
+    expect(questionBatches.map((batch) => batch.length)).toEqual([
+        64, 1, 1, 1, 1,
+    ]);
+    const retriedQuestionIds = questionBatches[1];
+    if (retriedQuestionIds === undefined)
+        throw new Error("Expected the second planned question batch.");
+    expect(questionBatches.slice(2)).toEqual([
+        retriedQuestionIds,
+        retriedQuestionIds,
+        retriedQuestionIds,
+    ]);
+    expect(known).toHaveLength(1);
+    expect(
+        failure.usage
+            .filter((entry) => !("status" in entry))
+            .map(({ inputTokens, outputTokens }) => ({
+                inputTokens,
+                outputTokens,
+            })),
+    ).toEqual(known);
+    expect(
+        failure.usage
+            .filter((entry) => "status" in entry)
+            .map(({ status: attemptStatus }) => attemptStatus),
+    ).toEqual([status, status, status, status]);
+    expect(failure.usage.at(-1)).toEqual({
+        stage: "attempt-5",
+        kind: "integrity",
+        status,
+    });
+    expect(failure.usage.map(({ kind }) => kind)).toEqual([
+        "evaluation",
+        "integrity",
+        "integrity",
+        "integrity",
+        "integrity",
+    ]);
+};
+
 for (const scenario of [
     { status: 413, code: 5021 },
     { status: 413, code: 3006 },
     { status: 503, code: 1000 },
 ]) {
-    test(`failed second CLEF capability batch preserves first-batch usage (${scenario.status}/${scenario.code})`, async () => {
+    test(`exhausted CLEF capability batch retries preserve first-batch usage (${scenario.status}/${scenario.code})`, async () => {
         const known: Array<{ inputTokens: number; outputTokens: number }> = [];
-        const questionBatchSizes: number[] = [];
+        const questionBatches: string[][] = [];
         const request = createCapabilityBatchRequest(
             scenario,
             known,
-            questionBatchSizes,
+            questionBatches,
         );
         const input = createCapabilityTestInput();
         const questions = createCapabilityQuestions();
@@ -148,27 +193,12 @@ for (const scenario of [
         expect(failure).toBeInstanceOf(ProviderUsageError);
         if (!(failure instanceof ProviderUsageError))
             throw new Error("Expected a sanitized MECE provider failure.");
-        expect(
-            questionBatchSizes.toSorted((left, right) => left - right),
-        ).toEqual([1, 64]);
-        expect(known).toHaveLength(1);
-        expect(
-            failure.usage
-                .filter((entry) => !("status" in entry))
-                .map(({ inputTokens, outputTokens }) => ({
-                    inputTokens,
-                    outputTokens,
-                })),
-        ).toEqual(known);
-        expect(failure.usage.at(-1)).toEqual({
-            stage: "attempt-2",
-            kind: "integrity",
-            status: scenario.status,
-        });
-        expect(failure.usage.map(({ kind }) => kind)).toEqual([
-            "evaluation",
-            "integrity",
-        ]);
+        expectExhaustedCapabilityBatch(
+            failure,
+            questionBatches,
+            known,
+            scenario.status,
+        );
     });
 }
 

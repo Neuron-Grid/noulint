@@ -231,7 +231,7 @@ Noulintはsource本文を切り詰めたり、黙って省略したりしませ�
 - 各組み込みruleを全partitionで1回ずつ質問します。結果はpartitionごとの確率の最大値です。そのため、どこか1つのpartitionで見つかった違反や不確実な回答は残ります。partitionの回答が失敗・欠落・重複した場合は、低い値に置き換えず`ERROR`にします。
 - 異なるpartitionにあるコード同士の関係は、まとめて評価しません。certificateには、検出したすべてのimport依存と、その両端が同じpartitionにあるかを記録します。CLIは分断された依存の件数を表示します。
 
-1行だけでも、または空のpartitionに質問を加えただけでも予算を超える場合は、何も送らず`ERROR`にします。`contextPolicy: "source-partitions"`を宣言していないcustom ruleとrelation ruleは、常に全文contextを1 requestに収める必要があります。`--details`の質問は親ruleに従います。partitionに分けたcontextでは、各候補をその行を含むpartitionだけで評価します。削除行だけの候補は全partitionで評価します。計画したrequestに送信不可のものが1つでもあれば、どのrequestも送りません。provider errorが起きた後は残りを送らず、残りの質問を「生成済み・未送信」として記録します。
+1行だけでも、または空のpartitionに質問を加えただけでも予算を超える場合は、何も送らず`ERROR`にします。`contextPolicy: "source-partitions"`を宣言していないcustom ruleとrelation ruleは、常に全文contextを1 requestに収める必要があります。`--details`の質問は親ruleに従います。partitionに分けたcontextでは、各候補をその行を含むpartitionだけで評価します。削除行だけの候補は全partitionで評価します。計画したrequestに送信不可のものが1つでもあれば、どのrequestも送りません。通常評価では、HTTP失敗、timeout、不正なHTTP 200応答、再試行対象の例外に対し、同じrequestを最大4回送ります。DNS解決失敗、ネットワーク到達不可、接続拒否では直ちに停止します。requestの失敗が確定した後は、後続requestと詳細監査のbatchを送りません。未送信分は「生成済み・未送信」として記録し、不正応答を含む全attemptとusageも保持します。
 
 ステージ済みの変更は、`--staged`でレビューします。無視対象のパスを除いた`git diff --cached`を使います。
 

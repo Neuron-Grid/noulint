@@ -42,6 +42,10 @@ export type TypeSafeClientOptions = {
 };
 
 export type ReviewRequestModifiers = {
+    /** Records a planned request as unsent after an earlier batch failed. */
+    notSent?: boolean;
+    /** Reuses the caller's response checks inside the shared attempt budget. */
+    validateResult?: (result: ReviewResult) => void;
     questionOverride?: Record<string, NoulQuestion>;
     /** Source locations of override questions, used to choose their context partitions. */
     questionAnchors?: Record<

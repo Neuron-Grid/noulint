@@ -9,8 +9,10 @@ import type {
 import { cloneAndFreezeSystemOneValue } from "./foundation.ts";
 
 const tokenRetry = {
-    maxAttempts: 3,
-    statuses: [429, 529],
+    maxAttempts: 4,
+    statuses: Array.from({ length: 500 }, (_, index) => index + 100).filter(
+        (status) => status !== 200,
+    ),
     initialBackoffMs: 100,
     maxBackoffMs: 1_000,
 } as const;
