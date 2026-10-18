@@ -260,6 +260,10 @@ const RULE_INSTRUCTIONS = {
             "core logic where an appropriate extension boundary could reasonably",
             "allow the new behavior to be added without those modifications?",
         ],
+        criteria: {
+            true: "The behavior has an open-ended set of implementations, and adding another implementation requires editing stable consumers or core logic that hard-code the existing implementations.",
+            false: "Adding another implementation requires no edits to stable consumers or core logic, or the code is an exhaustive mapping over a finite set such as a protocol, CLI grammar, status set, release targets, or input-state distinction; such a mapping is not an open-ended set of implementations even when adding a member updates it.",
+        },
     },
 
     // リスコフの置換原則

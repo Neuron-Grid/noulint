@@ -21,7 +21,7 @@ self-auditはTypeScriptの単一repositoryだけが対象で、しかもプロ�
 eval/prompt-quality/
 ├── dataset.json              言語レジストリ
 ├── <language>/manifest.json  言語ごとのサンプル一覧
-└── <language>/<split>/<rule>-<label>/<file>
+└── <language>/<split>/<rule>-<label>[-<n>]/<file>
 ```
 
 `dataset.json`は、言語ID、許可する拡張子、manifestの位置を持ちます。
@@ -43,12 +43,12 @@ manifestの各サンプルは次のフィールドを持ちます。未知のフ
 | `rationale` | 判定根拠（1〜2文、320文字以内、1行） |
 | `boundary` | `clean`サンプルだけに付ける任意のタグ。違反と誤認されやすい境界例の種類（例: `composition-root`、`finite-status-mapping`、`idiomatic-local-mutation`） |
 
-各言語の各splitで、20 rule × 2ラベルのすべての組に1件以上のサンプルが必要です。現在は3言語 × 2 split × 20 rule × 2ラベルで、各組に1件、合計240件です。devとtestは別のシナリオで、同じシナリオを3言語でそれぞれの言語らしく実装しています。シナリオを揃えているのは、言語別の結果を比べやすくするためです。
+各言語の各splitで、20 rule × 2ラベルのすべての組に1件以上のサンプルが必要です。現在は3言語 × 2 split × 20 rule × 2ラベルの各組に1件あり、F06だけは各組に2件あります。合計252件（各split 126件）です。2件目のディレクトリ名には`-2`を付けます（例: `dev/f06-clean-2/`）。devとtestは別のシナリオで、同じシナリオを3言語でそれぞれの言語らしく実装しています。シナリオを揃えているのは、言語別の結果を比べやすくするためです。
 
 ## ラベルの意味
 
 - `violation`: 対象ruleの質問にYESと答えるべきコードです。違反の根拠がサンプル内に具体的にあります。
-- `clean`: 対象ruleの質問にNOと答えるべきコードです。各言語の`clean` 40件のうち37件は、違反と誤認されやすい境界例です（必要で慣用的なmutation、composition root、有限のstatus mapping、契約で許された結果、空でも意味のある実装など）。境界例には`boundary`タグを付けています。
+- `clean`: 対象ruleの質問にNOと答えるべきコードです。各言語の`clean` 42件のうち39件は、違反と誤認されやすい境界例です（必要で慣用的なmutation、composition root、有限のstatus mapping、契約で許された結果、空でも意味のある実装、環境を読むadapterなど）。境界例には`boundary`タグを付けています。
 
 ラベルは対象ruleについてだけ付けます。ハーネスは本番と同じく20 ruleをまとめて評価しますが、採点するのは対象ruleだけです。他ruleの確率はJSONLに診断用として残しますが、集計には使いません。
 

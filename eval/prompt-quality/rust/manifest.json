@@ -117,6 +117,25 @@
       "rationale": "Trial status reads the current clock inside the business calculation, so the same account yields different results over time and cannot be tested deterministically."
     },
     {
+      "id": "rs-dev-f06-clean-2",
+      "rule": "F06_NONDETERMINISTIC_INPUT",
+      "label": "clean",
+      "language": "rust",
+      "split": "dev",
+      "files": ["dev/f06-clean-2/backup_retention.rs"],
+      "rationale": "Only the settings reader, whose job is reading the process environment, reads the retention limits; the retention calculation receives the policy and the current time as parameters.",
+      "boundary": "adapter-reads-environment"
+    },
+    {
+      "id": "rs-dev-f06-violation-2",
+      "rule": "F06_NONDETERMINISTIC_INPUT",
+      "label": "violation",
+      "language": "rust",
+      "split": "dev",
+      "files": ["dev/f06-violation-2/retention.rs"],
+      "rationale": "The otherwise deterministic retention calculation reads its keep limits from environment variables itself, so the same backups and time yield different results depending on the process environment."
+    },
+    {
       "id": "rs-dev-f07-clean",
       "rule": "F07_EXPLICIT_DATA_FLOW",
       "label": "clean",
@@ -492,6 +511,25 @@
       "split": "test",
       "files": ["test/f06-violation/checkout.rs"],
       "rationale": "The price calculation reads promotion and rounding settings from environment variables inside business logic instead of receiving them as parameters."
+    },
+    {
+      "id": "rs-test-f06-clean-2",
+      "rule": "F06_NONDETERMINISTIC_INPUT",
+      "label": "clean",
+      "language": "rust",
+      "split": "test",
+      "files": ["test/f06-clean-2/batch_plan.rs"],
+      "rationale": "Only the host reader, whose job is querying the process environment and processor count, reads the worker count; the batch planner receives it as a parameter.",
+      "boundary": "adapter-reads-environment"
+    },
+    {
+      "id": "rs-test-f06-violation-2",
+      "rule": "F06_NONDETERMINISTIC_INPUT",
+      "label": "violation",
+      "language": "rust",
+      "split": "test",
+      "files": ["test/f06-violation-2/batches.rs"],
+      "rationale": "The otherwise deterministic batch planner reads the worker count from an environment variable itself, so the same jobs yield different plans depending on the process environment."
     },
     {
       "id": "rs-test-f07-clean",

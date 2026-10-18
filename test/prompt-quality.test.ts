@@ -55,8 +55,9 @@ test("covers every rule with both labels in each language and split", () => {
     ]);
     for (const split of ["dev", "test"] as const) {
         const samples = samplesInSplit(dataset, split);
+        // One clean/violation pair per rule and language, plus a second F06 pair.
         expect(samples).toHaveLength(
-            DEFAULT_AUDIT_RULE_IDS.length * 2 * dataset.languages.length,
+            (DEFAULT_AUDIT_RULE_IDS.length + 1) * 2 * dataset.languages.length,
         );
     }
     expect(new Set(dataset.samples.map(({ id }) => id)).size).toBe(
@@ -419,7 +420,7 @@ test("refuses duplicate, stale, foreign-split, and mixed-prompt records", () => 
         "ts-dev-f01-violation: recorded more than once",
         "records come from more than one prompt fingerprint",
     ]);
-    expect(coverage.missing).toHaveLength(117);
+    expect(coverage.missing).toHaveLength(123);
 });
 
 test("rejects malformed result lines", () => {
@@ -587,7 +588,7 @@ test("check validates the dataset offline", async () => {
     const dependencies = captureDependencies();
     expect(await main(["check"], dependencies)).toBe(0);
     expect(dependencies.logs.join("\n")).toContain(
-        "Dataset is valid: 240 samples (dev 120, test 120)",
+        "Dataset is valid: 252 samples (dev 126, test 126)",
     );
 });
 
@@ -618,7 +619,7 @@ test("summarize reports partial coverage as a failure unless allowed", async () 
         expect(await main(["summarize", "--split", "dev", path], strict)).toBe(
             1,
         );
-        expect(strict.logs.join("\n")).toContain("Coverage: 1/120 dev samples");
+        expect(strict.logs.join("\n")).toContain("Coverage: 1/126 dev samples");
         const partial = captureDependencies();
         expect(
             await main(
@@ -656,7 +657,7 @@ test("summarize reads a legacy result file and reports its unrecorded fingerprin
             "Prompt fingerprints: project p1; change not recorded; detail not recorded",
         );
         expect(dependencies.logs.join("\n")).toContain(
-            "Coverage: 1/120 dev samples",
+            "Coverage: 1/126 dev samples",
         );
     } finally {
         rmSync(directory, { recursive: true, force: true });
