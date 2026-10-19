@@ -8,15 +8,6 @@ import type {
 } from "@/src/type/review/system-one.ts";
 import { cloneAndFreezeSystemOneValue } from "./foundation.ts";
 
-const tokenRetry = {
-    maxAttempts: 4,
-    statuses: Array.from({ length: 500 }, (_, index) => index + 100).filter(
-        (status) => status !== 200,
-    ),
-    initialBackoffMs: 100,
-    maxBackoffMs: 1_000,
-} as const;
-
 // The catalog is shared by every caller, so each exported definition is a deeply frozen value.
 export const SYSTEM_ONE_MODEL_DEFINITIONS = cloneAndFreezeSystemOneValue({
     jev: { modelId: "jev", modelFamily: "system-one", modelVersion: "latest" },
@@ -80,7 +71,15 @@ const capabilities = {
         modalities: ["text"],
         inputFormats: ["text", "json"],
         timeoutMs: 30_000,
-        retry: tokenRetry,
+        retry: {
+            maxAttempts: 4,
+            statuses: Array.from(
+                { length: 500 },
+                (_, index) => index + 100,
+            ).filter((status) => status !== 200),
+            initialBackoffMs: 100,
+            maxBackoffMs: 1_000,
+        } as const,
         usage: {
             unit: "tokens",
             interpretation: "reported-counter-not-coverage",
@@ -118,7 +117,15 @@ const capabilities = {
         modalities: ["text"],
         inputFormats: ["text", "json"],
         timeoutMs: 120_000,
-        retry: tokenRetry,
+        retry: {
+            maxAttempts: 4,
+            statuses: Array.from(
+                { length: 500 },
+                (_, index) => index + 100,
+            ).filter((status) => status !== 200),
+            initialBackoffMs: 100,
+            maxBackoffMs: 1_000,
+        } as const,
         usage: {
             unit: "tokens",
             interpretation: "reported-counter-not-coverage",
@@ -157,7 +164,15 @@ const capabilities = {
         modalities: ["text"],
         inputFormats: ["text", "json"],
         timeoutMs: 120_000,
-        retry: tokenRetry,
+        retry: {
+            maxAttempts: 4,
+            statuses: Array.from(
+                { length: 500 },
+                (_, index) => index + 100,
+            ).filter((status) => status !== 200),
+            initialBackoffMs: 100,
+            maxBackoffMs: 1_000,
+        } as const,
         usage: {
             unit: "tokens",
             interpretation: "reported-counter-not-coverage",
