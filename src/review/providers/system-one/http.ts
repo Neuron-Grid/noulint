@@ -86,10 +86,6 @@ const readBoundedBody = async (response: Response, maxBytes: number) => {
 export const captureGlobalFetch = (): Fetch =>
     globalThis.fetch.bind(globalThis);
 
-/** Forwards each invocation to the current process HTTP transport. */
-export const globalFetch: Fetch = (input, init) =>
-    globalThis.fetch(input, init);
-
 const sendWithSignal = async (
     fetch: Fetch,
     url: string,

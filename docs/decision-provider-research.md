@@ -626,7 +626,7 @@ Cloudflare Clefのself-audit certificate（81921c5相当のtreeに対するも�
 
 上記をそれぞれ、結果を値で返す関数、明示的な引数、または責務別の関数へ分けました。
 
-- `checkPartitionCoverage`、`checkCoreRanges`、`parseDecisionResponse`、`checkClefResponse`は失敗理由を値で返します。従来の`verifyPartitionCoverage`、`validateCoreRanges`、`validateDecisionResponse`、`parseClefResponse`は、その結果を例外に変える境界として残しました。検査の順序とmessageは変えていません。
+- `checkPartitionCoverage`、`checkCoreRanges`、`parseDecisionResponse`、`checkClefResponse`は失敗理由を値で返します。従来の`verifyPartitionCoverage`、`validateCoreRanges`、`validateDecisionResponse`、`parseClefResponse`は、その結果を例外に変える境界として残しました。検査の順序とmessageは変えていません。（2026-10-19追記：`validateDecisionResponse`は、この変更で呼び出し元がなくなり、その後も参照されていなかったため削除しました。）
 - `parseStrictJson`は、parserが最後まで読めない入力（stackを超えるネストなど）も`invalid-json`として返します。呼び出し側のtry/catchは不要になりました。
 - provider/model catalogは、定義時にcloneしてdeep freezeします。
 - Clefの3桁rounding復元は、可変の集計変数をやめて純粋な関数の合成にしました。復元する条件と値は変えていません。

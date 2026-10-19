@@ -1,17 +1,10 @@
-import {
-    buildDetailReport,
-    buildReviewReport,
-    buildReviewUsageLines,
-} from "@/src/review/report.ts";
+import { buildDetailReport, buildReviewReport } from "@/src/review/report.ts";
 import type {
     ReviewDetailResult,
     ReviewDetailSelection,
 } from "@/src/type/review/details.ts";
 import type { ReviewOutput, ReviewReport } from "@/src/type/review/report.ts";
-import type {
-    ReviewResult,
-    ReviewUsageBreakdown,
-} from "@/src/type/review/result.ts";
+import type { ReviewResult } from "@/src/type/review/result.ts";
 
 export { classify } from "@/src/review/analysis.ts";
 export type { ReviewOutcome, ReviewStatus } from "@/src/type/review/outcome.ts";
@@ -45,12 +38,6 @@ export const printReviewResult = (
     writeLines(report.lines, write);
     return report.outcome;
 };
-
-/** Writes aggregate provider request and token usage through `write`. */
-export const printReviewUsageSummary = (
-    usage: ReviewUsageBreakdown,
-    write: ReviewOutput,
-) => writeLines(buildReviewUsageLines(usage, "overall"), write);
 
 /**
  * Writes selected review details through `write`.

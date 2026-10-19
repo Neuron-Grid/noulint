@@ -51,7 +51,7 @@ type HostedDependencies = Readonly<{
     output: { log: Emit; error: Emit };
 }>;
 
-type MeteredRequest = { request: number; usage: HostedUsage | undefined };
+type MeteredRequest = { usage: HostedUsage | undefined };
 
 /** Totals over the metered requests; a request without parsed usage is counted as unknown. */
 const meterSummary = (requests: readonly MeteredRequest[]) => {
@@ -90,7 +90,7 @@ const createUsageMeter = (
             await response.clone().text(),
             model,
         );
-        metered.push({ request, usage });
+        metered.push({ usage });
         emit(
             JSON.stringify({
                 request,

@@ -33,11 +33,6 @@ export type ReviewLocationCandidate = {
     content: string;
 };
 
-export type ReviewLocationCoverage = {
-    candidates: ReviewLocationCandidate[];
-    unsupported: boolean;
-};
-
 export type ReviewLocalResult = {
     candidate: ReviewLocationCandidate;
     probability: number;

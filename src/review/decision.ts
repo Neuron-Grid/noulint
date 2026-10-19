@@ -136,16 +136,3 @@ export const parseDecisionResponse = (
         } satisfies ReviewResult,
     };
 };
-
-/**
- * Validates an external Noul payload as `parseDecisionResponse` does and
- * returns only internal review fields; an invalid payload throws an Error.
- */
-export const validateDecisionResponse = (
-    response: unknown,
-    expectedIds: readonly string[],
-) => {
-    const parsed = parseDecisionResponse(response, expectedIds);
-    if (!parsed.ok) throw new Error(parsed.reason);
-    return parsed.result;
-};

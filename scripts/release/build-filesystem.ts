@@ -43,9 +43,6 @@ export const releaseBuildFilesystem: ReleaseBuildFilesystem = {
     },
 };
 
-export const ensureReleaseOutputDirectory = (directory: string): void =>
-    releaseBuildFilesystem.ensureDirectory(directory);
-
 export const removeStaleReleaseOutputs = (
     directory: string,
     artifacts: readonly ReleaseArtifact[],
