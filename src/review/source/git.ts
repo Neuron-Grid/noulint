@@ -1,5 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 
+import { withGitBlobs } from "@/src/git/blobs.ts";
 import { runGit } from "@/src/git/repository.ts";
 import { captureAbsoluteFileVersion } from "@/src/review/snapshot/node-filesystem.ts";
 import { hashSnapshotValue } from "@/src/review/snapshot.ts";
@@ -90,7 +91,7 @@ export const gitIdentityForPath = (index: GitIndexSnapshot, path: string) => {
 
 const readIndexBlob = (
     entry: GitIndexEntry,
-    cwd: string,
+    readBlob: (objectId: string) => Buffer,
     identity: ReviewFileIdentity,
 ) => {
     if (entry.mode === "120000") {
@@ -102,7 +103,7 @@ const readIndexBlob = (
     try {
         return {
             kind: "content",
-            content: runGit(["cat-file", "blob", entry.objectId], cwd),
+            content: readBlob(entry.objectId),
             identity,
         } as const;
     } catch (error) {
@@ -115,7 +116,7 @@ const readIndexBlob = (
 
 const readIndexFile = (
     path: string,
-    cwd: string,
+    readBlob: (objectId: string) => Buffer,
     index: GitIndexSnapshot,
     expectedIdentity?: ReviewFileIdentity,
 ) => {
@@ -145,11 +146,12 @@ const readIndexFile = (
             message: "Staged source changed while being collected.",
         } as const;
     }
-    return readIndexBlob(entry, cwd, identity);
+    return readIndexBlob(entry, readBlob, identity);
 };
 
 export const indexFileReader = (
     index: GitIndexSnapshot | undefined,
+    readBlob?: (objectId: string) => Buffer,
 ): ReviewFileReader =>
     index === undefined
         ? () => ({
@@ -157,7 +159,33 @@ export const indexFileReader = (
               message: "Staged source index is unavailable.",
           })
         : (path, cwd, expectedIdentity) =>
-              readIndexFile(path, cwd, index, expectedIdentity);
+              readIndexFile(
+                  path,
+                  readBlob ?? ((id) => runGit(["cat-file", "blob", id], cwd)),
+                  index,
+                  expectedIdentity,
+              );
+
+/** Reads only selected regular stage-zero entries using the already captured index. */
+export const withIndexFileReader = <T>(
+    index: GitIndexSnapshot | undefined,
+    paths: readonly string[],
+    cwd: string,
+    consume: (reader: ReviewFileReader) => T,
+) => {
+    if (index === undefined) return consume(indexFileReader(index));
+    const objectIds = paths.flatMap((path) => {
+        const entries = index.entriesByPath.get(path);
+        const entry = entries?.length === 1 ? entries[0] : undefined;
+        return entry?.stage === 0 &&
+            (entry.mode === "100644" || entry.mode === "100755")
+            ? [entry.objectId]
+            : [];
+    });
+    return withGitBlobs(objectIds, cwd, (readBlob) =>
+        consume(indexFileReader(index, readBlob)),
+    );
+};
 
 export const readDiff = (
     cwd: string,

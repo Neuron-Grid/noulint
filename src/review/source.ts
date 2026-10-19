@@ -23,7 +23,7 @@ import { snapshotExclusions } from "@/src/review/source/exclusions.ts";
 import {
     captureGitIndex,
     collectUnanchoredDiffPaths,
-    indexFileReader,
+    withIndexFileReader,
 } from "@/src/review/source/git.ts";
 import {
     directoriesFor,
@@ -31,6 +31,7 @@ import {
 } from "@/src/review/source/path-states.ts";
 import { sourceStrategies } from "@/src/review/source/strategies.ts";
 import type { SourcePaths } from "@/src/type/git.ts";
+import type { ReviewFileReader } from "@/src/type/review/files.ts";
 import type {
     ReviewInput,
     ReviewInputCollectionOptions,
@@ -82,15 +83,23 @@ const readReviewableFiles = (
         options.completeContext === true || source === "staged"
             ? identityCaptureFor(source, pass.index, pass.pathStates)
             : undefined;
-    return collectReviewableFiles(contextPaths, root, {
-        readFile:
-            source === "staged"
-                ? indexFileReader(pass.index)
-                : readWorkingTreeFile,
-        isGeneratedPath,
-        isSensitivePath,
-        ...(captureIdentity === undefined ? {} : { captureIdentity }),
-    });
+    const collect = (readFile: ReviewFileReader) =>
+        collectReviewableFiles(contextPaths, root, {
+            readFile,
+            isGeneratedPath,
+            isSensitivePath,
+            ...(captureIdentity === undefined ? {} : { captureIdentity }),
+        });
+    return source === "staged"
+        ? withIndexFileReader(
+              pass.index,
+              contextPaths.filter(
+                  (path) => !isSensitivePath(path) && !isGeneratedPath(path),
+              ),
+              root,
+              collect,
+          )
+        : collect(readWorkingTreeFile);
 };
 
 /** Records which diff paths cannot be mapped to source lines; complete context uses Git's built-in diff. */
