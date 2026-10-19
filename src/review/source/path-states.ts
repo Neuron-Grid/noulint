@@ -57,13 +57,18 @@ export const stateIdentity = (states: readonly PathState[], path: string) =>
     states.find((state) => state.path === path)?.identity;
 
 /** Captures each path's pre-read identity from the index or the recorded path states. */
-export const identityCaptureFor =
-    (
-        source: ReviewSourceName,
-        index: GitIndexSnapshot | undefined,
-        states: readonly PathState[],
-    ) =>
-    (path: string): ReviewFileIdentityCapture => {
+export const identityCaptureFor = (
+    source: ReviewSourceName,
+    index: GitIndexSnapshot | undefined,
+    states: readonly PathState[],
+) => {
+    const statesByPath = new Map<string, PathState>();
+    for (const state of states) {
+        if (!statesByPath.has(state.path)) {
+            statesByPath.set(state.path, state);
+        }
+    }
+    return (path: string): ReviewFileIdentityCapture => {
         if (source === "staged") {
             return {
                 kind: "captured",
@@ -73,15 +78,16 @@ export const identityCaptureFor =
                         : gitIdentityForPath(index, path),
             };
         }
-        const state = states.find((item) => item.path === path);
+        const state = statesByPath.get(path);
         if (state?.problem === "unsafe" || state?.problem === "unavailable") {
             return {
                 kind: "failed",
                 message: "Source path identity could not be captured.",
             };
         }
-        return { kind: "captured", identity: stateIdentity(states, path) };
+        return { kind: "captured", identity: state?.identity };
     };
+};
 
 /** The root and every captured ancestor directory, keyed by path in first-seen order. */
 export const directoriesFor = (

@@ -11,6 +11,7 @@ import {
     verifyMeceCertificate,
 } from "@/src/review/mece.ts";
 import {
+    chunkIdFor,
     sliceSourceBytes,
     verifyPartitionCoverage,
 } from "@/src/review/partition.ts";
@@ -444,6 +445,104 @@ test("partition content is re-derived from the snapshot and rejects mutated sour
     expect(() => assertPartitionContent(forged, input, binding)).toThrow(
         /does not match the snapshot content/,
     );
+});
+
+test("partition content keeps line spans for non-line-aligned byte ranges", () => {
+    const content = "alpha\nbeta\nomega\n";
+    const input = projectInput([{ path: "src/a.ts", content }]);
+    const plan = createMecePlan(input, binding);
+    const endByte = Buffer.byteLength(content, "utf8");
+    const partitionPlans = plan.partitionPlans.map((partitionPlan) => ({
+        ...partitionPlan,
+        partitions: partitionPlan.partitions.map((partition) => ({
+            ...partition,
+            chunks: partition.chunks.map((chunk) => {
+                const startByte = 1;
+                const slice = content.slice(startByte);
+                return {
+                    ...chunk,
+                    id: chunkIdFor(chunk.sourceId, startByte, endByte),
+                    startByte,
+                    endByte,
+                    byteLength: endByte - startByte,
+                    startLine: 2,
+                    endLine: 4,
+                    contentHash: hash(slice),
+                };
+            }),
+        })),
+    }));
+
+    expect(() =>
+        assertPartitionContent(partitionPlans, input, binding),
+    ).not.toThrow();
+});
+
+test("partition content rejects byte ranges that split UTF-8 characters", () => {
+    const content = "aé\n";
+    const input = projectInput([{ path: "src/a.ts", content }]);
+    const plan = createMecePlan(input, binding);
+    const endByte = Buffer.byteLength(content, "utf8");
+    const partitionPlans = plan.partitionPlans.map((partitionPlan) => ({
+        ...partitionPlan,
+        partitions: partitionPlan.partitions.map((partition) => ({
+            ...partition,
+            chunks: partition.chunks.map((chunk) => ({
+                ...chunk,
+                id: chunkIdFor(chunk.sourceId, 2, endByte),
+                startByte: 2,
+                endByte,
+                byteLength: endByte - 2,
+            })),
+        })),
+    }));
+
+    expect(() =>
+        assertPartitionContent(partitionPlans, input, binding),
+    ).toThrow();
+});
+
+test("partition content preserves UTF-8 replacement for lone surrogates", () => {
+    const content = "\uD800\n";
+    const input = projectInput([{ path: "src/a.ts", content }]);
+    const plan = createMecePlan(input, binding);
+
+    expect(plan.partitionPlans[0]?.partitions[0]?.chunks[0]?.contentHash).toBe(
+        hash("�\n"),
+    );
+    expect(() =>
+        assertPartitionContent(plan.partitionPlans, input, binding),
+    ).not.toThrow();
+});
+
+test("partition content rejects non-integer and out-of-bounds byte ranges", () => {
+    const content = "alpha\nbeta\n";
+    const input = projectInput([{ path: "src/a.ts", content }]);
+    const plan = createMecePlan(input, binding);
+    const byteLength = Buffer.byteLength(content, "utf8");
+
+    const invalidRanges: readonly [number, number][] = [
+        [-1, byteLength],
+        [0.5, byteLength],
+        [0, byteLength + 1],
+        [byteLength, 0],
+    ];
+    for (const [startByte, endByte] of invalidRanges) {
+        const partitionPlans = plan.partitionPlans.map((partitionPlan) => ({
+            ...partitionPlan,
+            partitions: partitionPlan.partitions.map((partition) => ({
+                ...partition,
+                chunks: partition.chunks.map((chunk) => ({
+                    ...chunk,
+                    startByte,
+                    endByte,
+                })),
+            })),
+        }));
+        expect(() =>
+            assertPartitionContent(partitionPlans, input, binding),
+        ).toThrow("Source byte range is outside its content.");
+    }
 });
 
 test("aggregation takes the maximum partition answer without promoting uncertainty", () => {

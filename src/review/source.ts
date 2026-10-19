@@ -1,4 +1,5 @@
 import { resolveGitRoot } from "@/src/git/repository.ts";
+import { canonicalJson } from "@/src/review/audit/value.ts";
 import {
     buildSourceContext,
     collectReviewableFiles,
@@ -72,6 +73,29 @@ const reviewTargetPaths = (source: ReviewSourceName, paths: SourcePaths) => {
     };
 };
 
+/** Reuses policy bytes only within a collection that will recheck the index or filesystem. */
+const withConfigurationFile = (
+    readFile: ReviewFileReader,
+    cached: CollectionPass["configuration"],
+) => {
+    const read: ReviewFileReader = (path, cwd, expectedIdentity) => {
+        if (cached === undefined || path !== cached.configuration.path)
+            return readFile(path, cwd, expectedIdentity);
+        if (
+            expectedIdentity !== undefined &&
+            canonicalJson(expectedIdentity) !==
+                canonicalJson(cached.file.identity)
+        ) {
+            return {
+                kind: "read-error",
+                message: "Source changed while being collected.",
+            };
+        }
+        return cached.file;
+    };
+    return read;
+};
+
 /** Reads context files from the index or working tree, binding identities when required. */
 const readReviewableFiles = (
     request: SourceCollectionRequest,
@@ -83,9 +107,13 @@ const readReviewableFiles = (
         options.completeContext === true || source === "staged"
             ? identityCaptureFor(source, pass.index, pass.pathStates)
             : undefined;
+    const cached =
+        options.completeContext === true || source === "staged"
+            ? pass.configuration
+            : undefined;
     const collect = (readFile: ReviewFileReader) =>
         collectReviewableFiles(contextPaths, root, {
-            readFile,
+            readFile: withConfigurationFile(readFile, cached),
             isGeneratedPath,
             isSensitivePath,
             ...(captureIdentity === undefined ? {} : { captureIdentity }),
@@ -94,7 +122,10 @@ const readReviewableFiles = (
         ? withIndexFileReader(
               pass.index,
               contextPaths.filter(
-                  (path) => !isSensitivePath(path) && !isGeneratedPath(path),
+                  (path) =>
+                      !isSensitivePath(path) &&
+                      !isGeneratedPath(path) &&
+                      path !== cached?.configuration.path,
               ),
               root,
               collect,
@@ -254,7 +285,12 @@ export const collectReviewInput = (
     }
     assertSourcesUnchanged(
         { pass: before, diff: input.diff },
-        closeCollectionPass(root, source, strategy),
+        closeCollectionPass(
+            root,
+            source,
+            strategy,
+            before.inventory.exclusionConfig,
+        ),
     );
     return freezeReviewInput({
         ...input,

@@ -14,7 +14,10 @@ import {
 } from "@/src/review/source/path-states.ts";
 import type { sourceStrategies } from "@/src/review/source/strategies.ts";
 import type { ReviewDirectoryIdentity } from "@/src/type/review/files.ts";
-import type { ReviewSourceName } from "@/src/type/review/source.ts";
+import type {
+    ReviewExclusionConfig,
+    ReviewSourceName,
+} from "@/src/type/review/source.ts";
 
 export type SourceStrategy = (typeof sourceStrategies)[ReviewSourceName];
 
@@ -24,6 +27,7 @@ export type CollectionPass = {
     index: GitIndexSnapshot | undefined;
     inventory: ReturnType<typeof inventoryFor>;
     pathStates: ReturnType<typeof pathStatesFor>;
+    configuration: ReturnType<typeof readExclusionConfiguration>;
 };
 
 /** Removes Git-ignored paths using one inventory's ignore list. */
@@ -52,7 +56,7 @@ export const openCollectionPass = (
         root,
         strategy,
         completeContext,
-        configuration,
+        configuration?.configuration,
     );
     const pathStates = pathStatesFor(
         root,
@@ -60,7 +64,7 @@ export const openCollectionPass = (
         source,
         index,
     );
-    return { rootIdentity, index, inventory, pathStates };
+    return { rootIdentity, index, inventory, pathStates, configuration };
 };
 
 /**
@@ -71,10 +75,21 @@ export const closeCollectionPass = (
     root: string,
     source: ReviewSourceName,
     strategy: SourceStrategy,
+    previousConfiguration: ReviewExclusionConfig | undefined,
 ) => {
     const index = source === "project" ? undefined : captureGitIndex(root);
-    const configuration = readExclusionConfiguration(root, source, index);
-    const inventory = inventoryFor(root, strategy, true, configuration);
+    const configuration = readExclusionConfiguration(
+        root,
+        source,
+        index,
+        previousConfiguration,
+    );
+    const inventory = inventoryFor(
+        root,
+        strategy,
+        true,
+        configuration?.configuration,
+    );
     const pathStates = pathStatesFor(
         root,
         inventory.expectedSources,
@@ -96,7 +111,7 @@ export const closeCollectionPass = (
         },
     );
     return {
-        pass: { rootIdentity, index, inventory, pathStates },
+        pass: { rootIdentity, index, inventory, pathStates, configuration },
         diff,
     } satisfies { pass: CollectionPass; diff: string };
 };

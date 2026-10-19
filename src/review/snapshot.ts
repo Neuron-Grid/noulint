@@ -59,6 +59,7 @@ const assertSourceClassifications = (
     files: SourceSnapshotMetadata["files"],
     exclusions: SourceSnapshotMetadata["exclusions"],
 ) => {
+    const expectedSourceSet = new Set(expectedSources);
     const classifications = Map.groupBy(
         [...files, ...exclusions],
         (item) => item.path,
@@ -67,9 +68,7 @@ const assertSourceClassifications = (
         expectedSources.some(
             (path) => classifications.get(path)?.length !== 1,
         ) ||
-        [...classifications.keys()].some(
-            (path) => !expectedSources.includes(path),
-        )
+        [...classifications.keys()].some((path) => !expectedSourceSet.has(path))
     ) {
         throw new Error(
             "Source snapshot has an unclassified or duplicate expected path.",

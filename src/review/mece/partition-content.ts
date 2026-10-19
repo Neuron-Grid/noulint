@@ -19,6 +19,12 @@ import type {
     ContextPartitionPlan,
 } from "./partition-plan.ts";
 
+type IndexedContent = {
+    content: string;
+    charOffsets: readonly number[];
+    lineByteOffsets: readonly number[];
+};
+
 export const sourceContents = (input: ReviewInput) => {
     const contents = new Map<string, string>();
     if (input.source !== "project") contents.set("diff", input.diff);
@@ -39,6 +45,74 @@ export const contentOf = (
 
 export const pathOf = (sourceId: string) =>
     sourceId.startsWith("file:") ? sourceId.slice("file:".length) : null;
+
+const indexContent = (content: string): IndexedContent => {
+    const normalizedContent = content.toWellFormed();
+    const lines = physicalLines(normalizedContent);
+    let charOffset = 0;
+    let byteOffset = 0;
+    const charOffsets = [0];
+    const lineByteOffsets = [0];
+    for (const line of lines) {
+        charOffset += line.length;
+        byteOffset += Buffer.byteLength(line, "utf8");
+        charOffsets.push(charOffset);
+        lineByteOffsets.push(byteOffset);
+    }
+    return {
+        content: normalizedContent,
+        charOffsets,
+        lineByteOffsets,
+    };
+};
+
+const byteOffsetLine = (offsets: readonly number[], byteOffset: number) => {
+    let low = 0;
+    let high = offsets.length - 1;
+    while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const value = offsets[middle];
+        if (value === byteOffset) return middle;
+        if (value === undefined || value > byteOffset) high = middle - 1;
+        else low = middle + 1;
+    }
+    return undefined;
+};
+
+const indexedSlice = (
+    indexed: IndexedContent,
+    startByte: number,
+    endByte: number,
+) => {
+    const start = byteOffsetLine(indexed.lineByteOffsets, startByte);
+    const end = byteOffsetLine(indexed.lineByteOffsets, endByte);
+    if (start !== undefined && end !== undefined) {
+        if (endByte < startByte)
+            throw new Error("Source byte range is outside its content.");
+        const charStart = indexed.charOffsets[start];
+        const charEnd = indexed.charOffsets[end];
+        if (charStart === undefined || charEnd === undefined)
+            throw new Error("Context partition line index is inconsistent.");
+        return indexed.content.slice(charStart, charEnd);
+    }
+    return sliceSourceBytes(indexed.content, startByte, endByte);
+};
+
+const indexedLineSpan = (
+    indexed: IndexedContent,
+    startByte: number,
+    endByte: number,
+) => {
+    const start = byteOffsetLine(indexed.lineByteOffsets, startByte);
+    const end = byteOffsetLine(indexed.lineByteOffsets, endByte);
+    if (start !== undefined && end !== undefined) {
+        return {
+            startLine: start === end ? 0 : start + 1,
+            endLine: start === end ? 0 : end,
+        };
+    }
+    return lineSpan(indexed.content, startByte, endByte);
+};
 
 const lineSpan = (content: string, startByte: number, endByte: number) => {
     const linesBefore = physicalLines(
@@ -154,10 +228,9 @@ export const buildPartitionState = (
 
 /** Reconstructs a slice from recorded byte offsets so content checks do not trust the packer. */
 const sliceFromChunk = (
-    contents: ReadonlyMap<string, string>,
+    indexed: IndexedContent,
     chunk: ContextPartitionChunk,
 ): SourceSlice => {
-    const source = contentOf(contents, chunk.sourceId);
     return {
         sourceId: chunk.sourceId,
         path: chunk.path,
@@ -165,10 +238,22 @@ const sliceFromChunk = (
         endByte: chunk.endByte,
         startLine: chunk.startLine,
         endLine: chunk.endLine,
-        totalLines: physicalLines(source).length,
-        sourceByteLength: Buffer.byteLength(source, "utf8"),
-        content: sliceSourceBytes(source, chunk.startByte, chunk.endByte),
+        totalLines: indexed.lineByteOffsets.length - 1,
+        sourceByteLength: indexed.lineByteOffsets.at(-1) ?? 0,
+        content: indexedSlice(indexed, chunk.startByte, chunk.endByte),
     };
+};
+
+const indexedContentOf = (
+    contents: ReadonlyMap<string, string>,
+    indexedContents: Map<string, IndexedContent>,
+    sourceId: string,
+) => {
+    const cached = indexedContents.get(sourceId);
+    if (cached !== undefined) return cached;
+    const indexed = indexContent(contentOf(contents, sourceId));
+    indexedContents.set(sourceId, indexed);
+    return indexed;
 };
 
 const assertDependenciesMatch = (
@@ -198,14 +283,30 @@ const assertPartitionChunks = (context: {
     readonly input: ReviewInput;
     readonly binding: SystemOneProviderModelBinding;
     readonly contents: ReadonlyMap<string, string>;
+    readonly indexedContents: Map<string, IndexedContent>;
     readonly detailFocusPolicy: string | undefined;
 }) => {
-    const { plan, input, binding, contents, detailFocusPolicy } = context;
+    const {
+        plan,
+        input,
+        binding,
+        contents,
+        indexedContents,
+        detailFocusPolicy,
+    } = context;
     for (const partition of plan.partitions) {
         const slices = partition.chunks.map((chunk) => {
-            const slice = sliceFromChunk(contents, chunk);
-            const source = contentOf(contents, chunk.sourceId);
-            const span = lineSpan(source, chunk.startByte, chunk.endByte);
+            const indexed = indexedContentOf(
+                contents,
+                indexedContents,
+                chunk.sourceId,
+            );
+            const slice = sliceFromChunk(indexed, chunk);
+            const span = indexedLineSpan(
+                indexed,
+                chunk.startByte,
+                chunk.endByte,
+            );
             if (
                 hash(slice.content) !== chunk.contentHash ||
                 span.startLine !== chunk.startLine ||
@@ -251,6 +352,7 @@ export const assertPartitionContent = (
     detailFocusPolicy?: string,
 ) => {
     const contents = sourceContents(input);
+    const indexedContents = new Map<string, IndexedContent>();
     const dependencies = extractSourceDependencies(input.sourceContext);
     for (const partitionPlan of partitionPlans) {
         assertDependenciesMatch(partitionPlan, dependencies);
@@ -259,6 +361,7 @@ export const assertPartitionContent = (
             input,
             binding,
             contents,
+            indexedContents,
             detailFocusPolicy,
         });
     }

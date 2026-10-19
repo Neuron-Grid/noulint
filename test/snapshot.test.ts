@@ -34,6 +34,10 @@ import {
     UnsupportedPathAncestorError,
 } from "@/src/review/snapshot/policy.ts";
 import {
+    identityCaptureFor,
+    type PathState,
+} from "@/src/review/source/path-states.ts";
+import {
     assertReviewSnapshotUnchanged,
     collectReviewInput,
 } from "@/src/review/source.ts";
@@ -94,6 +98,28 @@ test("snapshot filesystem deep exports preserve their previous names", () => {
     expect(CompatibilityUnsupportedPathAncestorError).toBe(
         UnsupportedPathAncestorError,
     );
+});
+
+test("identity capture keeps the first state for duplicate paths", () => {
+    const states = [
+        { path: "tracked.ts", problem: "unsafe" },
+        {
+            path: "tracked.ts",
+            identity: {
+                kind: "git",
+                mode: "100644",
+                objectId: "a".repeat(40),
+                stage: 0,
+            },
+        },
+    ] satisfies PathState[];
+
+    expect(
+        identityCaptureFor("working-tree", undefined, states)("tracked.ts"),
+    ).toEqual({
+        kind: "failed",
+        message: "Source path identity could not be captured.",
+    });
 });
 
 const createClassifiedSourceFixture = (cwd: string) => {

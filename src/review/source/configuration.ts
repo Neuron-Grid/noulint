@@ -118,25 +118,13 @@ const readConfigurationFile = (
         : readWorkingTreeConfiguration(root);
 };
 
-/** Reads and validates policy before any review source content is collected. */
-export const readExclusionConfiguration = (
-    root: string,
-    source: ReviewSourceName,
-    index: GitIndexSnapshot | undefined,
-) => {
-    const read = readConfigurationFile(root, source, index);
-    if (read === undefined) return undefined;
-    if (read.kind !== "content" || read.identity === undefined) {
-        throw invalidConfiguration(
-            "configuration must be a readable regular file",
-        );
-    }
+const parseExclusionPaths = (content: Buffer) => {
     let text: string;
     try {
         text = new TextDecoder("utf-8", {
             fatal: true,
             ignoreBOM: true,
-        }).decode(read.content);
+        }).decode(content);
     } catch {
         throw invalidConfiguration("configuration is not valid UTF-8");
     }
@@ -148,23 +136,45 @@ export const readExclusionConfiguration = (
     ) {
         throw invalidConfiguration("expected only an exclude array");
     }
-    const exclude = parsed.value["exclude"].map(
-        (value: unknown, position: number) => {
-            if (!isConfiguredExclusionPath(value)) {
-                throw invalidConfiguration(
-                    `exclude entry ${position} is not a literal root-relative path`,
-                );
-            }
-            if (source === "staged" && index !== undefined)
-                assertSafeIndexPath(value, index);
-            else assertSafeWorkingTreePath(value, root);
-            return value;
-        },
-    );
-    return {
+    return parsed.value["exclude"].map((value: unknown, position: number) => {
+        if (!isConfiguredExclusionPath(value)) {
+            throw invalidConfiguration(
+                `exclude entry ${position} is not a literal root-relative path`,
+            );
+        }
+        return value;
+    });
+};
+
+/** Reads policy afresh; only unchanged content reuses this collection's validated paths. */
+export const readExclusionConfiguration = (
+    root: string,
+    source: ReviewSourceName,
+    index: GitIndexSnapshot | undefined,
+    previous?: ReviewExclusionConfig,
+) => {
+    const read = readConfigurationFile(root, source, index);
+    if (read === undefined) return undefined;
+    if (read.kind !== "content" || read.identity === undefined) {
+        throw invalidConfiguration(
+            "configuration must be a readable regular file",
+        );
+    }
+    const contentHash = hashSnapshotValue(read.content);
+    const exclude =
+        previous?.contentHash === contentHash
+            ? previous.exclude
+            : parseExclusionPaths(read.content);
+    for (const path of exclude) {
+        if (source === "staged" && index !== undefined)
+            assertSafeIndexPath(path, index);
+        else assertSafeWorkingTreePath(path, root);
+    }
+    const configuration = {
         path: CONFIG_PATH,
         exclude,
-        contentHash: hashSnapshotValue(read.content),
+        contentHash,
         identity: read.identity,
     } satisfies ReviewExclusionConfig;
+    return { configuration, file: read };
 };
