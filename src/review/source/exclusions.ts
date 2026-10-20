@@ -52,7 +52,12 @@ const ignoredExclusions = (
 export const snapshotExclusions = (
     source: ReviewSourceName,
     inventory: SourceInventory,
-    reviewable: ReturnType<typeof collectReviewableFiles>,
+    reviewable: Pick<
+        ReturnType<typeof collectReviewableFiles>,
+        "exclusions"
+    > & {
+        files: readonly { path: string }[];
+    },
     states: readonly PathState[],
 ) => {
     const exclusions = [

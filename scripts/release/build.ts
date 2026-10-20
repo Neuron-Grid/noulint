@@ -30,6 +30,7 @@ const createReleaseBuildCommand = (
     "--no-env-file",
     "build",
     "--compile",
+    "--entry-naming=[name].ts",
     `--target=${artifact.target}`,
     "--env=disable",
     "--no-compile-autoload-dotenv",
@@ -37,6 +38,7 @@ const createReleaseBuildCommand = (
     "--no-compile-autoload-tsconfig",
     "--no-compile-autoload-package-json",
     "./src/cli/cli.ts",
+    "./src/review/source/file-worker.ts",
     "--outfile",
     outputPath,
 ];

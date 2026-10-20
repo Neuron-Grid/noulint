@@ -392,3 +392,46 @@ test("redirect failures use error mode and become redacted request errors", asyn
     expect(outcome.exitCode).toBe(2);
     expect(JSON.stringify(outcome)).not.toContain(apiKey);
 });
+
+test("asynchronous snapshot gate completes before certificate or verdict publication", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const publications: unknown[] = [];
+    const { lines, write } = collectOutput();
+    const pending = runReviewRequest(
+        {
+            input: REVIEW_INPUT,
+            apiKey: "test-api-key-not-a-secret",
+            fetch: async () =>
+                Response.json({
+                    answers: completeReviewAnswers(),
+                    model: "jev-1.13.0",
+                    usage: { input_tokens: 1, output_tokens: 1 },
+                }),
+        },
+        (certificates) => {
+            publications.push(certificates);
+        },
+        async () => {
+            entered.resolve();
+            await release.promise;
+            throw new Error("Source changed during asynchronous collection.");
+        },
+        write,
+    );
+    await entered.promise;
+    try {
+        expect(publications).toEqual([]);
+        expect(lines).toEqual([]);
+    } finally {
+        release.resolve();
+    }
+    const outcome = await pending;
+    expect(outcome).toMatchObject({
+        status: "ERROR",
+        exitCode: 2,
+        message: "Source changed during asynchronous collection.",
+    });
+    expect(publications).toEqual([]);
+    expect(lines.some((line) => line.startsWith("F01"))).toBe(false);
+});

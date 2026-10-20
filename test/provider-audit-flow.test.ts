@@ -255,14 +255,14 @@ test("Cloudflare no-reviewable projects and ignored-only diffs pass without cred
     const http = captureHttp();
     const warnings = captureWarnings();
 
-    const project = withTemporaryRepository((cwd) => {
+    const project = await withTemporaryRepository(async (cwd) => {
         runGit(cwd, ["rm", "tracked.ts"]);
         writeFileSync(join(cwd, "credentials.json"), '{"fixture":true}\n');
         const input = collectReviewInput(cwd, "project");
         return {
             changedPaths: input.changedPaths,
             reviewablePaths: input.reviewablePaths,
-            outcome: runReview({
+            outcome: await runReview({
                 cwd,
                 source: "project",
                 provider: { name: "cloudflare" },
@@ -271,13 +271,13 @@ test("Cloudflare no-reviewable projects and ignored-only diffs pass without cred
             }),
         };
     });
-    const ignoredDiff = withTemporaryRepository((cwd) => {
+    const ignoredDiff = await withTemporaryRepository(async (cwd) => {
         writeFileSync(join(cwd, ".gitignore"), "tracked.ts\n");
         prepareReviewSource(cwd, "diff");
         const input = collectReviewInput(cwd, "diff");
         return {
             changedPaths: input.changedPaths,
-            outcome: runReview({
+            outcome: await runReview({
                 cwd,
                 source: "diff",
                 provider: { name: "cloudflare" },

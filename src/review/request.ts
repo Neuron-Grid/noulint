@@ -157,7 +157,7 @@ const failedOutcome = (
 export const runReviewRequest = async (
     { input, details, ...clientOptions }: ReviewRequestOptions,
     onCertificate?: (certificates: readonly MeceCertificate[]) => void,
-    beforePublish?: () => void,
+    beforePublish?: () => void | Promise<void>,
     output: ReviewOutput = writeToConsole,
 ): Promise<ReviewOutcome> => {
     const recorder = createReviewRequestRecorder();
@@ -173,7 +173,7 @@ export const runReviewRequest = async (
             write(failureReportLines(ledger));
             return failedOutcome(incompleteDetailMessage, ledger);
         }
-        beforePublish?.();
+        await beforePublish?.();
         onCertificate?.(ledger.certificates);
         write(completedReportLines(ledger, audit.lines));
         return audit.outcome;

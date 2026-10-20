@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import {
     requireProviderCredentials,
     resolveReviewProvider,
@@ -11,7 +12,11 @@ import type { MeceCertificate } from "@/src/review/mece.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
 import { writeToConsole } from "@/src/review/result.ts";
 import { assertReviewSnapshotUnchanged } from "@/src/review/snapshot.ts";
-import { collectReviewInput, resolveGitRoot } from "@/src/review/source.ts";
+import {
+    collectReviewInput,
+    collectReviewInputAsync,
+    resolveGitRoot,
+} from "@/src/review/source.ts";
 import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
 import type {
     ReviewOutput,
@@ -34,12 +39,18 @@ export type { ReviewSourceName } from "@/src/type/review/source.ts";
 export type { ReviewOptions } from "@/src/type/review.ts";
 
 /** Collects the audit snapshot; any skipped unsupported or unreadable file fails it. */
-const collectAuditInput = (
+const collectAuditInput = async (
     repositoryRoot: string,
     source: ReviewSourceName,
     options: ReviewInputCollectionOptions,
+    sourceCpuBudget: number,
 ) => {
-    const input = collectReviewInput(repositoryRoot, source, options);
+    const input = await collectReviewInputAsync(
+        repositoryRoot,
+        source,
+        options,
+        sourceCpuBudget,
+    );
     if (input.skippedUnsupported.length > 0) {
         throw new Error(
             "Audit snapshot failed: unsupported or unreadable source files were skipped.",
@@ -137,6 +148,7 @@ const reviewSnapshot = async (
         ...connectionOptions
     }: ReviewOptions,
     output: ReviewOutput,
+    sourceCpuBudget: number,
 ): Promise<ReviewOutcome> => {
     if (details !== undefined) validateDetailLimit(details);
     const provider = resolveReviewProvider(connectionOptions);
@@ -149,14 +161,29 @@ const reviewSnapshot = async (
         completeContext: true,
         ...(details === undefined || details === 0 ? {} : { details }),
     };
-    const input = collectAuditInput(repositoryRoot, source, collectionOptions);
+    const input = await collectAuditInput(
+        repositoryRoot,
+        source,
+        collectionOptions,
+        sourceCpuBudget,
+    );
     for (const line of skippedSourceLines(input)) output(line);
-    const assertUnchanged = () =>
+    const assertUnchangedSync = () =>
         assertReviewSnapshotUnchanged(
             input,
             collectReviewInput(repositoryRoot, source, collectionOptions),
         );
-    assertUnchanged();
+    const assertUnchanged = async () =>
+        assertReviewSnapshotUnchanged(
+            input,
+            await collectReviewInputAsync(
+                repositoryRoot,
+                source,
+                collectionOptions,
+                sourceCpuBudget,
+            ),
+        );
+    await assertUnchanged();
     const emptyOutcome = emptyTargetOutcome(input, outputPath, output);
     if (emptyOutcome !== null) return emptyOutcome;
     if (input.source !== "project" && input.diff.length === 0) {
@@ -172,7 +199,7 @@ const reviewSnapshot = async (
         }),
         outputPath === undefined
             ? undefined
-            : certificatePublisher(outputPath, assertUnchanged, output),
+            : certificatePublisher(outputPath, assertUnchangedSync, output),
         assertUnchanged,
         output,
     );
@@ -185,7 +212,12 @@ const reviewSnapshot = async (
  */
 export const runReview = async (options: ReviewOptions) => {
     try {
-        return await reviewSnapshot(options, options.output ?? writeToConsole);
+        const sourceCpuBudget = availableParallelism();
+        return await reviewSnapshot(
+            options,
+            options.output ?? writeToConsole,
+            sourceCpuBudget,
+        );
     } catch (error) {
         return {
             status: "ERROR",

@@ -5087,3 +5087,168 @@ providerに送ったrequestは、作業2の自己監査2回だけです。作業
 現在の設計: 通常評価と詳細batchは計画順に1件ずつ実行し、同じrequestを初回込み最大4 attemptまで送ります。指数backoff（初期100 ms、倍率2）、`Retry-After`の扱いと1秒上限、各bindingのattempt deadline、中断の扱いは維持します。DNS解決失敗、ネットワーク到達不可、接続拒否は即時停止し、それ以外の例外は再試行対象です。4 attemptを使い切るか接続段階の失敗が起きた後は、後続requestとbatchを送らず、既存の未送信記録を使います。全attemptの結果とusageを保持し、不正応答のusageも落としません。送信前の一括admission、MECE、aggregation、snapshot再確認、certificateのfail-closed条件は変えません。conformance、診断、旧SDK evaluatorの個別retry挙動は通常評価契約の対象外です。
 
 この記録は仕様決定を残すもので、実装検証や実API実行の結果を示すものではありません。
+
+
+## 2026-10-20 source収集の並列化
+
+Providerへの送信を変えずに内部処理を短縮するため、ファイル収集と解析の実行経路を調査しました。1,024個の小さなファイルでは、最大4 Workerで安全な読み取り・UTF-8復号・内容hash生成をまとめて実行すると、complete-context収集全体の経過時間が短縮しました。512ファイルでは短縮が安定しなかったため、製品の適用条件を1,024ファイル以上にしています。
+
+### 調査した処理と採用範囲
+
+| 処理 | 主な負荷と依存関係 | 今回の扱い |
+| --- | --- | --- |
+| Gitによるファイル列挙、ignore照合、index capture、diff取得 | GitプロセスとI/O。設定・inventory・indexの順序に依存 | 同期処理を維持。Git起動回数を増やさない |
+| ファイルごとのmetadataとstable read | I/Oとidentityの比較処理。別ファイルなら独立 | 既存readerをWorkerで再利用。root/ancestorのlstat、O_NOFOLLOW、read前後のfstat、path identityの再検証を維持 |
+| `.noulint.json`の読み取りとstrict JSON parse | policy確定がsource選択に先行 | collection内のhashによるparse結果再利用を維持。Workerには対象batchだけ既読bytesを渡す |
+| source context構築と内容hash生成 | 独立ファイルの復号・hashはCPU処理 | complete contextのbatch内でWorker実行。返却するのは本文・hash・identity・分類結果で、生のBufferは返さない |
+| diff section解析とimport依存の抽出 | 主に文字列・正規表現処理。後段の集合照合に使用 | 逐次処理を維持。diff解析は1,024 sectionでも約3.07 msのためWorker起動を回収できない |
+| partitionのbyte/line/block offset生成 | ファイルごとに独立するCPU処理 | 逐次処理を維持。既存cacheを維持し、解析済み情報を別の経路へ追加しない |
+| partition配置と検証 | affinity、全体順序、最初の失敗判定に依存 | 全体のpackingと検証順序を維持 |
+| snapshotのclosing passとcertificateのI/O | 収集完了後の観測と公開の順序に依存 | 全Worker終了後にclosing pass。certificateをlinkする直前・直後の検証は同期のまま |
+
+独立したoffset生成を4 Workerへ分ける試作では、実repositoryの230ファイル・2.54 MBで逐次8.44 ms、起動と転送込み7.83 msでした。1,024個の約4 KiBのファイルでは28.64 msから20.40 msへ短縮しましたが、全体packingへ組み込んだ測定ではありません。実repositoryでの差は約0.6 msに留まり、同期plannerへ解析済み情報を渡す変更が必要になるため、今回は採用していません。全packingを単一Workerへ移す試作は20.74 msから20.94 msとなり、採用していません。
+
+### Worker制御と互換性
+
+- 初期実装では、complete contextのworking-tree系sourceで、機密・生成物のpathを除いて1,024ファイル以上ある場合だけ並列化しました。並列数は`min(4, availableParallelism())`で、1 CPUでは逐次処理です。現在の入力規模による自動制御は、後述の「CPU数・入力規模によるWorker数の自動選択」に記録しています。
+- batchは最大64ファイル、取得済みidentityのサイズで最大4 MiBです。4 MiBを超える単一ファイルは単独で処理します。Workerごとに1 batchだけを送り、完了したWorkerへ次のbatchを渡します。
+- 結果と最初の失敗はbatchの入力順に統合します。失敗時は新規batchを止め、実行中の処理を回収してからportを閉じ、全Workerのexitを待ちます。ファイル読み取り中の強制terminateは行いません。
+- stagedは従来の同期collectionとblob一括取得を維持します。少量入力や少数の大ファイルも逐次処理です。公開の同期collection APIと`ReviewInput`の形式は変更していません。
+- `runReview`は内部のasync入口を使い、`runReviewRequest`は非同期の最終snapshot検証をawaitします。certificate公開時の同期検証は維持します。Workerは`env: {}`で起動します。
+
+standalone buildにはWorker entryを含め、`--entry-naming=[name].ts`でCLIとWorkerの参照位置を揃えました。Bunの[standalone Workerの説明](https://bun.sh/docs/bundler/executables#worker)を確認し、ソースのない別cwdからビルド済みbinaryで1,024ファイルの収集・再検証が完了することを確認しました。認証を与えないsmoke testのため、期待どおりcredential要求で停止し、Providerへ送信していません。
+
+### 変更前後の測定
+
+Bun 1.4.3、macOS arm64、10 CPU、メモリ32 GiBの環境で測定しました。変更前はHEAD `849ebf6`の`source.ts`です。差分ファイルを`git show`で取り出し、importのaliasだけを元repositoryの絶対pathへ置換しました。このcollectorが使う他の実行コードは変更していません（`source/exclusions.ts`の変更は引数型だけです）。
+
+下表は各5回の中央値で、左が変更前、右が最終実装です。1,024ファイルのprojectとworking treeだけ並列経路で、ほかは両側とも逐次経路です。最初の試作では512ファイルも並列化しましたが、projectが164.17 msから170.94 msへ遅くなったため採用せず、1,024ファイル以上に条件を絞って全18条件を再測定しました。
+
+同一fixtureで変更前と変更後を交互に測定しました。filesystem cacheは別の子プロセスでwarm-upし、測定ごとに新しいBunプロセスを使います。Worker起動・通信・統合・終了、Git処理、snapshotの前後検証とfreezeをwall timeに含みます。Provider、プロセス自体の起動、fixture生成は含みません。CPUは親Bunプロセスの全threadのuser+system時間です（Git子プロセスは含みません）。RSSはBunプロセスの最大値をMiBへ換算しています。
+
+| 入力 | source | wall ms（前 / 後） | CPU ms（前 / 後） | 最大RSS MiB（前 / 後） |
+| --- | --- | ---: | ---: | ---: |
+| small-1 | project | 99.46 / 100.20 | 10.30 / 10.58 | 14.0 / 14.5 |
+| small-1 | working-tree | 155.62 / 158.69 | 13.54 / 13.88 | 14.0 / 14.7 |
+| small-1 | staged | 189.89 / 189.19 | 15.84 / 15.96 | 13.9 / 14.6 |
+| medium-64 | project | 110.69 / 112.06 | 26.45 / 27.63 | 21.0 / 21.6 |
+| medium-64 | working-tree | 198.78 / 197.37 | 31.38 / 32.21 | 22.8 / 23.2 |
+| medium-64 | staged | 232.02 / 231.00 | 24.50 / 24.69 | 17.7 / 17.9 |
+| many-512-tiny | project | 158.36 / 161.32 | 88.99 / 90.51 | 35.0 / 35.6 |
+| many-512-tiny | working-tree | 415.59 / 421.72 | 98.52 / 99.23 | 33.9 / 33.8 |
+| many-512-tiny | staged | 441.42 / 443.42 | 46.17 / 46.00 | 22.5 / 22.7 |
+| many-1024-tiny | project | 222.74 / 200.17 | 146.47 / 325.73 | 39.4 / 95.1 |
+| many-1024-tiny | working-tree | 405.01 / 384.01 | 158.97 / 340.30 | 39.4 / 93.9 |
+| many-1024-tiny | staged | 464.91 / 462.72 | 69.11 / 69.71 | 29.6 / 28.4 |
+| many-1024-4KiB | project | 233.42 / 209.36 | 164.94 / 348.45 | 83.5 / 131.5 |
+| many-1024-4KiB | working-tree | 504.60 / 480.77 | 201.27 / 388.87 | 124.7 / 111.2 |
+| many-1024-4KiB | staged | 574.79 / 576.71 | 116.38 / 113.61 | 125.0 / 118.1 |
+| few-large-8x1MiB | project | 124.39 / 126.98 | 39.38 / 39.16 | 77.6 / 77.6 |
+| few-large-8x1MiB | working-tree | 702.36 / 698.28 | 95.25 / 93.73 | 173.0 / 178.3 |
+| few-large-8x1MiB | staged | 393.38 / 388.51 | 91.25 / 92.09 | 194.1 / 188.0 |
+
+全18条件で監査内容のhashが一致しました。比較用hashではfilesystem identityを外していますが、統合テストでは`ReviewInput`とsnapshotのidentityを含む全体の一致も確認しています。
+
+1,024ファイルのprojectではwall timeが約10.1%（64 byte/file）、約10.3%（4 KiB/file）短縮しました。一方、4 Workerの起動によりCPU時間が増え、最大RSSの増加は測定内で約56 MiBでした。メモリ使用量が常に減る最適化ではありません。今回はWorker数とbatch量を制限し、起動を回収できる入力だけに適用します。
+
+### Provider通信を除いた監査全体の測定
+
+収集の短縮率を監査全体の短縮率と区別するため、`runReview`の開始から完了までを追加測定しました。canonical TypeSafe adapterを通し、`fetch`だけを固定の正常応答へ置換しています。外部通信はありません。通常のsnapshot収集・再確認、計画、評価応答の検証、集約、certificate構築を含みます。certificateファイルの公開は指定していません。変更前は同じHEADの`review.ts`と`source.ts`を使い、その他の実行コードは共通です。
+
+| project入力 | sample数（前 / 後） | wall ms（前 / 後） | CPU ms（前 / 後） | 最大RSS MiB（前 / 後） |
+| --- | ---: | ---: | ---: | ---: |
+| 1,024 × 64 byte | 3 / 3 | 3,769.30 / 3,711.15 | 3,742.13 / 4,389.17 | 282.8 / 173.4 |
+| 1,024 × 4 KiB | 2 / 3 | 130,147.92 / 129,919.74 | 135,373.66 / 135,917.92 | 844.0 / 754.3 |
+
+全sampleの結果はPASSでした。64 byteのケースは交互の3組の中央値で約1.5%短縮しました。4 KiBの差は約0.2%に留まり、この測定数では改善効果を確定できません。収集以外のCPU処理が総時間の大部分を占めますが、今回はその内訳を個別計測していません。並列化によって監査全体が約10%速くなるとは主張しません。
+
+4 KiBの測定は途中から個別sampleを保存したため、変更前2件・変更後3件だけを保持しています。その一時JSONLは64 byteの再測定の初期化で上書きされました。上表の4 KiBの値と保存したsampleは、先に確認したtool出力の記録に基づき、完全な3組の比較としては扱いません。64 byteの6件は元のJSONを保持しています。再現用harnessと記録は既存のignore対象である`eval/prompt-quality/results/2026-10-20-source-parallel-runreview-harness.ts`、`2026-10-20-source-parallel-runreview.json`へ保存しました。
+
+### 再現方法と未測定の範囲
+
+repository rootから実行してください。Bun以外の追加依存は不要です。
+
+```sh
+bun --no-env-file "scripts/benchmark-source-collection.ts" --collector compare --runs 5
+```
+
+このコマンドは現在の同期collectorとasync collectorを同じfixtureで比較します。今回の変更前のコードと比べる場合は、上記HEADから取り出したcollectorを`--baseline-module`へ渡します。
+
+```sh
+bun --no-env-file "scripts/benchmark-source-collection.ts" --collector compare --baseline-module "/private/tmp/noulint-source-before.ts" --collector-module "src/review/source.ts" --runs 5
+```
+
+- 純粋なI/O待機時間とCPU時間をsyscall単位では分離していません。read/parse/Worker起動回数の性能計測値はJSONで`null`とし、テストで重複read、descriptor解放、実際の並列性と上限を検証しました。
+- 低水準のstable read試作では、1,024個の4 KiBファイルが逐次52.13 ms、2 Workerは起動込み48.67 ms、4 Workerは34.55 ms、8 Workerは36.96 msでした。8 Workerへ増やしても起動込みでは短縮しなかったため、初期実装では上限を4にしました。この試作はsource収集全体の値ではありません。より多いファイルの測定と現在の制御は、後述の自動選択の節に記録しています。
+- storageのcold cache、別のストレージ、実機のCPUコア数変更、Linux/WindowsでのWorker実行は測定していません。
+- 残る主な直列処理はGitの列挙・diff取得、opening/closing passのmetadata取得、partition計画・検証、certificate公開です。LLM要求数、context量、監査ルールは変更していません。
+
+
+測定の全sampleは既存のignore対象である`eval/prompt-quality/results/2026-10-20-source-parallel-benchmark-final.json`に保存しました。512ファイルの試作は`2026-10-20-source-parallel-benchmark.json`へ分けています。設定・ignore/excludeは変更していません。
+
+変更した実装は`src/review/source.ts`、`src/review/source/files.ts`、`src/review/source/parallel.ts`、`src/review/source/file-worker.ts`、`src/review/source/exclusions.ts`、`src/review/review.ts`、`src/review/request.ts`、`scripts/release/build.ts`です。再現用に`scripts/benchmark-source-collection.ts`を追加しました。検証には`test/source-parallel.test.ts`、`test/source-parallel-integration.test.ts`、`test/source-parallel-io.test.ts`とWorker用fixture 2ファイルを追加し、`test/provider-audit-flow.test.ts`、`test/review-request.test.ts`、`test/release.test.ts`を更新しました。README両言語と保守文書にも現在の条件を反映しています。
+
+初回の本番自己監査では、F06がWARN（0.780）となり、最高値のpartitionには`source/parallel.ts`と並列テストの2ファイルが含まれていました。完了順による監査入力の変化は確認できませんでしたが、並列化の判断処理がOSのCPU数を内部で読んでいました。CPU数の取得を`runReview`の入口へ移し、内部collectorと並列化の判断処理には並列数を必須引数で渡す構造に変更しました。これにより、監査中の各収集が同じ実行条件を使い、テストでもOSのCPU数に依存せず並列数を指定できます。descriptor解放を調べるテストの集計関数にも、観測対象とstat関数を引数で渡し、I/O境界の呼び出し元で解放後の状態を一度取得します。実際のdescriptorがEBADFになる確認は維持します。公開の`ReviewOptions`、評価プロンプト、判定しきい値、除外設定は変更していません。
+
+
+## 2026-10-20 CPU数・入力規模によるWorker数の自動選択
+
+初期実装ではWorker数を4以下に固定していました。1,024ファイルでは有効でしたが、4,096ファイル以上の収集を追加測定すると、より多いWorkerで経過時間を短縮できました。固定上限を外し、利用可能なCPU数、対象の通常ファイル数、取得済みの総サイズから並列数を選択します。
+
+### 選択条件と維持する境界
+
+CPU数は`runReview`の入口で一度だけ取得し、初回収集とsnapshot再検証へ同じ上限を渡します。`selectSourceConcurrency`は引数だけを使う純粋な選択処理です。追加のstatや読み取りは行いません。機密・生成物のpathを除外し、opening passに通常ファイルとして記録された対象を数えます。サイズは`BigInt`で合計します。この集計はWorker数の選択だけに使い、実際の監査対象、未対応pathの分類、失敗条件は変更しません。
+
+| 対象の通常ファイル数 | 選択する並列数（CPU上限適用前） |
+| --- | ---: |
+| 1,024未満 | 逐次（Workerなし） |
+| 1,024〜4,095 | 4 |
+| 4,096〜8,191 | 6 |
+| 8,192〜16,383 | 8 |
+| 16,384〜32,767 | 10 |
+| 以降 | ファイル数が2倍になるごとに2追加 |
+
+総サイズをファイル数で割った平均が64 KiB以上なら、選択する並列数を4以下に抑えます。64 MiB（1,024 × 64 KiB）の試作では4・6・8 Workerの差が小さく、10 Workerでは遅くなったためです。少数の大きいファイルも並列化で遅くなったため、1,024ファイル未満の逐次経路を維持します。
+
+すべての並列数は利用可能なCPU数以下です。1 CPUならWorkerを起動せず、実際に起動する数はbatch数も超えません。既存の64ファイル／4 MiB目安のbatchと、大きい単一ファイルを単独で処理する条件を維持します。4 MiBは単一ファイルが超過できるため、pool全体のメモリの厳密な上限ではありません。stagedのblob一括取得、結果とエラーの入力順、失敗時の回収、no-follow reader、snapshot前後の検証、設定cache、certificate公開時の同期検証を維持しています。公開API・設定・依存パッケージは変更していません。
+
+### 固定4 Workerとの比較
+
+Bun 1.4.3／macOS arm64／利用可能CPU 10／メモリ32 GiBで測定しました。比較元はこの自動選択を加える直前のworking treeです。`source.ts`と`source/parallel.ts`を保存し、collector入口で上限4を適用するwrapperを使いました。Git HEADの逐次collectorとの比較ではありません。
+
+2・4・6・8・10 Workerを使う試作を各3回測定し、4,096ファイルでは固定4との交互比較も各5回実行しました。10 Workerは4,096ファイルの両サイズで固定4より遅くなり、6 Workerでは短縮しました。8,192ファイルでは8 Worker、16,384ファイルでは利用可能な10 CPUを使う条件を選び、最終実装を固定4と同じfixtureで各5回、交互に比較しました。
+
+下表はprojectのcomplete-context収集の中央値です。Workerの起動・通信・統合・終了、Git処理、snapshot前後の検証とfreezeを含みます。Provider通信と監査のpartition計画・評価・集約は含みません。filesystem cacheは別の子プロセスでwarm-upし、測定ごとに新しいプロセスを使いました。CPUはBunの全threadのuser+system時間で、Git子プロセスのCPUは含みません。RSSはBunプロセスの最大値です。
+
+| 入力 | 選択結果 | wall ms（固定4 / 自動） | CPU ms（固定4 / 自動） | 最大RSS MiB（固定4 / 自動） |
+| --- | --- | ---: | ---: | ---: |
+| 1 × 1 KiB | 両方逐次 | 97.25 / 94.76 | 10.27 / 9.79 | 14.8 / 15.3 |
+| 512 × 64 byte | 両方逐次 | 157.89 / 158.42 | 88.32 / 89.48 | 35.5 / 35.3 |
+| 1,024 × 64 byte | 両方4 Worker | 195.30 / 195.91 | 326.48 / 329.98 | 94.4 / 94.3 |
+| 4,096 × 64 byte | 4 → 6 Worker | 416.71 / 409.01 | 762.27 / 916.76 | 106.3 / 138.8 |
+| 4,096 × 4 KiB | 4 → 6 Worker | 457.37 / 446.00 | 840.26 / 986.21 | 203.1 / 203.8 |
+| 8,192 × 64 byte | 4 → 8 Worker | 709.36 / 662.29 | 1,351.19 / 1,696.97 | 120.9 / 184.6 |
+| 16,384 × 64 byte | 4 → 10 Worker | 1,310.26 / 1,219.20 | 2,478.75 / 3,360.18 | 167.5 / 237.7 |
+| 1,024 × 64 KiB | 両方4 Worker | 340.22 / 336.74 | 563.94 / 565.69 | 480.5 / 477.9 |
+
+4,096ファイルで約1.8〜2.5%、8,192ファイルで約6.6%、16,384ファイルで約7.0%短縮しました。経路が変わらない少量入力や64 MiBのケースの小さな差は、改善効果とみなしていません。Workerを増やすとCPU時間とRSSが増えます。今回の最大増加は16,384ファイルで約0.88 CPU秒・約70 MiBでした。
+
+working treeの4,096 × 64 byteは各3回で951.40 → 944.95 ms、stagedの同入力は1,229.61 → 1,230.63 msでした。CPU budgetを2としたprojectの同入力は478.01 → 482.09 msで、両方2 Workerです。これらのCPU budgetは同じ10 CPUの実機で上限を制限したもので、実機のコア数は変更していません。すべての完了した比較で、監査入力の比較hashが一致しました。
+
+working treeの4,096 × 4 KiBは、変更の前後を含むdiffが既存のGit出力上限32 MiBを超え、`ENOBUFS`で測定できませんでした。上限は変更していません。監査pipeline全体の経過時間、cold cache、他のストレージ、Linux／Windows、10 CPUを超える実機での速度は今回測定していません。16,384ファイルを超える選択式の性能も未確認です。主な直列処理は、引き続きGit列挙、snapshotのmetadata取得、partition計画・検証、certificate公開です。
+
+### 再現と保存した記録
+
+現在の逐次経路と自動選択の比較は、repository rootから次で再現できます。`--cpus`はベンチ用の上限で、製品CLIの設定ではありません。
+
+```sh
+bun --no-env-file "scripts/benchmark-source-collection.ts" --source project --workload many-8192-tiny --cpus 10 --runs 5
+```
+
+今回の固定4との比較は、保存したwrapperを`--baseline-module`へ渡しました。ベンチJSONの`collectors.sync`はこの固定4 wrapper、`collectors.async`は最終実装です。前者も内部では非同期collectorを呼びます。
+
+```sh
+bun --no-env-file "scripts/benchmark-source-collection.ts" --baseline-module "/private/tmp/noulint-adaptive-workers/source-fixed4.ts" --source project --workload many-8192-tiny --cpus 10 --runs 5
+```
+
+完了した全sampleと比較元のコードは、既存のignore対象`eval/prompt-quality/results/2026-10-20-adaptive-workers/measurements.json`と`baseline-code.json`へ保存しました。後者には比較元の`source-before.ts`、`parallel-before.ts`、`source-fixed4.ts`と試作コードが入っています。別の場所で復元する場合は、記録内の絶対import pathを復元先に合わせて置換してください。

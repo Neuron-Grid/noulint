@@ -1,15 +1,8 @@
 import { resolveGitRoot } from "@/src/git/repository.ts";
-import { canonicalJson } from "@/src/review/audit/value.ts";
-import {
-    buildSourceContext,
-    collectReviewableFiles,
-    readWorkingTreeFile,
-} from "@/src/review/files.ts";
-import { isGeneratedPath, isSensitivePath } from "@/src/review/path-policy.ts";
+import { isSensitivePath } from "@/src/review/path-policy.ts";
 import {
     createReviewSourceSnapshot,
     freezeReviewInput,
-    hashSnapshotValue,
 } from "@/src/review/snapshot.ts";
 import {
     assertIndexUnchanged,
@@ -22,17 +15,19 @@ import {
 } from "@/src/review/source/collection-pass.ts";
 import { snapshotExclusions } from "@/src/review/source/exclusions.ts";
 import {
+    type PreparedReviewableFiles,
+    prepareReviewableFiles,
+    readReviewableFiles,
+    type SourceCollectionRequest,
+} from "@/src/review/source/files.ts";
+import {
     captureGitIndex,
     collectUnanchoredDiffPaths,
-    withIndexFileReader,
 } from "@/src/review/source/git.ts";
-import {
-    directoriesFor,
-    identityCaptureFor,
-} from "@/src/review/source/path-states.ts";
+import { readReviewableFilesParallel } from "@/src/review/source/parallel.ts";
+import { directoriesFor } from "@/src/review/source/path-states.ts";
 import { sourceStrategies } from "@/src/review/source/strategies.ts";
 import type { SourcePaths } from "@/src/type/git.ts";
-import type { ReviewFileReader } from "@/src/type/review/files.ts";
 import type {
     ReviewInput,
     ReviewInputCollectionOptions,
@@ -51,13 +46,7 @@ export type {
     SkippedReviewFile,
 } from "@/src/type/review/source.ts";
 
-type ReviewableFiles = ReturnType<typeof collectReviewableFiles>;
-
-type SourceCollectionRequest = Readonly<{
-    root: string;
-    source: ReviewSourceName;
-    options: ReviewInputCollectionOptions;
-}>;
+type ReviewableFiles = PreparedReviewableFiles;
 
 /** Selects review paths and rejects sensitive diff paths before any content is read. */
 const reviewTargetPaths = (source: ReviewSourceName, paths: SourcePaths) => {
@@ -71,66 +60,6 @@ const reviewTargetPaths = (source: ReviewSourceName, paths: SourcePaths) => {
         changedPaths,
         contextPaths: withoutIgnored(paths.contextPaths, paths.ignoredPaths),
     };
-};
-
-/** Reuses policy bytes only within a collection that will recheck the index or filesystem. */
-const withConfigurationFile = (
-    readFile: ReviewFileReader,
-    cached: CollectionPass["configuration"],
-) => {
-    const read: ReviewFileReader = (path, cwd, expectedIdentity) => {
-        if (cached === undefined || path !== cached.configuration.path)
-            return readFile(path, cwd, expectedIdentity);
-        if (
-            expectedIdentity !== undefined &&
-            canonicalJson(expectedIdentity) !==
-                canonicalJson(cached.file.identity)
-        ) {
-            return {
-                kind: "read-error",
-                message: "Source changed while being collected.",
-            };
-        }
-        return cached.file;
-    };
-    return read;
-};
-
-/** Reads context files from the index or working tree, binding identities when required. */
-const readReviewableFiles = (
-    request: SourceCollectionRequest,
-    contextPaths: readonly string[],
-    pass: CollectionPass,
-) => {
-    const { root, source, options } = request;
-    const captureIdentity =
-        options.completeContext === true || source === "staged"
-            ? identityCaptureFor(source, pass.index, pass.pathStates)
-            : undefined;
-    const cached =
-        options.completeContext === true || source === "staged"
-            ? pass.configuration
-            : undefined;
-    const collect = (readFile: ReviewFileReader) =>
-        collectReviewableFiles(contextPaths, root, {
-            readFile: withConfigurationFile(readFile, cached),
-            isGeneratedPath,
-            isSensitivePath,
-            ...(captureIdentity === undefined ? {} : { captureIdentity }),
-        });
-    return source === "staged"
-        ? withIndexFileReader(
-              pass.index,
-              contextPaths.filter(
-                  (path) =>
-                      !isSensitivePath(path) &&
-                      !isGeneratedPath(path) &&
-                      path !== cached?.configuration.path,
-              ),
-              root,
-              collect,
-          )
-        : collect(readWorkingTreeFile);
 };
 
 /** Records which diff paths cannot be mapped to source lines; complete context uses Git's built-in diff. */
@@ -171,11 +100,13 @@ const snapshotFor = (
             reviewable,
             pass.pathStates,
         ),
-        files: reviewable.files.map((file) => ({
-            path: file.path,
-            contentHash: hashSnapshotValue(file.content),
-            ...(file.identity === undefined ? {} : { identity: file.identity }),
-        })),
+        files: reviewable.files.map((file) => {
+            if (file.contentHash === undefined)
+                throw new Error(
+                    "Source snapshot is missing a file content hash.",
+                );
+            return { ...file, contentHash: file.contentHash };
+        }),
         directories: directoriesFor(
             input.source,
             pass.pathStates,
@@ -197,14 +128,11 @@ const observeReviewTarget = (
     request: SourceCollectionRequest,
     strategy: SourceStrategy,
     pass: CollectionPass,
+    reviewable: PreparedReviewableFiles,
 ) => {
     const { root, source, options } = request;
     const completeContext = options.completeContext === true;
-    const { changedPaths, contextPaths } = reviewTargetPaths(
-        source,
-        pass.inventory.paths,
-    );
-    const reviewable = readReviewableFiles(request, contextPaths, pass);
+    const { changedPaths } = reviewTargetPaths(source, pass.inventory.paths);
     const locationMetadata = locationMetadataFor(
         root,
         source,
@@ -238,7 +166,6 @@ const reviewInputFrom = (
     source: ReviewSourceName,
     strategy: SourceStrategy,
     observed: ReturnType<typeof observeReviewTarget>,
-    completeContext: boolean,
 ): ReviewInput => ({
     source,
     labels: strategy.labels,
@@ -246,11 +173,7 @@ const reviewInputFrom = (
     reviewablePaths: observed.reviewable.files.map((file) => file.path),
     diff: observed.diff,
     ...observed.locationMetadata,
-    sourceContext: buildSourceContext(
-        observed.reviewable.files,
-        completeContext ? null : strategy.sourceContextLimits,
-        { strictUtf8: completeContext },
-    ),
+    sourceContext: observed.reviewable.sourceContext,
     skippedSensitive: observed.reviewable.skippedSensitive,
     skippedGenerated: observed.reviewable.skippedGenerated,
     skippedUnsupported: observed.reviewable.skippedUnsupported,
@@ -272,12 +195,29 @@ export const collectReviewInput = (
     const strategy = sourceStrategies[source];
     const completeContext = options.completeContext === true;
     const before = openCollectionPass(root, source, strategy, completeContext);
-    const observed = observeReviewTarget(
+    const request = { root, source, options };
+    const { contextPaths } = reviewTargetPaths(source, before.inventory.paths);
+    const reviewable = prepareReviewableFiles(
+        readReviewableFiles(request, contextPaths, before),
+        request,
+    );
+    const observed = observeReviewTarget(request, strategy, before, reviewable);
+    return finishCollection(
         { root, source, options },
         strategy,
         before,
+        observed,
     );
-    const input = reviewInputFrom(source, strategy, observed, completeContext);
+};
+
+const finishCollection = (
+    { root, source, options }: SourceCollectionRequest,
+    strategy: SourceStrategy,
+    before: CollectionPass,
+    observed: ReturnType<typeof observeReviewTarget>,
+) => {
+    const completeContext = options.completeContext === true;
+    const input = reviewInputFrom(source, strategy, observed);
     if (!completeContext) {
         if (before.index !== undefined)
             assertIndexUnchanged(before.index, captureGitIndex(root));
@@ -296,6 +236,34 @@ export const collectReviewInput = (
         ...input,
         snapshot: snapshotFor(input, before, observed.reviewable),
     });
+};
+
+/** Internal collection receives a fixed CPU budget; synchronous public APIs remain available. */
+export const collectReviewInputAsync = async (
+    cwd: string,
+    source: ReviewSourceName,
+    options: ReviewInputCollectionOptions,
+    sourceCpuBudget: number,
+) => {
+    if (options.completeContext !== true || source === "staged")
+        return collectReviewInput(cwd, source, options);
+    const root = resolveGitRoot(cwd);
+    const strategy = sourceStrategies[source];
+    const before = openCollectionPass(root, source, strategy, true);
+    const request = { root, source, options };
+    const { contextPaths } = reviewTargetPaths(source, before.inventory.paths);
+    const reviewable = await readReviewableFilesParallel(
+        request,
+        contextPaths,
+        before,
+        sourceCpuBudget,
+    );
+    return finishCollection(
+        request,
+        strategy,
+        before,
+        observeReviewTarget(request, strategy, before, reviewable),
+    );
 };
 
 export const collectGitDiffReviewInput = (cwd: string): ReviewInput =>
