@@ -43,7 +43,7 @@ verify:
         - bun install --frozen-lockfile --cache-dir .cache/bun
     script:
         - bun --no-env-file run typecheck
-        - bun --no-env-file test --parallel --concurrent --max-concurrency 4
+        - bun --no-env-file test --parallel --timeout 5000
 
 release:validate:
     stage: verify
