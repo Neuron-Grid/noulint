@@ -1,11 +1,13 @@
 import { hash } from "@/src/review/audit/value.ts";
-import type { DecisionInput } from "@/src/type/review/request.ts";
-import type { SystemOneRequest } from "@/src/type/review/system-one.ts";
+import type {
+    SystemOneJsonValue,
+    SystemOneRequest,
+} from "@/src/type/review/system-one.ts";
 
 /** Hashes the exact JSON serialization of a review input for local request/evidence binding.
- * @param input The immutable decision input being sent for evaluation.
+ * @param input The validated JSON snapshot bound to the evaluation.
  */
-export const decisionInputHash = (input: DecisionInput) => {
+export const decisionInputHash = (input: SystemOneJsonValue) => {
     const serialized = JSON.stringify(input);
     if (serialized === undefined)
         throw new Error("Review input could not be serialized.");

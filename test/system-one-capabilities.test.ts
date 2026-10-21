@@ -92,7 +92,20 @@ test("local input budgets reject oversized data before HTTP and expose the docum
 });
 
 test("request budgets measure UTF-8 bytes before applying admission limits", () => {
-    const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
+    const binding = {
+        requestModel: "jev-latest",
+        questionIdStrategy: "preserve",
+        capabilities: {
+            maxQuestions: null,
+            supportedQuestionTypes: ["noul", "choice", "score"],
+            maxBodyBytes: 1_048_576,
+            maxInputBytes: 48_000,
+            contextWindowTokens: 64_000,
+            contextSafetyMarginTokens: 16_000,
+            maxStatePlusLongestQuestionTokens: 32_000,
+            stateQuestionSafetyMarginTokens: 0,
+        },
+    } satisfies Parameters<typeof assessSystemOneRequestBudget>[1];
     const request: SystemOneRequest = {
         state: "雪",
         questions: {

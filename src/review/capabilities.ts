@@ -12,10 +12,30 @@ export { summarizeSystemOneUsage } from "./system-one-usage.ts";
 
 const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength;
 
+type RequestBudgetBinding = Pick<
+    SystemOneProviderModelBinding,
+    "requestModel" | "questionIdStrategy"
+> & {
+    capabilities: Pick<
+        ModelCapabilities,
+        | "maxQuestions"
+        | "supportedQuestionTypes"
+        | "maxBodyBytes"
+        | "maxInputBytes"
+        | "contextWindowTokens"
+        | "contextSafetyMarginTokens"
+        | "maxStatePlusLongestQuestionTokens"
+        | "stateQuestionSafetyMarginTokens"
+    >;
+};
+
 /** Measures the exact wire input and body the binding would send; unserializable input is reported, not thrown. */
 const measureSystemOneRequest = (
     request: SystemOneRequest,
-    binding: SystemOneProviderModelBinding,
+    binding: Pick<
+        SystemOneProviderModelBinding,
+        "requestModel" | "questionIdStrategy"
+    >,
 ) => {
     try {
         const wire = wireRequestFor(request, binding.questionIdStrategy);
@@ -56,7 +76,7 @@ const measureSystemOneRequest = (
 
 const requestBudgetReasons = (
     request: SystemOneRequest,
-    capabilities: SystemOneProviderModelBinding["capabilities"],
+    capabilities: RequestBudgetBinding["capabilities"],
     inputByteLimit: number,
     measurement: Extract<
         ReturnType<typeof measureSystemOneRequest>,
@@ -94,11 +114,11 @@ const requestBudgetReasons = (
 
 /** Estimates UTF-8 byte upper bounds for admission checks; it does not prove input coverage.
  * @param request Canonical request to assess.
- * @param binding Selected provider/model binding, including wire selectors and capability limits.
+ * @param binding Wire selectors and request-budget capability limits.
  */
 export const assessSystemOneRequestBudget = (
     request: SystemOneRequest,
-    binding: SystemOneProviderModelBinding,
+    binding: RequestBudgetBinding,
 ) => {
     const capabilities = binding.capabilities;
     const measurement = measureSystemOneRequest(request, binding);

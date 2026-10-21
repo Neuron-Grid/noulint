@@ -11,7 +11,7 @@ import type {
 } from "@/src/type/review/system-one.ts";
 import {
     type AuditEvaluation,
-    isValidUsageEvidence,
+    isCompleteEvaluationUsage,
     type MeceFailureCode,
     questionStateForFailureCode,
     safeFailureReason,
@@ -228,14 +228,9 @@ const providerResultIssues = (
             resultIdentityMatches(plan, plannedRequest, result, hashes),
             "MECE result provider, model, capability, request, or context identity does not match.",
         ],
-        [isValidUsageEvidence(result.usage), "MECE usage evidence is invalid."],
         [
-            result.usage.every(({ phase }) => phase === "evaluation"),
-            "MECE evaluation result contains non-evaluation usage evidence.",
-        ],
-        [
-            result.usage.some(({ outcome }) => outcome === "succeeded"),
-            "MECE successful evaluation has no successful usage attempt.",
+            isCompleteEvaluationUsage(result.usage),
+            "MECE successful evaluation usage is incomplete.",
         ],
         [
             Object.values(result.answers).every(isValidNoulAnswer),

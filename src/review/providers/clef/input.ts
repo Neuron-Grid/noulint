@@ -77,19 +77,6 @@ const validateQuestion = (value: unknown) => {
     };
 };
 
-const isDecisionInputSnapshot = (value: unknown): value is DecisionInput => {
-    if (!isPlainRecord(value)) return false;
-    const state = value["state"];
-    const questions = value["questions"];
-    return (
-        (typeof state === "string" || isPlainRecord(state)) &&
-        isPlainRecord(questions) &&
-        Object.values(questions).every(
-            (question) => validateQuestion(question).ok,
-        )
-    );
-};
-
 /** A string state is sent as is; a plain JSON object state is sent as canonical JSON. */
 const wireState = (stateValue: unknown) => {
     if (typeof stateValue === "string")
@@ -175,8 +162,6 @@ export const checkClefInput = (
 
     const questions = prepareQuestions(questionsValue, model);
     if (!questions.ok) return questions;
-    if (!isDecisionInputSnapshot(value))
-        return invalidInput("Invalid Clef input. No request was sent.");
     return {
         ok: true as const,
         value: {

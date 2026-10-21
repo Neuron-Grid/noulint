@@ -20,6 +20,8 @@ import { sourceReaderFor } from "../certificate-verification/checkout.ts";
 import { verifyCertificateBundle } from "../certificate-verification/verify.ts";
 import type { LoadedSample, SampleFile } from "./dataset.ts";
 
+type EvaluationSample = Pick<LoadedSample, "rule" | "contents">;
+
 /**
  * Evaluates one dataset sample through the public `runReview` API: the sample
  * becomes a fresh Git project without commits, the default rule universe is
@@ -102,7 +104,7 @@ const ledgerOf = (
         attempts: attempts.length,
         retries: attempts.filter(({ retry }) => retry).length,
         failed: attempts.filter(({ outcome }) => outcome === "failed").length,
-        unknownUsage: attempts.filter(({ usage }) => usage.unit === "unknown")
+        unknownUsage: attempts.filter(({ usage }) => !("input" in usage))
             .length,
         httpStatuses: attempts.map(({ httpStatus }) => httpStatus),
         usage: checked.kind === "valid" ? checked.value.totalsByUnit : null,
@@ -145,11 +147,11 @@ const sameSet = (left: readonly string[], right: readonly string[]) =>
 /** The snapshot must hold exactly the sample's files, with nothing excluded. */
 const checkSources = (
     certificate: MeceCertificate,
-    sample: LoadedSample,
+    files: readonly SampleFile[],
 ): Extracted<true> =>
     sameSet(
         certificate.snapshotManifest.actualSources.map(({ path }) => path),
-        sample.contents.map(({ name }) => name),
+        files.map(({ name }) => name),
     ) && certificate.snapshotManifest.exclusions.length === 0
         ? { ok: true, value: true }
         : failure("certificate sources differ from the sample files");
@@ -243,11 +245,11 @@ const verifiedCertificate = (
 
 const answeredEvaluation = (
     certificate: MeceCertificate,
-    sample: LoadedSample,
+    sample: EvaluationSample,
     options: SampleRunOptions,
     requestBodyBytes: readonly number[],
 ): Extracted<SampleEvaluation> => {
-    const sources = checkSources(certificate, sample);
+    const sources = checkSources(certificate, sample.contents);
     if (!sources.ok) return sources;
     const results = resultsByRule(certificate, options.ruleIds);
     if (!results.ok) return results;
@@ -283,7 +285,7 @@ const answeredEvaluation = (
 /** Reads the published certificate; any shape or verification problem becomes an error evaluation. */
 const evaluationFromCertificate = (
     published: Readonly<{ certificatePath: string; repository: string }>,
-    sample: LoadedSample,
+    sample: EvaluationSample,
     options: SampleRunOptions,
     requestBodyBytes: readonly number[],
 ): SampleEvaluation => {
@@ -310,11 +312,11 @@ const evaluationFromCertificate = (
 
 /**
  * Audits one sample in a private temporary repository that is always removed.
- * @param sample A validated dataset sample.
+ * @param sample Target rule and source files, without expected-label metadata.
  * @param options Connection, transport, opt-in, and the expected rule universe.
  */
 export const evaluateSample = async (
-    sample: LoadedSample,
+    sample: EvaluationSample,
     options: SampleRunOptions,
 ): Promise<SampleEvaluation> => {
     const workspace = mkdtempSync(join(tmpdir(), "noulint-prompt-quality-"));

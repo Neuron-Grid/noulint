@@ -2,6 +2,7 @@ import { classify } from "@/src/review/analysis.ts";
 import { compareStrings, hash, hashJson } from "@/src/review/audit/value.ts";
 import type { hashSystemOneRequest } from "@/src/review/system-one-request.ts";
 import { acceptsReportedModel } from "@/src/review/system-one-response-model.ts";
+import { checkSystemOneUsage } from "@/src/review/system-one-usage.ts";
 import type { ReviewStatus } from "@/src/type/review/outcome.ts";
 import type {
     SystemOneResult,
@@ -57,30 +58,12 @@ export type AuditEvaluation = {
       }
 );
 
-const isValidAttempt = (attempt: SystemOneUsageAttempt) => {
-    const validUsage =
-        "input" in attempt.usage
-            ? typeof attempt.usage.unit === "string" &&
-              attempt.usage.unit.length > 0 &&
-              Number.isSafeInteger(attempt.usage.input) &&
-              attempt.usage.input >= 0 &&
-              Number.isSafeInteger(attempt.usage.output) &&
-              attempt.usage.output >= 0
-            : attempt.usage.unit === "unknown";
-    return (
-        (attempt.phase === "evaluation" || attempt.phase === "conformance") &&
-        Number.isSafeInteger(attempt.attempt) &&
-        attempt.attempt >= 1 &&
-        typeof attempt.retry === "boolean" &&
-        (attempt.outcome === "succeeded" ||
-            attempt.outcome === "failed" ||
-            attempt.outcome === "unknown") &&
-        Number.isSafeInteger(attempt.httpStatus) &&
-        (attempt.httpStatus === 0 ||
-            (attempt.httpStatus >= 100 && attempt.httpStatus <= 599)) &&
-        validUsage
-    );
-};
+/** Validates entries separately so an overflowed total cannot erase the attempt ledger. */
+const isValidAttempt = (attempt: SystemOneUsageAttempt) =>
+    Number.isSafeInteger(attempt.httpStatus) &&
+    (attempt.httpStatus === 0 ||
+        (attempt.httpStatus >= 100 && attempt.httpStatus <= 599)) &&
+    checkSystemOneUsage([attempt]).kind === "valid";
 
 /** Whether every attempt is well-formed and each phase/attempt pair occurs once. */
 export const isValidUsageEvidence = (
@@ -89,6 +72,19 @@ export const isValidUsageEvidence = (
     attempts.every(isValidAttempt) &&
     new Set(attempts.map(({ phase, attempt }) => `${phase}:${attempt}`))
         .size === attempts.length;
+
+/** A successful request records every attempt in order and stops at its first success. */
+export const isCompleteEvaluationUsage = (
+    attempts: readonly SystemOneUsageAttempt[],
+) =>
+    attempts.length > 0 &&
+    isValidUsageEvidence(attempts) &&
+    attempts.every(
+        ({ phase, attempt, outcome }, index) =>
+            phase === "evaluation" &&
+            attempt === index + 1 &&
+            (outcome === "succeeded") === (index === attempts.length - 1),
+    );
 
 /** Copies valid usage evidence to its canonical fields; invalid evidence throws. */
 export const sanitizeUsage = (attempts: readonly SystemOneUsageAttempt[]) => {
@@ -385,7 +381,8 @@ export const validateEvaluationSet = (
             answered,
             index.requestById.get(answered.requestId),
         );
-        sanitizeUsage(answered.evidence.usage);
+        if (!isCompleteEvaluationUsage(answered.evidence.usage))
+            throw new Error("MECE successful evaluation usage is incomplete.");
     }
     if (evaluations.length > 0) reportedModelOf(evaluations);
     assertRequestCompleteness(plan, evaluations);

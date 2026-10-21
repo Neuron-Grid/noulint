@@ -55,7 +55,10 @@ export class UnsupportedPathAncestorError extends Error {
     }
 }
 
-const absoluteSnapshotRoot = (fileSystem: SnapshotFileSystem, root: string) => {
+const absoluteSnapshotRoot = (
+    fileSystem: Pick<SnapshotFileSystem, "resolveRoot">,
+    root: string,
+) => {
     const absoluteRoot = fileSystem.resolveRoot(root);
     if (!isAbsolute(absoluteRoot))
         throw new Error("Snapshot root must resolve to an absolute path.");
@@ -78,7 +81,7 @@ const sourcePathComponents = (absoluteRoot: string, path: string) => {
 
 /** Identities of each directory above the source, rejecting any non-directory or link. */
 const ancestorIdentities = (
-    fileSystem: SnapshotFileSystem,
+    fileSystem: Pick<SnapshotFileSystem, "lstat">,
     absoluteRoot: string,
     components: readonly string[],
 ) =>
@@ -92,7 +95,7 @@ const ancestorIdentities = (
     });
 
 const capturePathIdentityWith = (
-    fileSystem: SnapshotFileSystem,
+    fileSystem: Pick<SnapshotFileSystem, "lstat">,
     absoluteRoot: string,
     path: string,
 ) => {
@@ -116,7 +119,7 @@ const capturePathIdentityWith = (
 
 /** Creates identity capture operations over explicit filesystem capabilities. */
 export const createSnapshotIdentityCapture = (
-    fileSystem: SnapshotFileSystem,
+    fileSystem: Pick<SnapshotFileSystem, "resolveRoot" | "lstat">,
 ) => {
     const capabilities = Object.freeze({ ...fileSystem });
 

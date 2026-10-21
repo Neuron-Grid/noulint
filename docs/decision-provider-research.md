@@ -5252,3 +5252,184 @@ bun --no-env-file "scripts/benchmark-source-collection.ts" --baseline-module "/p
 ```
 
 完了した全sampleと比較元のコードは、既存のignore対象`eval/prompt-quality/results/2026-10-20-adaptive-workers/measurements.json`と`baseline-code.json`へ保存しました。後者には比較元の`source-before.ts`、`parallel-before.ts`、`source-fixed4.ts`と試作コードが入っています。別の場所で復元する場合は、記録内の絶対import pathを復元先に合わせて置換してください。
+
+## 2026-10-22 自己監査の中断記録と再開情報（第21回まで）
+
+ユーザーの「現時点で判明している全ての内容を記録してください。一度セッションを終了します」という指示により、新しい監査を開始せず、判明事項と証拠を保存して中断する。永続的な改善ループの目的を達成した、または未解決事項がなくなったという意味ではない。第21回の修正・本番API監査・証明書の独立検証・計画再生成は終了している。第22回は不具合の再現までで、実装とAPI監査は未実施。
+
+終了処理前にgoal管理APIが返した状態は`blocked`だった。直前までの作業記録の`active`と異なるが、この状態変化の理由は確認できていない。今回のユーザー指示に基づく最終操作は`paused`への変更とする。状態の取得結果は保存する。未解決事項を理由に目的を`complete`にしない。
+
+### 作業ツリーと保存先
+
+作業場所は`/Users/neurongrid/Filen/Git/Individual_Projects/noulint`、branchは`develop`、HEADは`1c49a3d636d8e9572ea333db73a199dedb345c849e65e631557e0c9df0c73941`。実装・テスト・既存文書の22ファイルが未コミットで、本節の追記により計23ファイルになる。commit、push、merge、rebaseはしていない。既存差分は保持している。
+
+永続保存先はrepositoryの外の次のディレクトリとする。監査入力へ証明書やログを混入させないため、repository内へコピーせず、除外設定も増やさない。
+
+```text
+/Users/neurongrid/Filen/Git/Individual_Projects/noulint-self-audit-evidence/session-20261022-0821/
+    README.md
+    evidence.tar.gz
+    SHA256SUMS
+    artifact-manifest.json
+    session-state.json
+```
+
+`evidence.tar.gz`には以下を保存する。`artifact-manifest.json`に各memberのサイズとSHA-256、`SHA256SUMS`にarchiveのSHA-256を記録し、作成後に内容を照合する。
+
+- `noulint-jev114-audit-dTVjsx/`: 先行2巡の報告、baseline・修正後・最終の3証明書、比較、検証ログ、model選択probe、binding、通信guard。Python bytecode cacheは除く。
+- `noulint-jev114-continuous/`: 第3〜21回の証明書、回帰・型・lint・buildログ、修正前後probe、比較JSON、累積patch、`iterations.jsonl`、`checkpoint-008.json`〜`checkpoint-021.json`、第22回の未修正probe。過去の失敗ログも削除しない。
+- `session-handoff/audited-source-cycle-021/`: 第21回の239 sourceの本文。全ファイルのSHA-256を証明書と照合してから保存した。機密pathと既存除外pathは含めない。
+- `session-handoff/session-final.patch`: 本節を含む最終未コミット差分。`cycle-021.patch`は本節追記前の監査対象差分なので、両者を区別する。
+- `session-handoff/`配下の作業状態・集計・確認記録。
+
+元の一時保存先は`/private/tmp/noulint-jev114-continuous`と`/private/tmp/noulint-jev114-audit-dTVjsx`。一時ファイルの残存を次のセッションの前提にしない。`.env`、APIキー、認証ヘッダーは保存対象にしない。probeの絶対import pathはこのrepositoryを、guardのログ出力先は元の一時保存先を参照するため、別の場所へ展開した場合はそのpathを合わせる必要がある。
+
+### 第21回の到達点
+
+実際のproduction adapter・CLIを通し、requested modelを`jev-preview`、reported modelを`jev-1.14.0`に限定して監査した。製品の既定model設定は変更していない。監査時だけ`binding.ts`でcatalogのselectorと許容response modelを差し替え、request hash・plan・certificateにもそのbindingを反映した。
+
+| 項目 | 第21回の実測・検証結果 |
+| --- | --- |
+| Source | 239ファイル、2,760,439 byte。manifestと本文hash、全byte被覆を照合 |
+| Rule / Question | 20ルール、20質問。第20回とmanifest hashが一致 |
+| AuditObligation / ContextPlan | planned・context-planned・evaluated・aggregatedの20 obligation集合を照合 |
+| Partition / Provider request | 1 partition plan、177 partition、177 request |
+| Evaluation | 3,540件、全件回答済み。PASS 3,162、UNCERTAIN 376、WARN 2 |
+| Aggregation | PASS 2、UNCERTAIN 16、WARN 2、BLOCK 0 |
+| Provider / Model | `typesafe` / `jev`、reported `jev-1.14.0` |
+| Usage | 通常評価177 attempt、input 1,479,162 / output 84,429 tokens |
+| Retry / failed / unknown usage | いずれも0。追加conformance API requestも0 |
+| Certificate | 独立verifierが`verified`、`--replan`で`planHash reproduced` |
+| Dependency | 検出928関係のうち774関係はpartitionをまたぎ、同時評価されていない |
+| Readiness | 証明書のbinding readinessは`ready`。意味評価や独立verifier全項目の保証ではない |
+
+第21回のhashは以下のとおり。
+
+```text
+planId:          mece:4d3582318af3199bb204def5721e848c95f4b18810ab67e1dfc29cf8a11ff3f3
+planHash:        80e077fa2427eef3e47726078ae10a2305b81d859611b6c6f3ed4385074a6be5
+snapshotHash:    942f16852153f60ade14dd856faead7d8a87710dc18f6fd4d246cf368834c28c
+certificateHash: 822cc233348ae66137eea45df0d5eee4eb5cf077767e002025690c0449d3c773
+```
+
+`cycle-021-verify.json`は本節追記前のsnapshotに対する成功記録である。本節自体が監査対象sourceを変更するため、終了時点の現在ツリーに第21回の証明書をそのまま照合して成功するとは主張しない。再開後の監査は現在ツリーに対して新しい証明書を作る。過去の検証を再現する際は、保存した当時のsourceと差分を隔離した作業場所で使う。
+
+第21回のルール別結果を省略せず記録する。値は違反確率であり、違反の確定数ではない。
+
+| Rule | 確率 | 判定 |
+| --- | ---: | --- |
+| F01_SHARED_MUTABLE_STATE | 0.46 | UNCERTAIN |
+| F02_MUTATION_SCOPE | 0.52 | UNCERTAIN |
+| F03_EFFECT_SEPARATION | 0.53 | UNCERTAIN |
+| F04_EFFECT_LOCALITY | 0.39 | UNCERTAIN |
+| F05_HIDDEN_STATE_DEPENDENCY | 0.70 | WARN |
+| F06_NONDETERMINISTIC_INPUT | 0.64 | UNCERTAIN |
+| F07_EXPLICIT_DATA_FLOW | 0.68 | UNCERTAIN |
+| F08_VALUE_TRANSFORMATION | 0.42 | UNCERTAIN |
+| F09_FUNCTION_COMPOSITION | 0.57 | UNCERTAIN |
+| F10_FAILURE_AS_DATA | 0.63 | UNCERTAIN |
+| S01_TYPE_MODULE_RESPONSIBILITY | 0.65 | UNCERTAIN |
+| S02_FUNCTION_RESPONSIBILITY | 0.72 | WARN |
+| S03_VARIANT_EXTENSION | 0.63 | UNCERTAIN |
+| S04_BEHAVIOR_EXTENSION | 0.49 | UNCERTAIN |
+| S05_LSP_PRECONDITIONS | 0.32 | UNCERTAIN |
+| S06_LSP_POSTCONDITIONS | 0.23 | PASS |
+| S07_LSP_BEHAVIORAL_COMPATIBILITY | 0.45 | UNCERTAIN |
+| S08_CONSUMER_INTERFACE | 0.46 | UNCERTAIN |
+| S09_IMPLEMENTATION_INTERFACE | 0.27 | PASS |
+| S10_DEPENDENCY_INVERSION | 0.47 | UNCERTAIN |
+
+### 修正した内容と監査履歴
+
+先行記録の`report.md`は、保存済みprompt-quality結果の入力検証と集計を2巡修正した報告である。不正provider/model metadata、負のusage、確率・分類・predictionの不整合、集計時の数値上限超過、出力への制御文字・改行混入を拒否した。小数creditsと旧v1形式の正常系は維持した。CLIは集計失敗時に表を出さず終了コード1を返す。3回の監査はいずれも239 source / 170 request / 3,400 evaluationで、baselineがPASS 3・UNCERTAIN 17、数値対策後がPASS 2・UNCERTAIN 18、最終がPASS 3・UNCERTAIN 16・WARN 1。最終テストは736成功・5 skip・0失敗だった。連続台帳にはcycle 1/2の行はなく、この先行報告と3証明書を原本として保持する。
+
+以降の`iterations.jsonl`には第3〜21回を記録している。以下の全回でJev 1.14の実API監査と直後の証明書検証が記録されている。件数は集約後のPASS / UNCERTAIN / WARNで、BLOCKは0。過去の「verified」は当時実装していたチェックが成功した意味であり、後から発見した独立verifierの穴まで検証済みという意味に読み替えない。
+
+| 回 | 修正・確認した実際の問題 | PASS / UNCERTAIN / WARN |
+| --- | --- | --- |
+| 3 | 戻り値labelsと共有source policyの参照を分離し、policyをfreeze。sample評価入力から期待labelを除き、budget・snapshot・probe等の引数型を必要な能力へ限定 | 2 / 18 / 0 |
+| 4 | Clefで取得済みJSONに対する質問の重複走査を削除。全serialization hashと厳密なfield検証を維持 | 2 / 18 / 0 |
+| 5 | canonicalな小数usageをMECE評価・証明書でも受理。合計が不正でも個々のattempt証跡を保持 | 2 / 17 / 1 |
+| 6 | 独立verifierでrequest/evaluationのusageコピーをledgerへ照合。単位・phase別の件数・合計を安全な数値範囲で再導出 | 2 / 18 / 0 |
+| 7 | 成功requestのattemptを1..Nの連番とし、最後の1件だけ成功することをcore・証明書・独立検証で確認 | 2 / 17 / 1 |
+| 8 | prompt-qualityのusage不明判定を単位名から数量fieldの有無へ変更。数量がある単位名`unknown`を既知usageとして維持 | 2 / 18 / 0 |
+| 9 | source分類、path/ID、snapshot/manifest hash、実source本文とchunkの対応を独立検証。diff以外の未確認本文chunkと部分diff chunkを拒否 | 2 / 18 / 0 |
+| 10 | coverageをContextPlanのsource集合、manifestの全長・hash・mode・chunk IDへ結合。集合比較の重複で欠落を埋められる問題を修正 | 3 / 16 / 1 |
+| 11 | requestのcontext集合をobligationへ、evaluationのcontext/partition plan参照を自身のrequestへ結合 | 2 / 17 / 1 |
+| 12 | question manifest/integrity hash、enabled ruleのquestion ID完全一致、plan IDを独立再導出 | 3 / 15 / 2 |
+| 13 | evaluationのquestion IDをobligationへ、question hashをdefinitionへ結合 | 2 / 18 / 0 |
+| 14 | 確率に有限な0..1の数値を要求。null・数値文字列・範囲外を拒否し、有効な0/1は維持 | 3 / 15 / 2 |
+| 15 | rule manifest本体・上位・integrity hash、expected/enabled/disabled分類、個別definition hashを独立検証 | 3 / 16 / 1 |
+| 16 | enabled ruleのscopeからobligation全recordを独立再導出。global project/diff、実file、宣言relation、空fileを扱い、未知・空のscopeを拒否 | 2 / 18 / 0 |
+| 17 | ContextPlanのrequired sourceをrule/obligationから独立再導出。required/source/missing集合、dependency、context ID、全source chunk・byte coverageを照合 | 3 / 17 / 0 |
+| 18 | partition delivery method、evaluation scope、rule policy、shared context、admissionを照合。whole-contextの単一state・全chunkとpackingのbudget理由を確認 | 2 / 17 / 1 |
+| 19 | rule anchorとchunkからassignmentを再導出。未anchor ruleの評価省略によるBLOCK→PASS改変を拒否。file chunkのpath・始終行・byte境界、LF/CRLF/CR/UTF-8を照合 | 2 / 18 / 0 |
+| 20 | evaluationのprovider/model/capability versionを自身のContextPlan bindingへ結合。空model名を拒否し、過去bindingを現在catalogへ不必要に依存させない | 3 / 17 / 0 |
+| 21 | request IDを独立再導出。request scope/stateとpartitionを照合。evaluationのrequest/state/question-set hashをcanonical SHA-256形式と完全一致で結合 | 2 / 16 / 2 |
+
+第21回では、別の実partitionのstate hashをevaluationへ書き、外側のhashを再計算すると旧独立verifierだけが受理する反例を修正した。`cycle-021-before.json`は独立検証成功・core検証失敗、`cycle-021-after.json`は独立検証失敗を示す。request IDの任意変更、request scope、question-set hash、不正なhash型・形式も回帰対象にした。
+
+テスト用改変builderにも訂正がある。第20回以前はplanや参照を変更するfixtureで決定的request IDを再生成していなかった。当時の独立verifierにはその検証自体がなく、対象の欠落は再現していたが、「全IDを再生成した」という説明は強すぎた。第21回でrequest ID、evaluation参照、aggregationのpartitionResultsHash/hashを連鎖更新するようにした。未anchor ruleのBLOCK→PASS fixtureはassignmentの問題だけ、全参照更新済みの任意request ID fixtureはrequest IDの問題だけが出るassertに強化した。過去の原本ログはそのまま残す。
+
+### 残る問題と保証の限界
+
+- **再現済み・未修正：Question→親Ruleのlineage。** `cycle-022-probe.ts`でQuestionDefinitionの`parentRule.id`を`unknown-parent-rule`へ変更し、question manifest、plan ID、全request ID、evaluation参照、aggregation、certificate/bundle hashを再生成した。`cycle-022-before.json`では元のcore検証はtrue、改変後のcore検証はfalse、独立verifierは`verified`・issues空。sourceやprovider入力の欠落を示す反例ではなく、質問の由来が矛盾しても受理する問題。第22回の最小修正候補は、question IDに対応するenabled ruleを引き、`question.parentRule.id/version`を`rule.parentRuleId/version`へ照合すること。derived childでは親IDがmanifestの独立entryとは限らないため、親entryの存在を一律に要求しない。coreのquestion definition versionは1、parent rule versionはruleのversionであり、両者を混同しない。version・manifest shapeの追加検証はcaller/testを確認してから決める。
+- **コード上の確認のみ：partition IDそのものの再導出。** partition-plan ID、ContextPlan ID、request IDは独立検証するが、`partition.id`のcore式`partition:${hashJson({ obligationIds: plan.obligationIds, index, chunks: partition.chunks, stateHash: partition.stateHash })}`は独立再導出していない。全参照を正しく更新した専用反例はまだない。Question lineageの実証済み問題とは区別する。着手時はassignment、request、evaluation、aggregationのdecisive partition等を更新するfixture builderも必要。
+- **certificateに証拠payloadがない項目。** question本文がなく、definition hashを本文から再計算できない。request本文・完全なbudget/admission payloadがなく、正確なbudget測定値と`plannedRequestHash`を独立再導出できない。requested/reported modelの許容alias/version規則も証明書だけからは確定できない。現在は記録間の対応と必要な形を確認し、production coreは元のimmutable plan/bindingへ照合する。欠けているpayloadを検証したとは主張しない。
+- **署名と出所。** unsigned certificateのhash・参照の整合性だけではproviderが実際にその回答を返したことを認証できない。
+- **分割をまたぐ意味評価。** 928 dependencyのうち774は同時評価されていない。全sourceのbyte被覆・全予定評価の実行と、すべてのcross-file関係の意味評価は別。現在のsplit記録を完全なjoint-context監査へ読み替えない。
+- **判断の変動。** 第20→21回の162個の同一request hashに含まれる3,240回答で、PASS→UNCERTAINが28、UNCERTAIN→PASSが27、UNCERTAIN→WARNが2あった。最大確率差は約0.13。PASS率上昇という因果効果は確認できていない。F08/S07/S02候補の独立コード確認でも、追加修正に足る具体的失敗を示せないものは変更しなかった。S02のverification関数は一つのcertificate検証操作の順序管理と評価でき、警告値だけを下げる分割はしていない。
+- **readinessの解釈。** 実証した改変は元のplanに対するproduction coreで拒否される。一方、任意の外部certificateに対する独立検証には上記の既知の穴がある。特定providerのAPI適合性、core実行の完全性、offline verifierの検証範囲、model判断精度を分けて扱う。全体を無条件にproduction-readyと断定しない。
+
+### 最終検証と変更範囲
+
+第21回の変更後、関連テスト126成功を確認した後、2箇所のassertを強化して全体テストを実行した。全体は873成功・5 skip・0失敗、58ファイル、4,410 assertion、37.41秒。型チェック、Biome、macOS arm64 build、`git diff --check`も成功した。Biomeには既存のplatform依存skipテストに対する警告5件がある。skipはPowerShell/Windowsが必要な5件。外部APIの実適合性をfixtureで代替せず、今回のJev検証は本番API監査に基づく。Cloudflare系は既存のoffline/注入transportテストの範囲であり、今回の連続ループ中にCloudflare実API検証はしていない。
+
+第9回の全体テストでは、無制限の並行起動で既存の時間制約付きテストが失敗した。assertやtimeoutを緩めず、並列実行の上限を4にして以後の全体回帰を実行した。現在使うコマンドは次のとおり。テスト・型・lint・buildには`.env`を読ませない。provider選択・認証関連の環境変数も検証プロセスから除いて実行した。
+
+```sh
+bun --no-env-file test --parallel=4 --concurrent --max-concurrency=4
+bun --no-env-file run typecheck
+"./node_modules/.bin/biome" check "src" "scripts" "test"
+bun --no-env-file run build
+git diff --check
+```
+
+変更ファイルの対応は次のとおり。最終patchで全差分を確認できる。
+
+| 領域 | ファイル |
+| --- | --- |
+| 独立証明書検証 | `scripts/certificate-verification/verify.ts`, `test/certificate-verification.test.ts` |
+| Usageとcoreの成功証跡 | `src/review/mece/certificate.ts`, `src/review/mece/evaluation-evidence.ts`, `src/review/mece/evaluation.ts`, `test/mece-evaluation.test.ts` |
+| Prompt-quality結果・評価入力 | `scripts/eval-prompt-quality.ts`, `scripts/prompt-quality/evaluate.ts`, `scripts/prompt-quality/results.ts`, `test/prompt-quality.test.ts`, `eval/prompt-quality/README.md` |
+| Source policy・引数の能力限定 | `src/review/capabilities.ts`, `src/review/snapshot/policy.ts`, `src/review/source.ts`, `src/review/source/strategies.ts`, `scripts/verify-system-one.ts`, `test/review-source.test.ts`, `test/system-one-capabilities.test.ts` |
+| Clef入力の重複走査削除 | `src/review/providers/clef/input.ts`, `src/review/system-one-request.ts`, `test/clef-integrity.test.ts` |
+| 現行保証の説明・中断記録 | `docs/decision-providers.md`, `docs/decision-provider-research.md` |
+
+評価prompt、質問、判定しきい値、`.noulint.json`、Git ignore、providerの製品既定値、依存パッケージは変更していない。第5回に`.cache/test.log`が既存ignore対象の新規artifactとして現れたが、それを消すためのignore変更はしていない。Rust変更はなく、rust-safetyは対象外。終了処理で変更するのは文書とrepository外の証拠記録だけなので、この追記のためにコードテストや有料API監査は繰り返さない。
+
+### 再開時の順序と実行条件
+
+再開時は本節、`session-state.json`、`checkpoint-021.json`、`cycle-022-before.json`を先に読む。archiveのSHA-256を検証し、元の一時ディレクトリが消えていれば別の空ディレクトリへ展開する。既存の作業ツリーや証拠を上書きしない。probeを別のrepositoryや展開先で使う場合は絶対import pathとguardの出力先を修正する。最後のpatchはすでに現在ツリーへ適用済みなので、重ねて適用しない。
+
+```sh
+cd "/Users/neurongrid/Filen/Git/Individual_Projects/noulint-self-audit-evidence/session-20261022-0821"
+shasum -a 256 -c "SHA256SUMS"
+audit_restore="$(mktemp -d "/private/tmp/noulint-self-audit-restore.XXXXXX")"
+tar -xzf "evidence.tar.gz" -C "$audit_restore"
+```
+
+作業は第22回のlineage反例を小さな回帰テストに移し、修正前の失敗を確認するところから再開できる。temp probeは未修正verifierを`verified`と期待するassertを含むため、修正後の検証へ流用する際は期待値を変更する。production coreのruntime validatorを独立verifierへimportして検証を循環させない。対象修正後は関連テスト、型・lint、上記の全体回帰、build、新しい実API自己監査、独立検証と再計画を行い、次の台帳へ記録する。
+
+監査の再実行例は以下。元の一時pathを復元した場合のコマンドで、実行directoryはrepository root。certificate出力はrepository外の未使用pathにする。credentialがある場合だけ監査コマンドで明示的に`.env`を読む。内容は表示しない。network権限が必要な環境では許可された実行経路を使う。
+
+```sh
+cd "/Users/neurongrid/Filen/Git/Individual_Projects/noulint"
+bun --env-file=".env" --preload "/private/tmp/noulint-jev114-audit-dTVjsx/binding.ts" --preload "/private/tmp/noulint-jev114-continuous/guard.ts" "src/cli/cli.ts" --project --details 0 --certificate "/private/tmp/noulint-jev114-continuous/cycle-022-certificate.json"
+bun --no-env-file --preload "/private/tmp/noulint-jev114-audit-dTVjsx/binding.ts" "scripts/verify-certificate.ts" "/private/tmp/noulint-jev114-continuous/cycle-022-certificate.json" --repo "." --replan > "/private/tmp/noulint-jev114-continuous/cycle-022-verify.json"
+python3 "/private/tmp/noulint-jev114-continuous/compare-cycle.py" "/private/tmp/noulint-jev114-continuous/cycle-021-certificate.json" "/private/tmp/noulint-jev114-continuous/cycle-022-certificate.json" "/private/tmp/noulint-jev114-continuous/cycle-022-verify.json" "/private/tmp/noulint-jev114-continuous/cycle-022-comparison.json"
+```
+
+比較scriptへ渡す`cycle-022-verify.json`は独立検証コマンドのJSON標準出力を保存してから用意する。現在の追記で変わるsource hashも比較対象とし、前後の同一request hashの回答変動を別途確認する。
+
+Jev選択の先行probeでは、当時の`jev-latest`が`jev-1.13.0`を返したためbaselineに採用せず、`jev-preview`が`jev-1.14.0`を返すことを確認した。これは当時の観測で、今後も同じaliasが1.14を返す保証ではない。guardは許可URLへのPOSTだけを許し、redirectと別modelを拒否する。Cloudflare/custom endpoint環境変数を除き、自動fallbackはしない。`jev-preview`が別versionへ変わった場合は、1.14監査が成功した扱いにせず、その時点のavailabilityを記録する。

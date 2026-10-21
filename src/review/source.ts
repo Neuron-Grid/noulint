@@ -168,7 +168,7 @@ const reviewInputFrom = (
     observed: ReturnType<typeof observeReviewTarget>,
 ): ReviewInput => ({
     source,
-    labels: strategy.labels,
+    labels: { ...strategy.labels },
     changedPaths: observed.changedPaths,
     reviewablePaths: observed.reviewable.files.map((file) => file.path),
     diff: observed.diff,

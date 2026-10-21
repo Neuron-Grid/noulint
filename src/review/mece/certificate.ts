@@ -232,23 +232,14 @@ const certifiableEvaluations = (
     return verifiedEvaluations;
 };
 
-/** Usage attempts in request order and their summary; totals must stay safe integers. */
+/** Usage attempts in request order and their validated per-unit summary. */
 const usageEvidenceFor = (
     requestEvidence: readonly MeceCertificateRequest[],
 ) => {
     const attempts = requestEvidence.flatMap(({ usage }) => usage);
     const result = checkSystemOneUsage(attempts);
     if (result.kind === "invalid") throw new Error(result.message);
-    const summary = result.value;
-    for (const totals of Object.values(summary.totalsByUnit)) {
-        if (
-            !Number.isSafeInteger(totals.input) ||
-            !Number.isSafeInteger(totals.output)
-        ) {
-            throw new Error("MECE usage totals exceed the safe integer range.");
-        }
-    }
-    return { attempts, summary };
+    return { attempts, summary: result.value };
 };
 
 const completeStatuses = (obligationIds: readonly string[]) =>

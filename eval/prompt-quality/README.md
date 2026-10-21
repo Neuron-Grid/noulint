@@ -121,6 +121,9 @@ bun --no-env-file scripts/eval-prompt-quality.ts summarize --split dev <結果.j
 
 `summarize`は、次の場合に集計しません。
 
+- 判定確率と分類・predictionが一致しない、provider/model名が空、usageが負値・非数値・安全な数値範囲外、またはusageの単位名が空の場合。出力に使う識別子やfingerprint、単位名に改行や制御文字がある記録も拒否します。
+- usageまたはrequest body bytesの合計が安全な数値範囲を超える場合。集計表を出さず、終了コード1を返します。creditsなどの小数usageは引き続き扱えます。
+
 - 記録のサンプルが現在のmanifestにない、または別splitのもの
 - ラベルや本文が記録時から変わっている（`contentHash`の不一致）
 - 同じサンプルの記録が複数ある

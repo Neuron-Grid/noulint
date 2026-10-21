@@ -225,9 +225,22 @@ const preparedClefInput = (value: DecisionInput) => {
 
 test("prepareClefInput preserves its prepared-value and invalid-input throw contract", () => {
     const prepared = prepareClefInput(input, "clef");
-    expect(prepared).toEqual(preparedClefInput(input));
-    expect(prepared).toHaveProperty("requestHash");
-    expect(prepared).not.toHaveProperty("ok");
+    expect(prepared).toEqual({
+        state: "source",
+        wireQuestions: {
+            q0: {
+                type: "noul",
+                instructions: "Does the source satisfy the rule?",
+            },
+        },
+        ids: [{ internal: "rule", wire: "q0" }],
+        requestHash:
+            "ad34506423a76fdcb0994466c1f580a421799c7a61a07eea151a390fac9c55a8",
+        sourceHash:
+            "41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+        questionSetHash:
+            "b75517c84cddc2fc268a0d9741085b97b4b2c29b6f259facb668baf07868a7a3",
+    });
 
     const invalidInput: DecisionInput = {
         ...input,
@@ -821,6 +834,24 @@ test("CLEF runtime validation rejects malformed criteria before HTTP", async () 
     expect(transport.requests).toHaveLength(0);
 });
 
+test("CLEF rejects unknown question fields before HTTP", async () => {
+    const transport = createClefTestTransport();
+    const evaluate = createClefUsageDiagnostics({
+        accountId,
+        apiToken,
+        fetch: transport.fetch,
+    });
+    const question = { ...input.questions.rule, unexpected: "value" };
+    expect(
+        await evaluate({ state: "source", questions: { rule: question } }),
+    ).toEqual({
+        kind: "invalid-input",
+        completeness: "not-proven",
+        message: "Invalid Clef question. No request was sent.",
+    });
+    expect(transport.requests).toHaveLength(0);
+});
+
 test("CLEF rejects accessor-backed input without invoking the getter", async () => {
     const transport = createClefTestTransport();
     const evaluate = createClefUsageDiagnostics({
@@ -891,6 +922,16 @@ test("CLEF preserves null-prototype state key order in the request hash", () => 
     expect(prepared.requestHash).toBe(
         "c0fde95d23fcf046fefba8d8873cc14d1162ba099c17805e9c70456ac541c98b",
     );
+});
+
+test("CLEF hashes the captured input including additional top-level fields", () => {
+    const extendedInput = { metadata: "retained", ...input };
+    const prepared = preparedClefInput(extendedInput);
+    expect(prepared.requestHash).toBe(
+        "847f243f853677e211b97974a1896a87185d0536a2bf186467219d7f3c5ecbcb",
+    );
+    expect(prepared.state).toBe("source");
+    expect(prepared.ids).toEqual([{ internal: "rule", wire: "q0" }]);
 });
 
 test("CLEF rejects instructions that are empty after trimming before HTTP", async () => {

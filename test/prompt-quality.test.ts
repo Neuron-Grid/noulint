@@ -16,6 +16,7 @@ import {
     samplesInSplit,
 } from "@/scripts/prompt-quality/dataset.ts";
 import {
+    type AttemptLedger,
     evaluateSample,
     type SampleEvaluation,
 } from "@/scripts/prompt-quality/evaluate.ts";
@@ -34,6 +35,7 @@ import { DEFAULT_AUDIT_RULE_IDS } from "@/src/review/audit-rules.ts";
 import { DETAIL_FOCUS_POLICY } from "@/src/review/details/questions.ts";
 import { questionForSource } from "@/src/review/rules.ts";
 import type { Fetch } from "@/src/type/review/request.ts";
+import type { SystemOneRequest } from "@/src/type/review/system-one.ts";
 
 const DATASET_ROOT = join(import.meta.dir, "..", "eval", "prompt-quality");
 
@@ -193,11 +195,12 @@ test("rejects unknown rules, unsafe paths, unknown keys, and misplaced boundarie
     const [first, second, third, fourth, ...rest] = fixtureSamples();
     if (!first || !second || !third || !fourth)
         throw new Error("fixture is too small");
+    const withExtra = { ...third, extra: true };
     const issues = issuesOf(
         fixtureFiles([
             { ...first, rule: "GAMMA_RULE" },
             { ...second, files: ["../escape.toy"] },
-            { ...third, extra: true } as FixtureSample,
+            withExtra,
             { ...fourth, label: "violation", boundary: "composition-root" },
             ...rest,
         ]),
@@ -244,10 +247,7 @@ const realSample = (id: string): LoadedSample => {
 const answeringTransport =
     (targetRule: string, target: number): Fetch =>
     async (_input, init) => {
-        const body = JSON.parse(String(init?.body)) as {
-            model: string;
-            questions: Record<string, unknown>;
-        };
+        const body: SystemOneRequest = JSON.parse(String(init?.body));
         return Response.json({
             model: "jev-local-fixture",
             answers: Object.fromEntries(
@@ -264,12 +264,15 @@ const LOCAL_CONNECTION = { apiKey: "prompt-quality-test-key" };
 
 test("reads the target rule from an independently verified certificate", async () => {
     const sample = realSample("ts-dev-f01-violation");
-    const evaluation = await evaluateSample(sample, {
-        connection: LOCAL_CONNECTION,
-        transport: answeringTransport(sample.rule, 0.8),
-        experimentalOptIn: false,
-        ruleIds: DEFAULT_AUDIT_RULE_IDS,
-    });
+    const evaluation = await evaluateSample(
+        { rule: sample.rule, contents: sample.contents },
+        {
+            connection: LOCAL_CONNECTION,
+            transport: answeringTransport(sample.rule, 0.8),
+            experimentalOptIn: false,
+            ruleIds: DEFAULT_AUDIT_RULE_IDS,
+        },
+    );
     if (evaluation.status !== "answered") throw new Error(evaluation.message);
     expect(evaluation.probability).toBe(0.8);
     expect(evaluation.classification).toBe("WARN");
@@ -283,6 +286,7 @@ test("reads the target rule from an independently verified certificate", async (
     expect(evaluation.attempts.ledger).toMatchObject({
         attempts: 1,
         retries: 0,
+        unknownUsage: 0,
         usage: { tokens: { input: 11, output: 2 } },
     });
 });
@@ -298,6 +302,7 @@ test("records a provider failure as an error with its attempt ledger", async () 
     expect(evaluation.attempts.ledger?.httpStatuses).toEqual([
         500, 500, 500, 500,
     ]);
+    expect(evaluation.attempts.ledger?.unknownUsage).toBe(4);
     expect(JSON.stringify(evaluation)).not.toContain("unavailable");
 });
 
@@ -308,7 +313,10 @@ const RUN = {
     detailPromptFingerprint: "d1",
 };
 
-const answered = (probability: number): SampleEvaluation => {
+const answered = (
+    probability: number,
+    usage: AttemptLedger["usage"] = { tokens: { input: 10, output: 1 } },
+) => {
     const classification =
         probability <= 0.3
             ? "PASS"
@@ -340,11 +348,11 @@ const answered = (probability: number): SampleEvaluation => {
                 failed: 0,
                 unknownUsage: 0,
                 httpStatuses: [200],
-                usage: { tokens: { input: 10, output: 1 } },
+                usage,
             },
         },
         certificateHash: "c",
-    };
+    } satisfies SampleEvaluation;
 };
 
 const failed: SampleEvaluation = {
@@ -450,6 +458,113 @@ test("rejects malformed result lines", () => {
         "results.jsonl:3: invalid result record",
         "results.jsonl:4: invalid result record",
     ]);
+});
+
+/** Parses untrusted evaluation metadata inside an otherwise valid stored record. */
+const parseStoredEvaluation = (evaluation: unknown) =>
+    parseResultLines(
+        JSON.stringify({
+            ...resultRecord(
+                RUN,
+                sampleOf("ts-dev-f01-violation"),
+                answered(0.9),
+            ),
+            evaluation,
+        }),
+        "results.jsonl",
+    );
+
+test.each([
+    ["missing provider", { ...answered(0.9), providerId: undefined }],
+    ["empty provider", { ...answered(0.9), providerId: " " }],
+    ["empty model", { ...answered(0.9), reportedModel: "" }],
+    ["provider newline", { ...answered(0.9), providerId: "typesafe\nPASS" }],
+    ["model control", { ...answered(0.9), reportedModel: "jev-\u001b[2J" }],
+    ["classification", { ...answered(0.9), classification: "PASS" }],
+    ["prediction", { ...answered(0.9), prediction: "clean" }],
+    ["negative usage", answered(0.9, { tokens: { input: -1, output: 1 } })],
+    [
+        "unsafe usage",
+        answered(0.9, {
+            tokens: { input: 1, output: Number.MAX_SAFE_INTEGER + 1 },
+        }),
+    ],
+    ["empty unit", answered(0.9, { " ": { input: 1, output: 1 } })],
+    [
+        "unit newline",
+        answered(0.9, { "tokens\nPASS": { input: 1, output: 1 } }),
+    ],
+    [
+        "unit paragraph separator",
+        answered(0.9, { "tokens\u2029PASS": { input: 1, output: 1 } }),
+    ],
+] as const)("rejects invalid summary metadata: %s", (_name, evaluation) => {
+    const parsed = parseStoredEvaluation(evaluation);
+    expect(parsed.records).toEqual([]);
+    expect(parsed.issues).toEqual(["results.jsonl:1: invalid result record"]);
+});
+
+test.each([
+    "runId",
+    "promptFingerprint",
+    "changePromptFingerprint",
+    "detailPromptFingerprint",
+] as const)("rejects control characters in %s", (field) => {
+    const record = resultRecord(
+        RUN,
+        sampleOf("ts-dev-f01-violation"),
+        answered(0.9),
+    );
+    const parsed = parseResultLines(
+        JSON.stringify({ ...record, [field]: "p1\nPASS" }),
+        "results.jsonl",
+    );
+    expect(parsed.records).toEqual([]);
+    expect(parsed.issues).toEqual(["results.jsonl:1: invalid result record"]);
+});
+
+test("preserves fractional usage for provider-defined units", () => {
+    const parsed = parseStoredEvaluation(
+        answered(0.9, { credits: { input: 1.25, output: 0.5 } }),
+    );
+    expect(parsed.issues).toEqual([]);
+    expect(summarizeResults(parsed.records).usage).toEqual({
+        credits: { input: 1.25, output: 0.5 },
+    });
+});
+
+test.each(["input", "output"] as const)(
+    "refuses aggregate usage overflow in %s",
+    (quantity) => {
+        const parsed = parseStoredEvaluation(
+            answered(0.9, {
+                tokens: {
+                    input: 0,
+                    output: 0,
+                    [quantity]: Number.MAX_SAFE_INTEGER,
+                },
+            }),
+        );
+        expect(parsed.issues).toEqual([]);
+        expect(() =>
+            summarizeResults([...parsed.records, ...parsed.records]),
+        ).toThrow("Result usage totals exceed the safe numeric range.");
+    },
+);
+
+test("refuses overflow in aggregate request body bytes", () => {
+    const evaluation = answered(0.9);
+    const parsed = parseStoredEvaluation({
+        ...evaluation,
+        attempts: {
+            ...evaluation.attempts,
+            requestBodyBytes: [Number.MAX_SAFE_INTEGER, 1],
+        },
+    });
+    expect(parsed.issues).toEqual([]);
+    expect(() => summarizeResults(parsed.records)).toThrow(
+        "Result request body bytes exceed the safe integer range.",
+    );
 });
 
 test("records the project, change, and detail prompt fingerprints", () => {
@@ -604,19 +719,25 @@ test("rejects unknown commands and runs without an output file", async () => {
     expect(dependencies.errors.join("\n")).toContain("Usage:");
 });
 
-test("summarize reports partial coverage as a failure unless allowed", async () => {
+const withResultFile = async (
+    text: string,
+    check: (path: string) => Promise<void>,
+) => {
     const directory = mkdtempSync(
         join(tmpdir(), "noulint-prompt-quality-test-"),
     );
     try {
-        const dataset = loadRealDataset();
-        const sample = samplesInSplit(dataset, "dev")[0];
-        if (sample === undefined) throw new Error("no dev sample");
         const path = join(directory, "results.jsonl");
-        writeFileSync(
-            path,
-            `${JSON.stringify(resultRecord(RUN, sample, answered(0.9)))}\n`,
-        );
+        writeFileSync(path, text);
+        await check(path);
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+};
+
+test("summarize reports partial coverage as a failure unless allowed", async () => {
+    const text = `${JSON.stringify(resultRecord(RUN, sampleOf("ts-dev-f01-violation"), answered(0.9)))}\n`;
+    await withResultFile(text, async (path) => {
         const strict = captureDependencies();
         expect(await main(["summarize", "--split", "dev", path], strict)).toBe(
             1,
@@ -632,21 +753,12 @@ test("summarize reports partial coverage as a failure unless allowed", async () 
         expect(partial.logs).toContain(
             "Prompt fingerprints: project p1; change c1; detail d1",
         );
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
+    });
 });
 
 test("summarize reads a legacy result file and reports its unrecorded fingerprints", async () => {
-    const directory = mkdtempSync(
-        join(tmpdir(), "noulint-prompt-quality-test-"),
-    );
-    try {
-        const path = join(directory, "legacy.jsonl");
-        writeFileSync(
-            path,
-            `${legacyLine(sampleOf("ts-dev-f01-violation"), answered(0.9))}\n`,
-        );
+    const text = `${legacyLine(sampleOf("ts-dev-f01-violation"), answered(0.9))}\n`;
+    await withResultFile(text, async (path) => {
         const dependencies = captureDependencies();
         expect(
             await main(
@@ -661,7 +773,43 @@ test("summarize reads a legacy result file and reports its unrecorded fingerprin
         expect(dependencies.logs.join("\n")).toContain(
             "Coverage: 1/126 dev samples",
         );
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
+    });
 });
+
+test.each(["usage", "request body bytes"])(
+    "summarize fails closed on aggregate %s overflow",
+    async (quantity) => {
+        const evaluation =
+            quantity === "usage"
+                ? answered(0.9, {
+                      tokens: { input: Number.MAX_SAFE_INTEGER, output: 0 },
+                  })
+                : {
+                      ...answered(0.9),
+                      attempts: {
+                          ...answered(0.9).attempts,
+                          requestBodyBytes: [Number.MAX_SAFE_INTEGER],
+                      },
+                  };
+        const text = ["ts-dev-f01-violation", "ts-dev-f01-clean"]
+            .map((id) =>
+                JSON.stringify(resultRecord(RUN, sampleOf(id), evaluation)),
+            )
+            .join("\n");
+        await withResultFile(text, async (path) => {
+            const dependencies = captureDependencies();
+            expect(
+                await main(
+                    ["summarize", "--split", "dev", "--allow-partial", path],
+                    dependencies,
+                ),
+            ).toBe(1);
+            expect(dependencies.logs).toEqual([]);
+            expect(dependencies.errors).toEqual([
+                quantity === "usage"
+                    ? "RangeError: Result usage totals exceed the safe numeric range."
+                    : "RangeError: Result request body bytes exceed the safe integer range.",
+            ]);
+        });
+    },
+);

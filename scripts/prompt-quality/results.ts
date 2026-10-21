@@ -1,3 +1,4 @@
+import { classify } from "../../src/review/analysis.ts";
 import { hashJson } from "../../src/review/audit.ts";
 import { DEFAULT_AUDIT_RULE_IDS } from "../../src/review/audit-rules.ts";
 import {
@@ -18,7 +19,7 @@ import {
     SAMPLE_LABELS,
     type SampleLabel,
 } from "./dataset.ts";
-import type { Prediction, SampleEvaluation } from "./evaluate.ts";
+import { predictionFor, type SampleEvaluation } from "./evaluate.ts";
 
 /**
  * One JSONL line per evaluated sample, and the summary over a complete split.
@@ -190,7 +191,11 @@ export const resultRecord = (
 const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
 
-const PREDICTIONS: readonly Prediction[] = ["violation", "clean", "uncertain"];
+/** Report metadata stays on one line and cannot inject terminal control sequences. */
+const isResultMetadata = (value: unknown): value is string =>
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value);
 
 const isProbability = (value: unknown): value is number =>
     typeof value === "number" &&
@@ -201,14 +206,22 @@ const isProbability = (value: unknown): value is number =>
 const isCount = (value: unknown) =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
+/** Usage may be fractional (for example credits), but must remain safely representable. */
+const isUsageQuantity = (value: unknown) =>
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= Number.MAX_SAFE_INTEGER;
+
 const isUsage = (value: unknown) =>
     value === null ||
     (isRecord(value) &&
-        Object.values(value).every(
-            (unit) =>
+        Object.entries(value).every(
+            ([name, unit]) =>
+                isResultMetadata(name) &&
                 isRecord(unit) &&
-                Number.isFinite(unit["input"]) &&
-                Number.isFinite(unit["output"]),
+                isUsageQuantity(unit["input"]) &&
+                isUsageQuantity(unit["output"]),
         ));
 
 const isAttemptSummary = (value: unknown) =>
@@ -227,23 +240,24 @@ const isEvaluation = (value: unknown): value is SampleEvaluation =>
     ((value["status"] === "error" && typeof value["message"] === "string") ||
         (value["status"] === "answered" &&
             isProbability(value["probability"]) &&
-            PREDICTIONS.some(
-                (prediction) => prediction === value["prediction"],
-            ) &&
-            typeof value["reportedModel"] === "string"));
+            value["classification"] === classify(value["probability"]) &&
+            value["prediction"] ===
+                predictionFor(classify(value["probability"])) &&
+            isResultMetadata(value["providerId"]) &&
+            isResultMetadata(value["reportedModel"])));
 
 const isSampleReference = (value: unknown) =>
     isRecord(value) &&
-    typeof value["id"] === "string" &&
-    typeof value["rule"] === "string" &&
+    isResultMetadata(value["id"]) &&
+    isResultMetadata(value["rule"]) &&
     SAMPLE_LABELS.some((label) => label === value["label"]) &&
-    typeof value["language"] === "string" &&
+    isResultMetadata(value["language"]) &&
     DATASET_SPLITS.some((split) => split === value["split"]) &&
-    typeof value["contentHash"] === "string";
+    isResultMetadata(value["contentHash"]);
 
 const hasRecordFields = (value: Record<string, unknown>) =>
-    typeof value["runId"] === "string" &&
-    typeof value["promptFingerprint"] === "string" &&
+    isResultMetadata(value["runId"]) &&
+    isResultMetadata(value["promptFingerprint"]) &&
     isSampleReference(value["sample"]) &&
     isEvaluation(value["evaluation"]);
 
@@ -253,8 +267,8 @@ const isResultRecord = (value: unknown): value is ResultRecord =>
     hasRecordFields(value) &&
     (value["schema"] === LEGACY_RESULT_SCHEMA ||
         (value["schema"] === RESULT_SCHEMA &&
-            typeof value["changePromptFingerprint"] === "string" &&
-            typeof value["detailPromptFingerprint"] === "string"));
+            isResultMetadata(value["changePromptFingerprint"]) &&
+            isResultMetadata(value["detailPromptFingerprint"])));
 
 /** Parses JSONL result text; every nonblank line must be a valid record. */
 export const parseResultLines = (
@@ -465,10 +479,15 @@ const totalUsage = (usages: readonly UsageTotals[]): UsageTotals => {
     for (const usage of usages) {
         for (const [unit, { input, output }] of Object.entries(usage)) {
             const total = totals.get(unit) ?? { input: 0, output: 0 };
-            totals.set(unit, {
+            const next = {
                 input: total.input + input,
                 output: total.output + output,
-            });
+            };
+            if (!isUsageQuantity(next.input) || !isUsageQuantity(next.output))
+                throw new RangeError(
+                    "Result usage totals exceed the safe numeric range.",
+                );
+            totals.set(unit, next);
         }
     }
     return Object.fromEntries(totals);
@@ -478,7 +497,7 @@ export const summarizeResults = (
     records: readonly ResultRecord[],
 ): ResultSummary => {
     const attempts = records.map(({ evaluation }) => evaluation.attempts);
-    return {
+    const summary = {
         overall: records.reduce(tallied, EMPTY_TALLY),
         byLabel: tallyBy(records, ({ sample }) => sample.label),
         byLanguage: tallyBy(records, ({ sample }) => sample.language),
@@ -510,6 +529,11 @@ export const summarizeResults = (
             ([prompt, , values]) => [prompt, values] as const,
         ),
     };
+    if (!isCount(summary.requestBodyBytes))
+        throw new RangeError(
+            "Result request body bytes exceed the safe integer range.",
+        );
+    return summary;
 };
 
 const percent = (count: number, total: number) =>

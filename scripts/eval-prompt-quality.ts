@@ -340,8 +340,14 @@ const runSummary = (
     ];
     for (const issue of issues) dependencies.output.error(issue);
     if (issues.length > 0) return 1;
-    for (const line of renderSummary(summarizeResults(records)))
-        dependencies.output.log(line);
+    let summary: ReturnType<typeof summarizeResults>;
+    try {
+        summary = summarizeResults(records);
+    } catch (error) {
+        dependencies.output.error(String(error));
+        return 1;
+    }
+    for (const line of renderSummary(summary)) dependencies.output.log(line);
     const total = samplesInSplit(dataset, split).length;
     dependencies.output.log(
         `Coverage: ${total - coverage.missing.length}/${total} ${split} samples; missing: ${coverage.missing.join(", ") || "none"}`,

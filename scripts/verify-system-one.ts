@@ -267,7 +267,7 @@ const probeFailureReport = (
 /** Sends the conformance request once and reports its outcome. */
 const runNormalProbe = async (
     run: VerificationRun,
-    provider: SystemOneProvider,
+    provider: Pick<SystemOneProvider, "evaluate">,
 ): Promise<CheckReport> => {
     const outcome = await settle(() =>
         provider.evaluate(VERIFICATION_REQUEST, run.context),
