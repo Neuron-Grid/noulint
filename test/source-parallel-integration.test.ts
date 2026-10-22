@@ -4,7 +4,7 @@ import { join } from "node:path";
 import {
     collectReviewInput,
     collectReviewInputAsync,
-} from "@/src/review/source.ts";
+} from "@/src/adapters/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const populate = (cwd: string, count = 1024) => {

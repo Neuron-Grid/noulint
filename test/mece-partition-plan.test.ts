@@ -1,21 +1,20 @@
 import { expect, test } from "bun:test";
-
-import { hash, hashJson } from "@/src/review/audit.ts";
-import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
-import { assertPartitionContent } from "@/src/review/mece/partition-plan.ts";
+import { assessSystemOneRequestBudget } from "@/src/audit/capabilities.ts";
+import { hash, hashJson } from "@/src/audit/coverage.ts";
+import { assertPartitionContent } from "@/src/audit/mece/partition-plan.ts";
 import {
     createFailedMeceEvaluations,
     createMeceCertificate,
     createMeceFailureReport,
     createMecePlan,
     verifyMeceCertificate,
-} from "@/src/review/mece.ts";
+} from "@/src/audit/mece.ts";
 import {
     chunkIdFor,
     sliceSourceBytes,
     verifyPartitionCoverage,
-} from "@/src/review/partition.ts";
-import { buildReviewState } from "@/src/review/state.ts";
+} from "@/src/audit/partition.ts";
+import { buildReviewState } from "@/src/audit/state.ts";
 import {
     binding,
     createInput,

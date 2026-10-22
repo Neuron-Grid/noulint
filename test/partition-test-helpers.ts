@@ -1,18 +1,15 @@
+import type { ReviewFileContext, ReviewInput } from "@/src/audit/input.ts";
 import {
     createMeceEvaluation,
     type createMecePlan,
     meceEvaluationContext,
-} from "@/src/review/mece.ts";
-import type {
-    ReviewFileContext,
-    ReviewInput,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/mece.ts";
 import type {
     SystemOneProviderModelBinding,
     SystemOneResult,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
 import { binding as jevBinding } from "@/test/mece-test-helpers.ts";
-import { reportedModelFor } from "./system-one-model-helpers.ts";
+import { reportedModelFor } from "@/test/system-one-model-helpers.ts";
 
 type Plan = ReturnType<typeof createMecePlan>;
 type PlannedRequest = Plan["requests"][number];

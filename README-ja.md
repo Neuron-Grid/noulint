@@ -178,6 +178,8 @@ NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --projec
 
 通常レビューは計画した評価requestだけを送信し、校正probeを追加送信しません。上限内の再試行も個別attemptとして記録します。`--details`は追加評価となり、費用や処理時間が増える場合があります。登録済みのrequest・context予算はアプリケーション側の安全制限で、サービスの保証ではありません。provider usageは入力byte coverageや請求額を証明しません。現在の境界とreadinessは[プロバイダーの境界と対応状況](docs/decision-providers.md)を参照してください。
 
+実装では監査の意味論と整合性を`src/audit/`、Providerに依存しない実行を`src/engine/`、外部I/Oを`src/adapters/`と`src/git/`、表示を`src/reporting/`に分けています。`src/review/`が公開APIの背後でこれらを組み立てます。
+
 ### 公開APIから使う
 
 `runReview`には接続情報を明示的に渡します。環境変数からのプロバイダー選択やキーの読み込みは行いません。ソースチェックアウトでTypeSafeを選ぶ例です。

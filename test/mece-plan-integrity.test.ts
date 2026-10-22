@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 
-import { hashJson } from "@/src/review/audit/value.ts";
+import { hashJson } from "@/src/audit/coverage/value.ts";
 
-import type { MecePlan } from "@/src/review/mece/plan.ts";
-import { assertPlanIntegrity } from "@/src/review/mece/plan-integrity.ts";
-import { createMecePlan } from "@/src/review/mece.ts";
+import type { MecePlan } from "@/src/audit/mece/plan.ts";
+import { assertPlanIntegrity } from "@/src/audit/mece/plan-integrity.ts";
+import { createMecePlan } from "@/src/audit/mece.ts";
 import {
     binding,
     createInput,

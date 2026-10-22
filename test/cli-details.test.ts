@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type { ReviewFileContext } from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
 import { main } from "@/src/cli/cli.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
 import type { ReviewOutcome } from "@/src/review/review.ts";
 import { runReview } from "@/src/review/review.ts";
-import type { ReviewOutput } from "@/src/type/review/report.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
-import type { ReviewFileContext } from "@/src/type/review/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");

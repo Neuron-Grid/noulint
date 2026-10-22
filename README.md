@@ -134,6 +134,8 @@ For every provider, Noulint fixes a source snapshot, rule and question manifests
 
 Normal reviews send only the planned provider evaluations. They do not send separate calibration probes. Bounded retries are tracked as individual attempts. `--details` adds evaluations and can increase cost and runtime. The registered request and context budgets are local safety limits, not promises about a provider's service limits. Provider usage counters do not prove input coverage or invoice cost. See [provider boundaries and readiness](docs/decision-providers.md).
 
+The implementation separates audit rules and integrity (`src/audit/`), provider-independent execution (`src/engine/`), external I/O (`src/adapters/` and `src/git/`), and output formatting (`src/reporting/`). `src/review/` composes these boundaries behind the public API.
+
 ### Programmatic use
 
 `runReview` takes explicit options and does not read provider settings or credentials from the environment. From a source checkout, select TypeSafe like this:

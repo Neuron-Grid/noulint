@@ -5,10 +5,10 @@ import { resolve } from "node:path";
 import packageMetadata from "@/package.json" with { type: "json" };
 import { HELP, parseCliOptions } from "@/src/cli/options.ts";
 import { resolveApiConfig } from "@/src/config/environment.ts";
-import { writeToConsole } from "@/src/review/result.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
+import type { ReviewOutcome } from "@/src/reporting/outcome.ts";
+import { writeToConsole } from "@/src/reporting/output.ts";
 import { resolveGitRoot, runReview } from "@/src/review/review.ts";
-import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
-import type { ReviewOutput } from "@/src/type/review/report.ts";
 
 const VERSION = `noulint ${packageMetadata.version}`;
 

@@ -1,90 +1,36 @@
 import { availableParallelism } from "node:os";
+import { resolveCertificatePath } from "@/src/adapters/certificate.ts";
+import { createCertificatePublisher } from "@/src/adapters/certificate-publication.ts";
+import { collectAuditSnapshot } from "@/src/adapters/source/audit-snapshot.ts";
+import type { ReviewInputCollectionOptions } from "@/src/adapters/source/options.ts";
+import { resolveGitRoot } from "@/src/adapters/source.ts";
+import { validateDetailLimit } from "@/src/audit/details/limit.ts";
+import type { ReviewInput } from "@/src/audit/input.ts";
 import {
     requireProviderCredentials,
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
+import type { ReviewOutcome } from "@/src/reporting/outcome.ts";
+import { writeToConsole } from "@/src/reporting/output.ts";
 import {
-    publishCertificates,
-    resolveCertificatePath,
-} from "@/src/review/certificate.ts";
-import { validateDetailLimit } from "@/src/review/details.ts";
-import type { MeceCertificate } from "@/src/review/mece.ts";
+    emptyTargetNotice,
+    sourceReportLines,
+} from "@/src/reporting/source.ts";
+import type { ReviewOptions } from "@/src/review/options.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
-import { writeToConsole } from "@/src/review/result.ts";
-import { assertReviewSnapshotUnchanged } from "@/src/review/snapshot.ts";
-import {
-    collectReviewInput,
-    collectReviewInputAsync,
-    resolveGitRoot,
-} from "@/src/review/source.ts";
-import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
-import type {
-    ReviewOutput,
-    ReviewReportLine,
-} from "@/src/type/review/report.ts";
-import type {
-    ReviewInput,
-    ReviewInputCollectionOptions,
-    ReviewSourceName,
-} from "@/src/type/review/source.ts";
-import type { ReviewOptions } from "@/src/type/review.ts";
 
 export {
     collectGitDiffReviewInput,
     collectProjectReviewInput,
     resolveGitRoot,
-} from "@/src/review/source.ts";
-export type { ReviewOutcome } from "@/src/type/review/outcome.ts";
-export type { ReviewSourceName } from "@/src/type/review/source.ts";
-export type { ReviewOptions } from "@/src/type/review.ts";
-
-/** Collects the audit snapshot; any skipped unsupported or unreadable file fails it. */
-const collectAuditInput = async (
-    repositoryRoot: string,
-    source: ReviewSourceName,
-    options: ReviewInputCollectionOptions,
-    sourceCpuBudget: number,
-) => {
-    const input = await collectReviewInputAsync(
-        repositoryRoot,
-        source,
-        options,
-        sourceCpuBudget,
-    );
-    if (input.skippedUnsupported.length > 0) {
-        throw new Error(
-            "Audit snapshot failed: unsupported or unreadable source files were skipped.",
-        );
-    }
-    return input;
-};
-
-/** Warnings for source context that policy excluded from the snapshot. */
-const skippedSourceLines = (input: ReviewInput): ReviewReportLine[] => [
-    ...(input.configuredExclusions ?? []).map(({ path, detail }) => ({
-        channel: "log" as const,
-        message: `SKIP configured source: ${JSON.stringify(path)} (${detail})`,
-    })),
-    ...input.skippedSensitive.map((path) => ({
-        channel: "warn" as const,
-        message: `SKIP source context for sensitive path: ${path}`,
-    })),
-    ...input.skippedGenerated.map((path) => ({
-        channel: "warn" as const,
-        message: `SKIP source context for generated/binary/dependency metadata: ${path}`,
-    })),
-];
-
-/** The notice for a target with no changes or no reviewable files, or null when there is work. */
-const emptyTargetNotice = (input: ReviewInput) => {
-    if (input.changedPaths.length === 0) return input.labels.noChanges;
-    return input.source === "project" && input.reviewablePaths.length === 0
-        ? input.labels.noReviewableChanges
-        : null;
-};
+} from "@/src/adapters/source.ts";
+export type { ReviewSourceName } from "@/src/audit/input.ts";
+export type { ReviewOutcome } from "@/src/reporting/outcome.ts";
+export type { ReviewOptions } from "@/src/review/options.ts";
 
 const emptyTargetOutcome = (
-    input: ReviewInput,
+    input: Awaited<ReturnType<typeof collectAuditSnapshot>>["input"],
     outputPath: string | undefined,
     output: ReviewOutput,
 ) => {
@@ -113,24 +59,6 @@ const requestForReview = (
         : { experimentalOptIn: options.experimentalOptIn }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
 });
-
-/** Publishes the certificate bundle after the final snapshot check, reporting a cleanup failure. */
-const certificatePublisher =
-    (path: string, assertUnchanged: () => void, output: ReviewOutput) =>
-    (certificates: readonly MeceCertificate[]) => {
-        const publication = publishCertificates(
-            path,
-            certificates,
-            assertUnchanged,
-        );
-        if (publication === "published-with-cleanup-failure") {
-            output({
-                channel: "warn",
-                message:
-                    "Certificate was published, but temporary staging cleanup failed.",
-            });
-        }
-    };
 
 /**
  * Fixes the snapshot, handles empty targets, and runs the audit. Every
@@ -161,28 +89,14 @@ const reviewSnapshot = async (
         completeContext: true,
         ...(details === undefined || details === 0 ? {} : { details }),
     };
-    const input = await collectAuditInput(
+    const snapshot = await collectAuditSnapshot(
         repositoryRoot,
         source,
         collectionOptions,
         sourceCpuBudget,
     );
-    for (const line of skippedSourceLines(input)) output(line);
-    const assertUnchangedSync = () =>
-        assertReviewSnapshotUnchanged(
-            input,
-            collectReviewInput(repositoryRoot, source, collectionOptions),
-        );
-    const assertUnchanged = async () =>
-        assertReviewSnapshotUnchanged(
-            input,
-            await collectReviewInputAsync(
-                repositoryRoot,
-                source,
-                collectionOptions,
-                sourceCpuBudget,
-            ),
-        );
+    const { input, assertUnchanged, assertUnchangedSync } = snapshot;
+    for (const line of sourceReportLines(input)) output(line);
     await assertUnchanged();
     const emptyOutcome = emptyTargetOutcome(input, outputPath, output);
     if (emptyOutcome !== null) return emptyOutcome;
@@ -199,7 +113,11 @@ const reviewSnapshot = async (
         }),
         outputPath === undefined
             ? undefined
-            : certificatePublisher(outputPath, assertUnchangedSync, output),
+            : createCertificatePublisher(
+                  outputPath,
+                  assertUnchangedSync,
+                  (message) => output({ channel: "warn", message }),
+              ),
         assertUnchanged,
         output,
     );

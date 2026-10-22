@@ -1,14 +1,14 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import type { MeceCertificate } from "../src/review/mece.ts";
-import { resolveGitRoot } from "../src/review/source.ts";
-import { sourceReaderFor } from "./certificate-verification/checkout.ts";
+import { sourceReaderFor } from "@/scripts/certificate-verification/checkout.ts";
 import {
     type ReplanOutcome,
     replanCertificate,
     replanSummary,
-} from "./certificate-verification/replan.ts";
-import { verifyCertificateBundle } from "./certificate-verification/verify.ts";
+} from "@/scripts/certificate-verification/replan.ts";
+import { verifyCertificateBundle } from "@/scripts/certificate-verification/verify.ts";
+import { resolveGitRoot } from "@/src/adapters/source.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
 
 const usage =
     "Usage: bun --no-env-file scripts/verify-certificate.ts <bundle.json> [--repo <path>] [--replan]";

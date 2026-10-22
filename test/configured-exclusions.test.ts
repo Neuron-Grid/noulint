@@ -16,17 +16,18 @@ import {
     nodeDatasetReader,
 } from "@/scripts/prompt-quality/dataset.ts";
 import { evaluateSample } from "@/scripts/prompt-quality/evaluate.ts";
-import { runReview } from "@/src/index.ts";
-import { DEFAULT_AUDIT_RULE_IDS } from "@/src/review/audit-rules.ts";
-import { hasCompleteReviewSnapshot } from "@/src/review/details/integrity.ts";
-import { buildSourceManifest } from "@/src/review/mece/source-manifest.ts";
-import type { MeceCertificate } from "@/src/review/mece.ts";
-import { createReviewSourceSnapshot } from "@/src/review/snapshot.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 import {
     assertReviewSnapshotUnchanged,
     collectReviewInput,
-} from "@/src/review/source.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+} from "@/src/adapters/source.ts";
+import { DEFAULT_AUDIT_RULE_IDS } from "@/src/audit/audit-rules.ts";
+import { hasCompleteReviewSnapshot } from "@/src/audit/details/integrity.ts";
+import { buildSourceManifest } from "@/src/audit/mece/source-manifest.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import { createReviewSourceSnapshot } from "@/src/audit/snapshot.ts";
+import { runReview } from "@/src/index.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import { recordReport } from "@/test/review-test-helpers.ts";
 

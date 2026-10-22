@@ -8,7 +8,7 @@ import type {
     ApiKeyEnvironmentVariable,
     ReviewConnectionOptions,
     ReviewProvider,
-} from "@/src/type/api/config.ts";
+} from "@/src/config/model.ts";
 
 /**
  * Resolves one provider's connection options from an explicit environment.

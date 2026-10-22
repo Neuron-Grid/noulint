@@ -2,9 +2,9 @@ import type {
     GitIgnorePolicy,
     GitRunner,
     SourcePaths,
-} from "@/src/type/git.ts";
+} from "@/src/git/model.ts";
 
-export type { SourcePaths } from "@/src/type/git.ts";
+export type { SourcePaths } from "@/src/git/model.ts";
 
 const decodeGitOutput = (output: Buffer) =>
     new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })

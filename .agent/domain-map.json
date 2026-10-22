@@ -2,28 +2,67 @@
   "version": 1,
   "domains": [
     {
+      "id": "public-api",
+      "owns": ["src/index.ts"],
+      "talksTo": ["audit", "config", "review"]
+    },
+    {
       "id": "cli",
       "owns": ["src/cli"],
-      "talksTo": ["config", "review", "type"]
+      "talksTo": ["audit", "config", "reporting", "review"]
     },
     {
       "id": "config",
       "owns": ["src/config"],
-      "talksTo": ["type"]
+      "talksTo": []
     },
     {
       "id": "git",
       "owns": ["src/git"],
-      "talksTo": ["type"]
+      "talksTo": []
+    },
+    {
+      "id": "audit",
+      "owns": ["src/audit"],
+      "talksTo": []
+    },
+    {
+      "id": "engine",
+      "owns": ["src/engine"],
+      "talksTo": ["audit", "shared"]
+    },
+    {
+      "id": "adapters",
+      "owns": ["src/adapters"],
+      "talksTo": ["audit", "config", "engine", "git", "shared"]
+    },
+    {
+      "id": "reporting",
+      "owns": ["src/reporting"],
+      "talksTo": ["audit", "engine"]
     },
     {
       "id": "review",
       "owns": ["src/review"],
-      "talksTo": ["config", "git", "type"]
+      "talksTo": ["adapters", "audit", "config", "engine", "reporting"]
     },
     {
       "id": "type",
       "owns": ["src/type"],
+      "talksTo": [
+        "adapters",
+        "audit",
+        "cli",
+        "config",
+        "engine",
+        "git",
+        "reporting",
+        "review"
+      ]
+    },
+    {
+      "id": "shared",
+      "owns": ["src/shared"],
       "talksTo": []
     }
   ]

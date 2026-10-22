@@ -2,10 +2,9 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 import { main } from "@/src/cli/cli.ts";
 import { runReview } from "@/src/review/review.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
 import { createCliRunner } from "@/test/cli-test-helpers.ts";
 import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import {

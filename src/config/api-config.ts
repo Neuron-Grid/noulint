@@ -3,9 +3,9 @@ import type {
     ResolvedReviewProvider,
     ReviewConnectionOptions,
     ReviewProvider,
-} from "@/src/type/api/config.ts";
+} from "@/src/config/model.ts";
 
-export type { ApiKeyEnvironmentVariable } from "@/src/type/api/config.ts";
+export type { ApiKeyEnvironmentVariable } from "@/src/config/model.ts";
 
 export const DEFAULT_API_URL = "https://api.typesafe.ai";
 

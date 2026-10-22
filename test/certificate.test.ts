@@ -2,22 +2,22 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nodeCertificateFilesystem } from "@/src/review/certificate/node-filesystem.ts";
+import type { CertificateFilesystem } from "@/src/adapters/certificate/filesystem.ts";
+import { nodeCertificateFilesystem } from "@/src/adapters/certificate/node-filesystem.ts";
 import {
-    type CertificateFilesystem,
     publishCertificates,
     resolveCertificatePath,
-} from "@/src/review/certificate.ts";
+} from "@/src/adapters/certificate.ts";
+import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/adapters/providers/system-one/catalog.ts";
+import type { ReviewInput } from "@/src/audit/input.ts";
 import {
     createMeceCertificate,
     createMeceEvaluation,
     createMecePlan,
     meceEvaluationContext,
-} from "@/src/review/mece.ts";
-import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/providers/system-one/catalog.ts";
-import type { ReviewInput } from "@/src/type/review/source.ts";
-import type { SystemOneResult } from "@/src/type/review/system-one.ts";
-import { reportedModelFor } from "./system-one-model-helpers.ts";
+} from "@/src/audit/mece.ts";
+import type { SystemOneResult } from "@/src/audit/system-one/model.ts";
+import { reportedModelFor } from "@/test/system-one-model-helpers.ts";
 
 const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
 

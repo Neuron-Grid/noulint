@@ -1,10 +1,8 @@
 import { expect, test } from "bun:test";
-import {
-    selectDetailTargets,
-    validateDetailLimit,
-} from "@/src/review/details.ts";
-import type { ReviewDetailScope } from "@/src/type/review/details.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
+import { validateDetailLimit } from "@/src/audit/details/limit.ts";
+import type { ReviewDetailScope } from "@/src/audit/details/model.ts";
+import type { ReviewResult } from "@/src/audit/evaluation-result.ts";
+import { selectDetailTargets } from "@/src/reporting/detail-selection.ts";
 
 const createScope = (
     index: number,

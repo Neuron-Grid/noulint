@@ -3,11 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type {
-    ReviewInput,
-    ReviewInputCollectionOptions,
-    ReviewSourceName,
-} from "@/src/type/review/source.ts";
+import type { ReviewInputCollectionOptions } from "@/src/adapters/source/options.ts";
+import type { ReviewInput, ReviewSourceName } from "@/src/audit/input.ts";
 
 const RUNS = 5;
 const SOURCES = ["project", "working-tree", "staged"] as const;

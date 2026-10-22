@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
+import { ProviderUsageError } from "@/src/adapters/decision.ts";
+import type { ReviewInput } from "@/src/adapters/source.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import { PROJECT_QUESTIONS, QUESTIONS } from "@/src/audit/rules.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
 import { createReviewRequest } from "@/src/review/client.ts";
-import { ProviderUsageError } from "@/src/review/decision.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
-import { PROJECT_QUESTIONS, QUESTIONS } from "@/src/review/rules.ts";
-import type { ReviewInput } from "@/src/review/source.ts";
-import type { ReviewOutput } from "@/src/type/review/report.ts";
-import type { NoulQuestion } from "@/src/type/review/request.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 const labels = {

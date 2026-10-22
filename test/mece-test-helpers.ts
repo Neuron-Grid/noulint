@@ -1,16 +1,13 @@
-import type { AuditRuleDefinition } from "@/src/review/audit-rules.ts";
+import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/adapters/providers/system-one/catalog.ts";
+import type { AuditRuleDefinition } from "@/src/audit/audit-rules.ts";
+import type { ReviewFileContext, ReviewInput } from "@/src/audit/input.ts";
 import {
     type createMecePlan,
     meceEvaluationContext,
-} from "@/src/review/mece.ts";
-import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/providers/system-one/catalog.ts";
-import type { NoulQuestion } from "@/src/type/review/request.ts";
-import type {
-    ReviewFileContext,
-    ReviewInput,
-} from "@/src/type/review/source.ts";
-import type { SystemOneResult } from "@/src/type/review/system-one.ts";
-import { reportedModelFor } from "./system-one-model-helpers.ts";
+} from "@/src/audit/mece.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import type { SystemOneResult } from "@/src/audit/system-one/model.ts";
+import { reportedModelFor } from "@/test/system-one-model-helpers.ts";
 
 export const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
 

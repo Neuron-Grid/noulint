@@ -1,5 +1,7 @@
 # System One providerの実装状態と検証記録
 
+コードの現在の配置と依存境界は[provider設計](decision-providers.md)を参照してください。日付付きの記録にある`src/review/`の内部パスは、その測定時点の配置です。監査ロジックは`src/audit/`、実行は`src/engine/`、外部I/Oは`src/adapters/`と`src/git/`、表示は`src/reporting/`が所有します。
+
 この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-11。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。2026-10-10のself-auditはJevのadmission budgetでfail-closedしました。2026-10-11に決定論的なcontext partitionを導入し、self-auditはexit 0で、verifiedなcertificateを公開して完了しました。readinessは変更しておらず、Noulint coreのproduction readinessは未承認です。
 
 現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。暗黙のsource partition fallbackやprovider fallbackで完全性不足を隠しません。2026-10-11からは、`source-partitions` ruleのcontextが予算を超える場合に限り、HTTP前に決定論的なcontext partitionを計画します。被覆と集約はcertificateで証明します（[2026-10-11記録](#2026-10-11-deterministic-context-partitions)）。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は現在の要件ではありません。
@@ -154,17 +156,20 @@ bun --no-env-file run build
 
 | ファイル | 責務・利用する部品 |
 | --- | --- |
-| `src/config/api-config.ts`、`src/type/api/config.ts` | `resolveApiConfig`、`resolveApiUrl`、キー環境変数型。 |
+| `src/config/api-config.ts`、`src/config/model.ts` | `resolveApiConfig`、`resolveApiUrl`、接続option型。 |
 | `src/cli/cli.ts`、`src/cli/options.ts` | `main`、`HELP`、設定の引き渡し。 |
-| `src/type/review/request.ts`、`src/type/review/source.ts` | 質問・接続型、`ReviewOptions`。 |
-| `src/review/client.ts`、`rules.ts` | `buildReviewState`、`createReviewRequest`、`questionsForSource`、質問生成。 |
-| `src/review/review.ts`、`request.ts`、`details.ts` | `runReview`の認証確認、通常要求、上限判定、詳細要求・検証。 |
+| `src/audit/questions.ts`、`src/audit/rules.ts`、`src/audit/state.ts` | 質問、rule、監査stateの定義と生成。 |
+| `src/audit/mece.ts`、`src/engine/request.ts`、`src/engine/execute.ts` | MECE planの検証、provider port経由のrequest実行、評価収集。 |
+| `src/adapters/source.ts`、`src/adapters/source/audit-snapshot.ts`、`src/audit/snapshot.ts` | source収集、完全snapshot、再検証。 |
+| `src/review/review.ts`、`src/review/request.ts`、`src/review/prepare.ts` | 認証確認、監査workflow、certificate公開前の完了処理。 |
+| `src/reporting/`、`src/cli/` | 判定の表示形式、終了コード、CLI引数。 |
+| `src/type/` | 既存型pathから所有moduleへのnamed re-export。 |
 
-`src/type/review/response.ts`の内部型は再利用します。`src/review/partition.ts`の分割処理、`analysis.ts`の閾値、表示・Git収集・除外方針は原則変更しません。`src/index.ts`は必要な公開型が増える場合だけ変更候補です。
+監査型は所有moduleからimportし、互換性が必要な型は`src/type/`から再exportします。partitioningは`src/audit/partition.ts`、判定閾値は`src/audit/verdict.ts`が所有します。公開APIは`src/index.ts`です。
 
 ### 追加ファイルとテストfixture
 
-追加候補は`src/review/providers/typesafe.ts`、`cloudflare-clef.ts`、共通契約・回答検証の小さなモジュールです。共通型を置くなら既存の`src/type`を使います。これらのパスは未作成で、ファイル名・分割粒度は確定ではありません。
+Provider adapterは`src/adapters/providers/`、共通System One契約と回答検証は`src/audit/system-one/`、provider portは`src/engine/ports/`にあります。新providerの追加時は、既存registry、catalog、shared conformance testsを使います。
 
 | 既存テスト | 更新時の注意 |
 | --- | --- |

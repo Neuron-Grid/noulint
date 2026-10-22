@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { MessageChannel, type MessagePort, Worker } from "node:worker_threads";
-import type { SourceFileBatch } from "@/src/review/source/parallel.ts";
+import type { SourceFileBatch } from "@/src/adapters/source/parallel.ts";
 import {
     runSourceFileBatches,
     selectSourceConcurrency,
-} from "@/src/review/source/parallel.ts";
+} from "@/src/adapters/source/parallel.ts";
 
 test.each([
     { files: 0, bytes: 0n, cpus: 10, workers: 1 },

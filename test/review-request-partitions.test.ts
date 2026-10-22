@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import type { MeceCertificate } from "@/src/review/mece.ts";
-import { runReviewRequest } from "@/src/review/request.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSourceName,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/input.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
 import {
     completeReviewAnswers,
     recordReport,

@@ -1,18 +1,16 @@
 export type {
     AuditAggregatedResult,
     AuditRequestEvidence,
-} from "@/src/review/audit/certificate.ts";
-export { createAuditCertificate } from "@/src/review/audit/certificate.ts";
-export { AuditIntegrityError } from "@/src/review/audit/integrity.ts";
+} from "@/src/audit/coverage.ts";
 export {
-    createAuditPlan,
-    obligationsForInput,
-    validateCoreRanges,
-} from "@/src/review/audit/plan.ts";
-export { checkCoreRanges } from "@/src/review/audit/ranges.ts";
-export {
+    AuditIntegrityError,
     canonicalJson,
+    checkCoreRanges,
+    createAuditCertificate,
+    createAuditPlan,
+    deepFreeze,
     hash,
     hashJson,
-} from "@/src/review/audit/value.ts";
-export { deepFreeze } from "@/src/review/immutable.ts";
+    obligationsForInput,
+    validateCoreRanges,
+} from "@/src/audit/coverage.ts";

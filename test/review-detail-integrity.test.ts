@@ -1,31 +1,29 @@
 import { expect, test } from "bun:test";
-import { hashJson } from "@/src/review/audit.ts";
-import {
-    createReviewRequest,
-    MeceExecutionError,
-} from "@/src/review/client.ts";
-import {
-    evaluateReviewDetails,
-    selectDetailTargets,
-} from "@/src/review/details.ts";
-import type { MeceCertificate } from "@/src/review/mece.ts";
-import { createReviewRequestRecorder } from "@/src/review/request-recorder.ts";
-import {
-    createReviewSourceSnapshot,
-    hashSnapshotValue,
-} from "@/src/review/snapshot.ts";
-import type { ReviewDetailScope } from "@/src/type/review/details.ts";
-import type {
-    ReviewDirectoryIdentity,
-    ReviewFileIdentity,
-} from "@/src/type/review/files.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { hashJson } from "@/src/audit/coverage.ts";
+import type { ReviewDetailScope } from "@/src/audit/details/model.ts";
+import type { ReviewResult } from "@/src/audit/evaluation-result.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSnapshotExclusion,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/input.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import {
+    createReviewSourceSnapshot,
+    hashSnapshotValue,
+} from "@/src/audit/snapshot.ts";
+import type {
+    ReviewDirectoryIdentity,
+    ReviewFileIdentity,
+} from "@/src/audit/source-identity.ts";
+import { evaluateReviewDetails } from "@/src/engine/details.ts";
+import { createReviewRequestRecorder } from "@/src/engine/request-recorder.ts";
+import { selectDetailTargets } from "@/src/reporting/detail-selection.ts";
+import {
+    createReviewRequest,
+    MeceExecutionError,
+} from "@/src/review/client.ts";
 
 type ResultMutation = (result: ReviewResult) => ReviewResult;
 

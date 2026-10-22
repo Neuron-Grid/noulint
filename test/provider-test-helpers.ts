@@ -1,13 +1,9 @@
 import { expect } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 import { type ReviewOptions, runReview } from "@/src/index.ts";
-import type {
-    ReviewOutput,
-    ReviewReportLine,
-} from "@/src/type/review/report.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
+import type { ReviewOutput, ReviewReportLine } from "@/src/reporting/model.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 export const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";

@@ -15,8 +15,8 @@ import { join } from "node:path";
 import {
     captureGitIndex,
     withIndexFileReader,
-} from "@/src/review/source/git.ts";
-import type { ReviewInput } from "@/src/type/review/source.ts";
+} from "@/src/adapters/source/git.ts";
+import type { ReviewInput } from "@/src/audit/input.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const withGitTrace = (
@@ -50,7 +50,8 @@ execFileSync(${JSON.stringify(realGit)}, args, {
 });
 `;
         writeFileSync(join(directory, "git"), wrapper, { mode: 0o700 });
-        const module = new URL("../src/review/source.ts", import.meta.url).href;
+        const module = new URL("../src/adapters/source.ts", import.meta.url)
+            .href;
         const script = `import { collectReviewInput } from ${JSON.stringify(module)};
 process.stdout.write(JSON.stringify(collectReviewInput(process.cwd(), "staged")));`;
         try {

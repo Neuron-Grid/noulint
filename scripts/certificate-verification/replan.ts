@@ -1,11 +1,8 @@
-import { DEFAULT_AUDIT_RULE_IDS } from "../../src/review/audit-rules.ts";
-import type { MeceCertificate } from "../../src/review/mece.ts";
-import {
-    createMecePlan,
-    verifyMeceCertificate,
-} from "../../src/review/mece.ts";
-import { resolveSystemOneBinding } from "../../src/review/providers/system-one/catalog.ts";
-import { collectReviewInput } from "../../src/review/source.ts";
+import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import { DEFAULT_AUDIT_RULE_IDS } from "@/src/audit/audit-rules.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import { createMecePlan, verifyMeceCertificate } from "@/src/audit/mece.ts";
 
 const isDefaultProjectAudit = (certificate: MeceCertificate) =>
     certificate.snapshotManifest.source === "project" &&

@@ -1,48 +1,11 @@
-import type { ReviewRow } from "@/src/type/review/analysis.ts";
-import type { ReviewResult, ReviewStatus } from "@/src/type/review/result.ts";
-import type { ReviewInput } from "@/src/type/review/source.ts";
-
-export type ReviewDetailScope = {
-    index: number;
-    input: ReviewInput;
-    result: ReviewResult;
-    partitioned: boolean;
-};
-
-export type ReviewDetailTarget = {
-    scope: ReviewDetailScope;
-    row: ReviewRow;
-};
-
-export type ReviewDetailSelection = {
-    targets: ReviewDetailTarget[];
-    eligible: number;
-    omitted: number;
-};
-
-export type ReviewLocation = {
-    path: string;
-    side: "project" | "old" | "new";
-    startLine: number;
-    endLine: number;
-};
-
-export type ReviewLocationCandidate = {
-    id: string;
-    locations: ReviewLocation[];
-    content: string;
-};
-
-export type ReviewLocalResult = {
-    candidate: ReviewLocationCandidate;
-    probability: number;
-    status: ReviewStatus;
-};
-
-export type ReviewDetailResult = {
-    target: ReviewDetailTarget;
-    question: string;
-    locations: ReviewLocalResult[];
-    status: "located" | "unlocated" | "unsupported" | "error";
-    unsupported: boolean;
-};
+export type {
+    ReviewDetailScope,
+    ReviewLocalResult,
+    ReviewLocation,
+    ReviewLocationCandidate,
+} from "@/src/audit/details/model.ts";
+export type {
+    ReviewDetailResult,
+    ReviewDetailSelection,
+    ReviewDetailTarget,
+} from "@/src/reporting/detail-model.ts";

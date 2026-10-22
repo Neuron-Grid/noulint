@@ -1,22 +1,21 @@
 import { expect, test } from "bun:test";
-
-import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import {
     createSystemOneAdapter,
     type SystemOneWireProtocol,
-} from "@/src/review/providers/system-one/adapter.ts";
-import { resolveSystemOneBinding } from "@/src/review/providers/system-one/catalog.ts";
+} from "@/src/adapters/providers/system-one/adapter.ts";
+import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import {
     normalizeSystemOneResponse,
     reportedUsageFrom,
     SystemOneProviderError,
     SystemOneReadinessError,
-} from "@/src/review/providers/system-one/core.ts";
+} from "@/src/adapters/providers/system-one/core.ts";
+import { assessSystemOneRequestBudget } from "@/src/audit/capabilities.ts";
 import type {
     SystemOneEvaluationContext,
     SystemOneProviderModelBinding,
     SystemOneUsageAttempt,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
 import {
     answers,
     captureFetch,

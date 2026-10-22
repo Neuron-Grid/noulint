@@ -1,28 +1,29 @@
-import { resolveApiConfig } from "../src/config/environment.ts";
-import {
-    createSystemOneProvider,
-    resolveSystemOneBinding,
-    resolveSystemOneSelection,
-} from "../src/review/provider-registry.ts";
-import {
-    SystemOneInputLimitError,
-    SystemOneProviderError,
-} from "../src/review/providers/system-one/core.ts";
-import { summarizeSystemOneUsage } from "../src/review/system-one-usage.ts";
-import type { ReviewConnectionOptions } from "../src/type/api/config.ts";
-import type { Fetch } from "../src/type/review/request.ts";
-import type {
-    SystemOneEvaluationContext,
-    SystemOneModelId,
-    SystemOneProvider,
-    SystemOneRequest,
-    SystemOneResult,
-} from "../src/type/review/system-one.ts";
 import {
     answerDiagnostics,
     isRecord,
     readBoundedJson,
-} from "./system-one-verification/diagnostics.ts";
+} from "@/scripts/system-one-verification/diagnostics.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import {
+    createSystemOneProvider,
+    resolveSystemOneBinding,
+    resolveSystemOneSelection,
+} from "@/src/adapters/providers/registry.ts";
+import {
+    SystemOneInputLimitError,
+    SystemOneProviderError,
+} from "@/src/adapters/providers/system-one/core.ts";
+import type {
+    SystemOneEvaluationContext,
+    SystemOneModelId,
+    SystemOneRequest,
+    SystemOneResult,
+} from "@/src/audit/system-one/model.ts";
+import { summarizeSystemOneUsage } from "@/src/audit/system-one-usage.ts";
+import { resolveApiConfig } from "@/src/config/environment.ts";
+import type { ReviewConnectionOptions } from "@/src/config/model.ts";
+import type { SystemOneProvider } from "@/src/engine/ports/system-one.ts";
+import { settle } from "@/src/shared/async.ts";
 
 const USAGE =
     "Usage: bun scripts/verify-system-one.ts --run --model jev|clef|clef-flash [--experimental-opt-in] [--diagnose] [--invalid-wire-request] [--invalid-auth]";
@@ -91,16 +92,6 @@ type VerificationDependencies = Readonly<{
     now: () => number;
     output: Output;
 }>;
-
-type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
-
-const settle = async <T>(operation: () => Promise<T>): Promise<Settled<T>> => {
-    try {
-        return { ok: true, value: await operation() };
-    } catch (error) {
-        return { ok: false, error };
-    }
-};
 
 const errorName = (error: unknown) =>
     error instanceof Error ? error.name : "UnknownError";

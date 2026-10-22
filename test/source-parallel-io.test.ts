@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { openCollectionPass } from "@/src/review/source/collection-pass.ts";
-import type { SourceFileBatch } from "@/src/review/source/parallel.ts";
-import { runSourceFileBatches } from "@/src/review/source/parallel.ts";
-import { sourceStrategies } from "@/src/review/source/strategies.ts";
+import { openCollectionPass } from "@/src/adapters/source/collection-pass.ts";
+import type { SourceFileBatch } from "@/src/adapters/source/parallel.ts";
+import { runSourceFileBatches } from "@/src/adapters/source/parallel.ts";
+import { sourceStrategies } from "@/src/adapters/source/strategies.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const createBatch = async (root: string) => {

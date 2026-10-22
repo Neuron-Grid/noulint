@@ -31,11 +31,11 @@ import {
     resultRecord,
     summarizeResults,
 } from "@/scripts/prompt-quality/results.ts";
-import { DEFAULT_AUDIT_RULE_IDS } from "@/src/review/audit-rules.ts";
-import { DETAIL_FOCUS_POLICY } from "@/src/review/details/questions.ts";
-import { questionForSource } from "@/src/review/rules.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
-import type { SystemOneRequest } from "@/src/type/review/system-one.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { DEFAULT_AUDIT_RULE_IDS } from "@/src/audit/audit-rules.ts";
+import { DETAIL_FOCUS_POLICY } from "@/src/audit/details/questions.ts";
+import { questionForSource } from "@/src/audit/rules.ts";
+import type { SystemOneRequest } from "@/src/audit/system-one/model.ts";
 
 const DATASET_ROOT = join(import.meta.dir, "..", "eval", "prompt-quality");
 

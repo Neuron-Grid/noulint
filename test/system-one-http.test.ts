@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-
-import { fetchSystemOneResponse } from "@/src/review/providers/system-one/http.ts";
-import { systemOneRetryDelayMs } from "@/src/review/providers/system-one/retry.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { fetchSystemOneResponse } from "@/src/adapters/providers/system-one/http.ts";
+import { systemOneRetryDelayMs } from "@/src/adapters/providers/system-one/retry.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
 
@@ -64,7 +63,7 @@ test("System One retry delays respect exponential backoff and the configured cei
 test("System One deadlines and retry waits ignore ambient timer replacement", () => {
     const script = `
 import assert from "node:assert/strict";
-const { fetchSystemOneResponse, waitForSystemOneRetry } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "review", "providers", "system-one", "http.ts"))});
+const { fetchSystemOneResponse, waitForSystemOneRetry } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "adapters", "providers", "system-one", "http.ts"))});
 let replacementSetTimeoutCalls = 0;
 let replacementClearTimeoutCalls = 0;
 let requestSignal;

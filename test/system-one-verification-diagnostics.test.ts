@@ -4,7 +4,7 @@ import {
     answerDiagnostics,
     readBoundedJson,
 } from "@/scripts/system-one-verification/diagnostics.ts";
-import type { SystemOneQuestionType } from "@/src/type/review/system-one.ts";
+import type { SystemOneQuestionType } from "@/src/audit/system-one/model.ts";
 
 const requestInitFor = (types: Record<string, SystemOneQuestionType>) =>
     ({

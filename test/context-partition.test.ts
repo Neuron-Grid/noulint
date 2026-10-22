@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { hash } from "@/src/review/audit.ts";
+import { hash } from "@/src/audit/coverage.ts";
 import {
     type CoverageChunk,
     type CoverageSource,
@@ -11,7 +11,7 @@ import {
     type SourceSlice,
     sliceSourceBytes,
     verifyPartitionCoverage,
-} from "@/src/review/partition.ts";
+} from "@/src/audit/partition.ts";
 
 const contentBytes = (slices: readonly SourceSlice[]) =>
     slices.reduce(

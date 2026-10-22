@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-
-import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import {
     getModelCapabilities,
     resolveSystemOneBinding,
@@ -8,22 +6,23 @@ import {
     SYSTEM_ONE_MODEL_DEFINITIONS,
     SYSTEM_ONE_PROVIDER_DEFINITIONS,
     SYSTEM_ONE_PROVIDER_MODEL_BINDINGS,
-} from "@/src/review/provider-registry.ts";
+} from "@/src/adapters/providers/registry.ts";
 import {
     SystemOneInputLimitError,
     SystemOneReadinessError,
     validateSystemOneRequest,
-} from "@/src/review/providers/system-one/core.ts";
-import {
-    checkSystemOneUsage,
-    summarizeSystemOneUsage,
-} from "@/src/review/system-one-usage.ts";
+} from "@/src/adapters/providers/system-one/core.ts";
+import { assessSystemOneRequestBudget } from "@/src/audit/capabilities.ts";
 import type {
     SystemOneEvaluationContext,
     SystemOneProviderModelBinding,
     SystemOneRequest,
     SystemOneUsageAttempt,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
+import {
+    checkSystemOneUsage,
+    summarizeSystemOneUsage,
+} from "@/src/audit/system-one-usage.ts";
 import {
     captureFetch,
     contextFor,

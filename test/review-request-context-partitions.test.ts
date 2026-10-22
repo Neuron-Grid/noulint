@@ -1,16 +1,15 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-
-import { createMecePlan, type MeceCertificate } from "@/src/review/mece.ts";
-import { verifyPartitionCoverage } from "@/src/review/partition.ts";
-import { runReviewRequest } from "@/src/review/request.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { collectReviewInput, resolveGitRoot } from "@/src/adapters/source.ts";
+import type { ReviewInput } from "@/src/audit/input.ts";
+import { createMecePlan, type MeceCertificate } from "@/src/audit/mece.ts";
+import { verifyPartitionCoverage } from "@/src/audit/partition.ts";
 import {
     createReviewSourceSnapshot,
     hashSnapshotValue,
-} from "@/src/review/snapshot.ts";
-import { collectReviewInput, resolveGitRoot } from "@/src/review/source.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
-import type { ReviewInput } from "@/src/type/review/source.ts";
+} from "@/src/audit/snapshot.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
 import { binding } from "@/test/mece-test-helpers.ts";
 import { multiFileProject } from "@/test/partition-test-helpers.ts";
 import { recordReport } from "@/test/review-test-helpers.ts";
@@ -197,46 +196,56 @@ for (const failureCase of [
         },
     })),
 ]) {
-    test(`a partition request with ${failureCase.name} fails closed and stops later partitions`, async () => {
-        const result = await run(multiFileProject(), (body, index) =>
-            index >= 1 ? failureCase.fail() : respond(body, () => 0.1),
-        );
+    test(
+        `a partition request with ${failureCase.name} fails closed and stops later partitions`,
+        async () => {
+            const result = await run(multiFileProject(), (body, index) =>
+                index >= 1 ? failureCase.fail() : respond(body, () => 0.1),
+            );
 
-        expect(result.outcome.status).toBe("ERROR");
-        expect(result.outcome.exitCode).toBe(2);
-        expect(result.requests).toHaveLength(failureCase.attempts + 1);
-        expect(
-            new Set(
-                result.requests.slice(1).map((body) => JSON.stringify(body)),
-            ).size,
-        ).toBe(1);
-        expect(result.published).toEqual([]);
-        expect(result.lines.join("\n")).not.toContain(
-            "Audit integrity: verified",
-        );
-        expect(result.lines.join("\n")).not.toContain(API_KEY);
-        if (result.outcome.status !== "ERROR")
-            throw new Error("Expected an incomplete audit.");
-        const report = result.outcome.auditFailure;
-        if (report === undefined) throw new Error("Expected a failure report.");
-        const states = report.lifecycle.map(
-            ({ questionState }) => questionState,
-        );
-        expect(states.filter((state) => state === "answered")).toHaveLength(20);
-        expect(
-            states.filter((state) => state === "sent-unanswered"),
-        ).toHaveLength(20);
-        expect(
-            states.filter((state) => state === "generated-not-sent"),
-        ).toHaveLength(20);
-        expect(
-            report.errors.filter(({ code }) => code === "request-not-sent"),
-        ).toHaveLength(20);
-        expect(report.aggregation).toBe("not-issued");
-        expect(report.certificate).toBe("not-issued");
-        expect(report.failureCount).toBe(20);
-        expect(report.partitionPlans[0]?.partitionIds).toHaveLength(3);
-    });
+            expect(result.outcome.status).toBe("ERROR");
+            expect(result.outcome.exitCode).toBe(2);
+            expect(result.requests).toHaveLength(failureCase.attempts + 1);
+            expect(
+                new Set(
+                    result.requests
+                        .slice(1)
+                        .map((body) => JSON.stringify(body)),
+                ).size,
+            ).toBe(1);
+            expect(result.published).toEqual([]);
+            expect(result.lines.join("\n")).not.toContain(
+                "Audit integrity: verified",
+            );
+            expect(result.lines.join("\n")).not.toContain(API_KEY);
+            if (result.outcome.status !== "ERROR")
+                throw new Error("Expected an incomplete audit.");
+            const report = result.outcome.auditFailure;
+            if (report === undefined)
+                throw new Error("Expected a failure report.");
+            const states = report.lifecycle.map(
+                ({ questionState }) => questionState,
+            );
+            expect(states.filter((state) => state === "answered")).toHaveLength(
+                20,
+            );
+            expect(
+                states.filter((state) => state === "sent-unanswered"),
+            ).toHaveLength(20);
+            expect(
+                states.filter((state) => state === "generated-not-sent"),
+            ).toHaveLength(20);
+            expect(
+                report.errors.filter(({ code }) => code === "request-not-sent"),
+            ).toHaveLength(20);
+            expect(report.aggregation).toBe("not-issued");
+            expect(report.certificate).toBe("not-issued");
+            expect(report.failureCount).toBe(20);
+            expect(report.partitionPlans[0]?.partitionIds).toHaveLength(3);
+            // Real retry backoff needs headroom when the full suite runs concurrently.
+        },
+        failureCase.attempts > 1 ? 15_000 : 5_000,
+    );
 }
 
 test("details on a partitioned project evaluate each candidate in a partition holding it", async () => {
@@ -287,6 +296,7 @@ test("details on a partitioned project evaluate each candidate in a partition ho
     ).toBe(true);
 });
 
+// This integration case collects and validates the complete repository under parallel load.
 test("noulint's own project plans complete, admitted partitions at production scale", () => {
     const input = collectReviewInput(
         resolveGitRoot(join(import.meta.dir, "..")),
@@ -321,4 +331,4 @@ test("noulint's own project plans complete, admitted partitions at production sc
         expect(coverage).toHaveLength(plan.sourceManifest.actualSources.length);
         expect(partitionPlan.obligationIds).toHaveLength(20);
     }
-});
+}, 15_000);

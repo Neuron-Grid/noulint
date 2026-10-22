@@ -4,18 +4,19 @@ import {
     InputLimitError,
     ProviderUsageError,
     RequestBodyLimitError,
-} from "@/src/review/decision.ts";
-import type { ClefUsageDiagnosticsOutcome } from "@/src/review/providers/clef/integrity.ts";
+} from "@/src/adapters/decision.ts";
+import type { ClefUsageDiagnosticsOutcome } from "@/src/adapters/providers/clef/integrity.ts";
 import {
     CLEF_DIAGNOSTIC_DEADLINE_MS,
     createClefProbe,
     createClefUsageDiagnostics,
-} from "@/src/review/providers/cloudflare-clef.ts";
-import type { ClefModel } from "@/src/type/api/config.ts";
-import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
+} from "@/src/adapters/providers/cloudflare-clef.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type { DecisionInput } from "@/src/audit/questions.ts";
+import type { ClefModel } from "@/src/config/model.ts";
 
-import { createClefTestTransport } from "./clef-test-helpers.ts";
-import { failureOf, scriptedTransport } from "./transport-test-helpers.ts";
+import { createClefTestTransport } from "@/test/clef-test-helpers.ts";
+import { failureOf, scriptedTransport } from "@/test/transport-test-helpers.ts";
 
 const accountId = "0123456789abcdef0123456789abcdef";
 const apiToken = "clef-fixture-token";

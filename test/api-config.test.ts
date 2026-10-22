@@ -5,7 +5,7 @@ import {
     resolveApiUrl,
     resolveReviewProvider,
 } from "@/src/config/api-config.ts";
-import type { ReviewProvider } from "@/src/type/api/config.ts";
+import type { ReviewProvider } from "@/src/config/model.ts";
 
 const ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
 

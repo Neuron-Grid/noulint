@@ -4,10 +4,10 @@ import {
     InputLimitError,
     ProviderUsageError,
     parseDecisionResponse,
-} from "@/src/review/decision.ts";
-import { createTypeSafeEvaluator } from "@/src/review/providers/typesafe.ts";
-import type { DecisionInput } from "@/src/type/review/request.ts";
-import type { ReviewUsageObservation } from "@/src/type/review/response.ts";
+} from "@/src/adapters/decision.ts";
+import { createTypeSafeEvaluator } from "@/src/adapters/providers/typesafe.ts";
+import type { DecisionInput } from "@/src/audit/questions.ts";
+import type { ReviewUsageObservation } from "@/src/audit/usage-model.ts";
 import {
     failureOf,
     scriptedTransport,

@@ -1,20 +1,24 @@
 import { expect, test } from "bun:test";
 
-import { InputLimitError, ProviderUsageError } from "@/src/review/decision.ts";
+import {
+    InputLimitError,
+    ProviderUsageError,
+} from "@/src/adapters/decision.ts";
 import {
     type ClefUsageDiagnosticsOutcome,
     checkClefInput,
     checkClefResponse,
     prepareClefInput,
-} from "@/src/review/providers/clef/integrity.ts";
+} from "@/src/adapters/providers/clef/integrity.ts";
 import {
     createClefProbe,
     createClefUsageDiagnostics,
-} from "@/src/review/providers/cloudflare-clef.ts";
-import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
+} from "@/src/adapters/providers/cloudflare-clef.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type { DecisionInput } from "@/src/audit/questions.ts";
 
-import { createClefTestTransport } from "./clef-test-helpers.ts";
-import { failureOf } from "./transport-test-helpers.ts";
+import { createClefTestTransport } from "@/test/clef-test-helpers.ts";
+import { failureOf } from "@/test/transport-test-helpers.ts";
 
 const accountId = "0123456789abcdef0123456789abcdef";
 const apiToken = "clef-integrity-fixture-token";

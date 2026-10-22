@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
-import { aggregateMeceEvaluations } from "@/src/review/mece/aggregation.ts";
-import { createMecePlan } from "@/src/review/mece.ts";
+import { aggregateMeceEvaluations } from "@/src/audit/mece/aggregation.ts";
+import { createMecePlan } from "@/src/audit/mece.ts";
 import {
     bindingWithStateBudget,
     evaluateAll,

@@ -1,21 +1,20 @@
 import { expect, test } from "bun:test";
-
-import { hash } from "@/src/review/audit.ts";
-import type { AuditRuleDefinition } from "@/src/review/audit-rules.ts";
+import type { AuditRuleDefinition } from "@/src/audit/audit-rules.ts";
 import {
     DEFAULT_AUDIT_RULE_IDS,
     DEFAULT_AUDIT_RULES,
-} from "@/src/review/audit-rules.ts";
-import { createContextPlan } from "@/src/review/context-plan.ts";
+} from "@/src/audit/audit-rules.ts";
+import { createContextPlan } from "@/src/audit/context-plan.ts";
+import { hash } from "@/src/audit/coverage.ts";
 import {
     createFailedMeceEvaluations,
     createMeceCertificate,
     createMeceEvaluation,
     createMecePlan,
     meceEvaluationContext,
-} from "@/src/review/mece.ts";
-import { QUESTIONS } from "@/src/review/rules.ts";
-import { createReviewSourceSnapshot } from "@/src/review/snapshot.ts";
+} from "@/src/audit/mece.ts";
+import { QUESTIONS } from "@/src/audit/rules.ts";
+import { createReviewSourceSnapshot } from "@/src/audit/snapshot.ts";
 import {
     binding,
     createInput,

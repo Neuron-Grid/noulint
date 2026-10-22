@@ -1,15 +1,15 @@
-import { createSystemOneProvider } from "@/src/review/provider-registry.ts";
-import { createCloudflareSystemOneProvider } from "@/src/review/providers/cloudflare-clef.ts";
-import { createTypeSafeSystemOneProvider } from "@/src/review/providers/typesafe.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
+import { createCloudflareSystemOneProvider } from "@/src/adapters/providers/cloudflare-clef.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { createSystemOneProvider } from "@/src/adapters/providers/registry.ts";
+import { createTypeSafeSystemOneProvider } from "@/src/adapters/providers/typesafe.ts";
 import type {
     SystemOneAnswer,
     SystemOneEvaluationContext,
     SystemOneModelId,
-    SystemOneProvider,
     SystemOneProviderModelBinding,
     SystemOneRequest,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
+import type { SystemOneProvider } from "@/src/engine/ports/system-one.ts";
 
 type ProviderCase = {
     name: string;

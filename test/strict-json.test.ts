@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { parseStrictJson } from "@/src/review/providers/strict-json.ts";
+import { parseStrictJson } from "@/src/audit/strict-json.ts";
 
 test("strict JSON parses the same values as JSON.parse for valid input", () => {
     const samples = [

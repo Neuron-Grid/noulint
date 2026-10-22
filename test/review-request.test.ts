@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
-
+import type { ReviewInput } from "@/src/adapters/source.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
 import {
     createReviewRequest,
     MeceFinalizationError,
 } from "@/src/review/client.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
-import type { ReviewInput } from "@/src/review/source.ts";
-import type { ReviewOutput } from "@/src/type/review/report.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 /** Collects every report line a run writes through its output. */

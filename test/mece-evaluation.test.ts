@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { hash, hashJson } from "@/src/review/audit.ts";
+import { hash, hashJson } from "@/src/audit/coverage.ts";
 import {
     createFailedMeceEvaluations,
     createMeceCertificate,
@@ -9,11 +9,11 @@ import {
     createMecePlan,
     evaluateProviderResult,
     verifyMeceCertificate,
-} from "@/src/review/mece.ts";
+} from "@/src/audit/mece.ts";
 import type {
     SystemOneResult,
     SystemOneUsageAttempt,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
 import {
     binding,
     createInput,

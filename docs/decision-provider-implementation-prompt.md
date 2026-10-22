@@ -11,6 +11,11 @@
 3. docs/decision-provider-implementation-plan.md: 実装状況と過去の検証履歴
 4. README.mdとREADME-ja.md: CLI、送信内容、provider readiness
 
+現在の責務境界:
+- `src/audit/`が監査の意味論と不変条件を所有し、`src/engine/`は`src/engine/ports/system-one.ts`のcanonical Providerだけで計画を実行します。
+- Providerとsource収集・証明書公開は`src/adapters/`、Git実装は`src/git/`、表示は`src/reporting/`、組立ては`src/review/`です。既存の公開APIと`src/type/`のnamed re-exportを維持します。
+- `.agent/domain-map.json`と`test/architecture.test.ts`の依存方向を保ち、型だけの循環も追加しません。snapshot検証を待ってから証明書を公開し、通常の表示はその後に出します。
+
 現在のprovider model:
 - TypeSafe / Jev `jev-latest`が既定bindingです。eligibilityは`baseline`、2026-10-11の`jev-1.13.0`に対するfull-repository self-auditに基づき、利用者の判断でvalidationを`self-audited`（certificate readinessは`ready`）へ昇格しました。`jev-latest`は現在別のバージョンを指している可能性があります。これはbindingのreadinessであり、Noulint coreの本番承認ではありません。
 - Cloudflare / ClefとClef-flashは`experimental-opt-in`です。CLIでは`--experimental-provider`を指定します。Hosted input coverageは証明されていません。

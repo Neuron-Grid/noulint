@@ -1,18 +1,24 @@
 import { expect, test } from "bun:test";
-import { createReviewRequest } from "@/src/review/client.ts";
-import {
-    evaluateReviewDetails,
-    selectDetailTargets,
-} from "@/src/review/details.ts";
-import { printReviewDetails } from "@/src/review/result.ts";
-import type { ReviewDetailScope } from "@/src/type/review/details.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type {
+    ReviewDetailTarget as AuditDetailTarget,
+    ReviewDetailScope,
+} from "@/src/audit/details/model.ts";
+import type { ReviewResult } from "@/src/audit/evaluation-result.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSourceName,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import { evaluateReviewDetails } from "@/src/engine/details.ts";
+import type {
+    ReviewDetailResult,
+    ReviewDetailTarget,
+} from "@/src/reporting/detail-model.ts";
+import { selectDetailTargets } from "@/src/reporting/detail-selection.ts";
+import { printReviewDetails } from "@/src/reporting/output.ts";
+import { createReviewRequest } from "@/src/review/client.ts";
 
 type RequestState = {
     task: string;
@@ -355,6 +361,9 @@ test("detail answers map by question ID and keep original review status separate
     expectTwoCandidateRequest(run.input, run.diff, run.requestPayload);
     expectTwoCandidateResults(result);
     expectPrintedTwoCandidateResults(result, output, run.selection);
+    const target = run.selection.targets[0];
+    if (target === undefined) throw new Error("Expected a detail target.");
+    expect(result.target).toBe(target);
 });
 
 test("keeps planned 16-question batches, retries the same failed batch, and stops later batches", async () => {
@@ -569,9 +578,40 @@ test("duplicate generated question IDs are errors and are not associated", async
     expect(results.map(({ locations }) => locations)).toEqual([[], []]);
 });
 
+test("engine accepts domain-only detail targets and preserves their references", async () => {
+    const input = createInput("project", [
+        {
+            path: "src/file.ts",
+            content: "const value = 1;\n",
+            truncated: false,
+        },
+    ]);
+    const scope = createScope(input, {
+        F01_SHARED_MUTABLE_STATE: { noul: 0.8 },
+    });
+    const target = {
+        scope,
+        row: {
+            rule: "F01_SHARED_MUTABLE_STATE",
+            probability: 0.8,
+            status: "WARN",
+        },
+    } satisfies AuditDetailTarget;
+    const requests: RequestPayload[] = [];
+    const request = createRequest(requests, (payload) =>
+        successResponse(payload, 0.9),
+    );
+
+    const results = await evaluateReviewDetails([target], request);
+
+    expect(requests).toHaveLength(1);
+    expect(results[0]?.target).toBe(target);
+    expect(results[0]?.target.row).not.toHaveProperty("channel");
+});
+
 const expectMissingCandidateOutcomes = (
     requestPayload: RequestPayload,
-    results: Awaited<ReturnType<typeof evaluateReviewDetails>>,
+    results: readonly ReviewDetailResult<ReviewDetailTarget>[],
     selection: ReturnType<typeof selectDetailTargets>,
 ) => {
     expect(requestPayload.state.review_source).toBe("project");

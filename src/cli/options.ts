@@ -1,11 +1,8 @@
-import { isDetailLimit } from "@/src/review/details.ts";
-import type { CliParseResult } from "@/src/type/cli/options.ts";
-import type {
-    ReviewDetailLimit,
-    ReviewSourceName,
-} from "@/src/type/review/source.ts";
+import { isDetailLimit } from "@/src/audit/details/limit.ts";
+import type { ReviewDetailLimit, ReviewSourceName } from "@/src/audit/input.ts";
+import type { CliParseResult } from "@/src/cli/model.ts";
 
-export type { CliOptions, CliParseResult } from "@/src/type/cli/options.ts";
+export type { CliOptions, CliParseResult } from "@/src/cli/model.ts";
 
 export const HELP = `Usage:
   noulint [path]

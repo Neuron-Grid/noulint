@@ -8,16 +8,16 @@ import {
     type CheckoutRead,
     verifyCertificateBundle,
 } from "@/scripts/certificate-verification/verify.ts";
-import { compareStrings } from "@/src/review/audit/value.ts";
-import { hashJson } from "@/src/review/audit.ts";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import { compareStrings } from "@/src/audit/coverage/value.ts";
+import { hashJson } from "@/src/audit/coverage.ts";
 import {
     createMeceCertificate,
     createMecePlan,
     type MeceCertificate,
-} from "@/src/review/mece.ts";
-import { collectReviewInput } from "@/src/review/source.ts";
-import { summarizeSystemOneUsage } from "@/src/review/system-one-usage.ts";
-import type { SystemOneUsageAttempt } from "@/src/type/review/system-one.ts";
+} from "@/src/audit/mece.ts";
+import type { SystemOneUsageAttempt } from "@/src/audit/system-one/model.ts";
+import { summarizeSystemOneUsage } from "@/src/audit/system-one-usage.ts";
 import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import {
     binding,

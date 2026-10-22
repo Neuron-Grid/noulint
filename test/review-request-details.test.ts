@@ -1,19 +1,20 @@
 import { expect, test } from "bun:test";
-import { runReviewRequest } from "@/src/review/request.ts";
-import {
-    createReviewSourceSnapshot,
-    hashSnapshotValue,
-} from "@/src/review/snapshot.ts";
-import type {
-    ReviewDirectoryIdentity,
-    ReviewFileIdentity,
-} from "@/src/type/review/files.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 import type {
     ReviewDetailLimit,
     ReviewFileContext,
     ReviewInput,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import {
+    createReviewSourceSnapshot,
+    hashSnapshotValue,
+} from "@/src/audit/snapshot.ts";
+import type {
+    ReviewDirectoryIdentity,
+    ReviewFileIdentity,
+} from "@/src/audit/source-identity.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
 import {
     completeReviewAnswers,
     recordReport,

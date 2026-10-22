@@ -2,15 +2,15 @@ import { expect, test } from "bun:test";
 import {
     DETAIL_FOCUS_POLICY,
     plannedQuestions,
-} from "@/src/review/details/questions.ts";
+} from "@/src/audit/details/questions.ts";
+import type { ReviewInput } from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
 import {
     PROJECT_QUESTIONS,
     QUESTIONS,
     questionForSource,
-} from "@/src/review/rules.ts";
-import { buildReviewState } from "@/src/review/state.ts";
-import type { NoulQuestion } from "@/src/type/review/request.ts";
-import type { ReviewInput } from "@/src/type/review/source.ts";
+} from "@/src/audit/rules.ts";
+import { buildReviewState } from "@/src/audit/state.ts";
 
 const RULE_IDS = [
     "F01_SHARED_MUTABLE_STATE",

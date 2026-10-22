@@ -5,7 +5,7 @@ import {
     createMeceCertificate,
     createMeceEvaluation,
     createMecePlan,
-} from "@/src/review/mece.ts";
+} from "@/src/audit/mece.ts";
 import {
     binding,
     createInput,

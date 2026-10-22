@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type {
     AuditAggregatedResult,
     AuditRequestEvidence,
-} from "@/src/review/audit.ts";
+} from "@/src/audit/coverage.ts";
 import {
     AuditIntegrityError,
     canonicalJson,
@@ -13,13 +13,10 @@ import {
     hashJson,
     obligationsForInput,
     validateCoreRanges,
-} from "@/src/review/audit.ts";
-import { createReviewSourceSnapshot } from "@/src/review/snapshot.ts";
-import type { NoulQuestion } from "@/src/type/review/request.ts";
-import type {
-    ReviewFileContext,
-    ReviewInput,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/coverage.ts";
+import type { ReviewFileContext, ReviewInput } from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import { createReviewSourceSnapshot } from "@/src/audit/snapshot.ts";
 
 test("canonical JSON preserves sparse array length in its hash identity", () => {
     const sparseArray = Array(1);

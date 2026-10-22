@@ -21,26 +21,26 @@ import {
     createSnapshotIdentityCapture as compatibilityCreateSnapshotIdentityCapture,
     createWorkingTreeSnapshotFileReader as compatibilityCreateWorkingTreeSnapshotFileReader,
     readWorkingTreeSnapshotFile as compatibilityReadWorkingTreeSnapshotFile,
-} from "@/src/review/snapshot/filesystem.ts";
+} from "@/src/adapters/snapshot/filesystem.ts";
 import {
     captureAbsoluteFileVersion,
     capturePathIdentity,
     captureRootDirectoryIdentity,
     readWorkingTreeSnapshotFile,
-} from "@/src/review/snapshot/node-filesystem.ts";
+} from "@/src/adapters/snapshot/node-filesystem.ts";
 import {
     createSnapshotIdentityCapture,
     createWorkingTreeSnapshotFileReader,
     UnsupportedPathAncestorError,
-} from "@/src/review/snapshot/policy.ts";
+} from "@/src/adapters/snapshot/policy.ts";
 import {
     identityCaptureFor,
     type PathState,
-} from "@/src/review/source/path-states.ts";
+} from "@/src/adapters/source/path-states.ts";
 import {
     assertReviewSnapshotUnchanged,
     collectReviewInput,
-} from "@/src/review/source.ts";
+} from "@/src/adapters/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 type SnapshotFileSystem = Parameters<

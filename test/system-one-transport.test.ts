@@ -3,13 +3,13 @@ import { expect, test } from "bun:test";
 import {
     createSystemOneAdapter,
     type SystemOneWireProtocol,
-} from "@/src/review/providers/system-one/adapter.ts";
-import { resolveSystemOneBinding } from "@/src/review/providers/system-one/catalog.ts";
+} from "@/src/adapters/providers/system-one/adapter.ts";
+import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import {
     normalizeSystemOneResponse,
     reportedUsageFrom,
-} from "@/src/review/providers/system-one/core.ts";
-import type { SystemOneEvaluationContext } from "@/src/type/review/system-one.ts";
+} from "@/src/adapters/providers/system-one/core.ts";
+import type { SystemOneEvaluationContext } from "@/src/audit/system-one/model.ts";
 import {
     answers,
     captureFetch,

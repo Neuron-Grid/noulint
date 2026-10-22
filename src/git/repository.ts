@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 
 import { runGit } from "@/src/git/command.ts";
+import type { SourcePaths } from "@/src/git/model.ts";
 import {
     collectDiffPaths as collectDiffPathsWith,
     collectIgnoredPathPolicies as collectIgnoredPathPoliciesWith,
@@ -8,10 +9,9 @@ import {
     collectProjectPaths as collectProjectPathsWith,
 } from "@/src/git/paths.ts";
 import { resolveGitRoot as resolveGitRootWith } from "@/src/git/root.ts";
-import type { SourcePaths } from "@/src/type/git.ts";
 
 export { runGit } from "@/src/git/command.ts";
-export type { SourcePaths } from "@/src/type/git.ts";
+export type { SourcePaths } from "@/src/git/model.ts";
 
 export const resolveGitRoot = (cwd: string): string =>
     resolveGitRootWith(cwd, { runGit, stat: statSync });

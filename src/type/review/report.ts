@@ -1,14 +1,5 @@
-import type { ReviewOutputChannel } from "@/src/type/review/analysis.ts";
-import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
-
-export type ReviewReportLine = {
-    channel: ReviewOutputChannel;
-    message: string;
-};
-
-export type ReviewReport = {
-    lines: ReviewReportLine[];
-    outcome: ReviewOutcome;
-};
-
-export type ReviewOutput = (line: ReviewReportLine) => void;
+export type {
+    ReviewOutput,
+    ReviewReport,
+    ReviewReportLine,
+} from "@/src/reporting/model.ts";

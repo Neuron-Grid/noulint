@@ -1,12 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
 import type { ReviewOptions } from "@/src/index.ts";
 import { createReviewRequest } from "@/src/review/client.ts";
-import type { MeceCertificate } from "@/src/review/mece.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
 import { runReview } from "@/src/review/review.ts";
-import { collectReviewInput } from "@/src/review/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import type { RecordedRequest } from "@/test/provider-test-helpers.ts";
 import {

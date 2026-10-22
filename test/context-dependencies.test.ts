@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test";
-
-import { createReviewRequest } from "@/src/review/client.ts";
-import { extractSourceDependencies } from "@/src/review/dependencies.ts";
-import { assertPartitionContent } from "@/src/review/mece/partition-plan.ts";
-import { createMecePlan } from "@/src/review/mece.ts";
+import { extractSourceDependencies } from "@/src/audit/dependencies.ts";
+import { assertPartitionContent } from "@/src/audit/mece/partition-plan.ts";
+import { createMecePlan } from "@/src/audit/mece.ts";
 import {
     type PartitionSource,
     packSourcePartitions,
     type SourceSlice,
-} from "@/src/review/partition.ts";
+} from "@/src/audit/partition.ts";
+import { createReviewRequest } from "@/src/review/client.ts";
 import { binding } from "@/test/mece-test-helpers.ts";
 import { projectInput, sourceText } from "@/test/partition-test-helpers.ts";
 

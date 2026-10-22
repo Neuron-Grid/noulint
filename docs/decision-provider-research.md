@@ -1,5 +1,7 @@
 # System One providerの調査根拠とreadiness
 
+コードの現在の配置と依存境界は[provider設計](decision-providers.md)を参照してください。日付付きの記録にある`src/review/`の内部パスは、その測定時点の配置です。監査ロジックは`src/audit/`、実行は`src/engine/`、外部I/Oは`src/adapters/`と`src/git/`、表示は`src/reporting/`が所有します。
+
 現在の判断は[Current decision: runtime integrity](#current-decision-runtime-integrity)です。providerやmodelが監査完全性を定義することはありません。Noulint coreがsource、rule、question、obligation、context、evaluation、aggregation、certificateを検証し、不完全または不明ならERRORにします。production adapterの限定API conformance evidenceを[2026-10-10の記録](#2026-10-10-production-adapter-api-verification)へ追加しました。これは全体監査やproduction readinessの証拠ではありません。現在のJev bindingはbaseline eligibility、Cloudflareの2 modelはexperimental opt-inです。現行仕様は本書末尾と[provider設計](decision-providers.md)を参照してください。
 
 この文書には2026-10-07からの設計・調査履歴を残しています。初回のコード参照基準は`599928e`の未コミット作業ツリーで、`405fe62`と2026-10-09のHosted測定は以前の実装に対する時点別記録です。これらの過去の測定値を、現在のadapterのproduction evidenceとして扱わないでください。実装計画と時点別の検証は[実装計画](decision-provider-implementation-plan.md)を参照してください。
@@ -5433,3 +5435,25 @@ python3 "/private/tmp/noulint-jev114-continuous/compare-cycle.py" "/private/tmp/
 比較scriptへ渡す`cycle-022-verify.json`は独立検証コマンドのJSON標準出力を保存してから用意する。現在の追記で変わるsource hashも比較対象とし、前後の同一request hashの回答変動を別途確認する。
 
 Jev選択の先行probeでは、当時の`jev-latest`が`jev-1.13.0`を返したためbaselineに採用せず、`jev-preview`が`jev-1.14.0`を返すことを確認した。これは当時の観測で、今後も同じaliasが1.14を返す保証ではない。guardは許可URLへのPOSTだけを許し、redirectと別modelを拒否する。Cloudflare/custom endpoint環境変数を除き、自動fallbackはしない。`jev-preview`が別versionへ変わった場合は、1.14監査が成功した扱いにせず、その時点のavailabilityを記録する。
+
+## 2026-10-22 Jev score conformance check
+
+現在のcheckoutでJevの実API conformanceを確認しました。次の2コマンドはいずれもexit 2でした。
+
+```sh
+bun --env-file=".env" "scripts/verify-system-one.ts" --run --model jev
+bun --env-file=".env" "scripts/verify-system-one.ts" --run --model jev --diagnose
+```
+
+`--run`では、retryなしのconformance requestが1回送られ、usageはinput 425 / output 71 tokensでした。応答検証で失敗したためconformanceは通っていません。`--diagnose`はHTTP 200を受け、score回答を1.99、確率分布から算出した加重scoreを2.00と報告しました。差は-0.01で、現在のresponse contractが許容する範囲を超えたためfail-closedしました。記録は`/private/tmp/noulint-refactor-jev-contract.jsonl`と`/private/tmp/noulint-refactor-jev-diagnostics.jsonl`にあります。
+
+この観測はJev応答のscoreとprobabilitiesの不一致を示します。`src/audit/system-one/contract.ts`の検証は、旧配置の`src/review/providers/system-one/contract.ts`とimport差を除いて同じです。ruleやevaluation promptは変更しておらず、validationを緩めてもいません。これはprovider conformanceの失敗であり、Noulint全体のproduction self-audit結果ではありません。このconformance試験と、下記のproduction self-auditは別々に記録します。
+
+
+### アーキテクチャ分離後の初回自己監査
+
+同日のproduction経路の自己監査は、Jevの`jev-latest`へ通常の`noul`質問を送り、報告modelは`jev-1.14.0`でした。CLIはexit 0で終了し、同じcheckoutに対する独立検証と`--replan`は`verified`、`planHash reproduced`でした。284 source、20 rule/question/obligation、180 request、3,600 evaluationを確認しました。obligation、planned、ContextPlan、evaluated、aggregated、aggregation結果、certificate状態の集合は一致し、重複はありません。全evaluationが`answered`で、全obligationのevaluation・aggregation・certificate状態は`complete`です。180 attemptはすべてHTTP 200で、retry・failed attempt・unknown usageは0でした。usageはinput 1,506,143 / output 85,860 tokensです。
+
+証跡は`/private/tmp/noulint-architecture-0oky2u7n/`の`self-certificate.json`、`self-verify.json`、`evidence-summary.json`、`self-audit.log`に保存しました。certificate hashは`c47bc7e34d34503e0871f6b1327d59968b672fe8197ae0aa521e1d5af09989ad`です。この記録とretryテストのtimeout修正は、初回自己監査の後に追加しました。これらを含む最終checkoutは別のcertificateで検証します。
+
+判定はPASS 3件、UNCERTAIN 16件、WARN 1件、BLOCK 0件です。WARNは`S02_FUNCTION_RESPONSIBILITY`の0.710で、certificate公開adapterとapplication orchestrationを含むpartitionでした。該当コードはsnapshot確認、公開、rollbackの順序を維持しており、この確率だけを理由に処理やpromptを変更していません。832 / 1,052の依存関係はpartitionをまたいでおり、同時に評価した証拠ではありません。model判断の精度、partitionをまたぐ意味的な関係の評価、score型の実API conformanceは、実行完全性と分けて扱います。

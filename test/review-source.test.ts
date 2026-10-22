@@ -8,12 +8,12 @@ import {
     writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { buildSourceContext } from "@/src/review/files.ts";
-import { buildLocationCandidates } from "@/src/review/locations.ts";
+import { buildSourceContext } from "@/src/adapters/files.ts";
+import { collectUnanchoredDiffPaths } from "@/src/adapters/source/git.ts";
+import { sourceStrategies } from "@/src/adapters/source/strategies.ts";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import { buildLocationCandidates } from "@/src/audit/locations.ts";
 import { runReview } from "@/src/review/review.ts";
-import { collectUnanchoredDiffPaths } from "@/src/review/source/git.ts";
-import { sourceStrategies } from "@/src/review/source/strategies.ts";
-import { collectReviewInput } from "@/src/review/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 test("source strategies reject changes to shared collection policy", () => {

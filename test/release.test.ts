@@ -108,7 +108,7 @@ test("Linux AArch64 builds use the existing isolated Bun compile flags", () => {
                 "--no-compile-autoload-tsconfig",
                 "--no-compile-autoload-package-json",
                 "./src/cli/cli.ts",
-                "./src/review/source/file-worker.ts",
+                "./src/adapters/source/file-worker.ts",
                 "--outfile",
                 "/repo/dist/noulint-linux-arm64",
             ],

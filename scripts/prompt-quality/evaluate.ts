@@ -8,17 +8,20 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { runReview } from "../../src/index.ts";
-import type { MeceCertificate } from "../../src/review/mece.ts";
-import { parseStrictJson } from "../../src/review/providers/strict-json.ts";
-import { checkSystemOneUsage } from "../../src/review/system-one-usage.ts";
-import type { ReviewConnectionOptions } from "../../src/type/api/config.ts";
-import type { ReviewStatus } from "../../src/type/review/outcome.ts";
-import type { Fetch } from "../../src/type/review/request.ts";
-import type { SystemOneUsageAttempt } from "../../src/type/review/system-one.ts";
-import { sourceReaderFor } from "../certificate-verification/checkout.ts";
-import { verifyCertificateBundle } from "../certificate-verification/verify.ts";
-import type { LoadedSample, SampleFile } from "./dataset.ts";
+import { sourceReaderFor } from "@/scripts/certificate-verification/checkout.ts";
+import { verifyCertificateBundle } from "@/scripts/certificate-verification/verify.ts";
+import type {
+    LoadedSample,
+    SampleFile,
+} from "@/scripts/prompt-quality/dataset.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import { parseStrictJson } from "@/src/audit/strict-json.ts";
+import type { SystemOneUsageAttempt } from "@/src/audit/system-one/model.ts";
+import { checkSystemOneUsage } from "@/src/audit/system-one-usage.ts";
+import type { ReviewStatus } from "@/src/audit/verdict.ts";
+import type { ReviewConnectionOptions } from "@/src/config/model.ts";
+import { runReview } from "@/src/index.ts";
 
 type EvaluationSample = Pick<LoadedSample, "rule" | "contents">;
 

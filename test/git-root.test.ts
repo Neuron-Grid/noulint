@@ -2,9 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
+import { collectReviewInput } from "@/src/adapters/source.ts";
 import { main } from "@/src/cli/cli.ts";
-import { collectReviewInput } from "@/src/review/source.ts";
 import { createCliRunner } from "@/test/cli-test-helpers.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 

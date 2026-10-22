@@ -1,8 +1,8 @@
-import { InputLimitError } from "../src/review/provider-errors.ts";
-import { checkClefResponse } from "../src/review/providers/clef/integrity.ts";
-import { createClefUsageDiagnostics } from "../src/review/providers/cloudflare-clef.ts";
-import type { ClefModel } from "../src/type/api/config.ts";
-import type { Fetch } from "../src/type/review/request.ts";
+import { checkClefResponse } from "@/src/adapters/providers/clef/integrity.ts";
+import { createClefUsageDiagnostics } from "@/src/adapters/providers/cloudflare-clef.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { InputLimitError } from "@/src/audit/provider-errors.ts";
+import type { ClefModel } from "@/src/config/model.ts";
 
 // Historical, manually invoked, billable usage-counter diagnostic only. It does not prove coverage;
 // use scripts/verify-system-one.ts for regular provider conformance checks.

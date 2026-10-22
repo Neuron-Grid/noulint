@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/provider-registry.ts";
-import { resolveSystemOneBinding } from "@/src/review/providers/system-one/catalog.ts";
+import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/adapters/providers/registry.ts";
+import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import {
     hashSystemOneRequest,
     SystemOneProviderError,
-} from "@/src/review/providers/system-one/core.ts";
+} from "@/src/adapters/providers/system-one/core.ts";
 import type {
     SystemOneAnswer,
     SystemOneProviderModelBinding,
     SystemOneRequest,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
 import {
     answers,
     answersForWire,
@@ -50,8 +50,8 @@ const createNoWaitProvider = (
 test("Jev provider captures the global fetch at construction", () => {
     const script = `
 import assert from "node:assert/strict";
-const { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "review", "provider-registry.ts"))});
-const { createTypeSafeSystemOneProvider } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "review", "providers", "typesafe.ts"))});
+const { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "adapters", "providers", "registry.ts"))});
+const { createTypeSafeSystemOneProvider } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "adapters", "providers", "typesafe.ts"))});
 const { contextFor, providerCases, request, successResponse } = await import(${JSON.stringify(join(PROJECT_ROOT, "test", "system-one-test-helpers.ts"))});
 const jevCase = providerCases.find(({ providerId }) => providerId === "typesafe");
 const jevBinding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS.find(({ providerId, modelId }) => providerId === "typesafe" && modelId === "jev");

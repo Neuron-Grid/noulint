@@ -1,11 +1,6 @@
 import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { resolveApiConfig } from "../src/config/environment.ts";
-import { DEFAULT_AUDIT_RULE_IDS } from "../src/review/audit-rules.ts";
-import { parseStrictJson } from "../src/review/providers/strict-json.ts";
-import type { ReviewConnectionOptions } from "../src/type/api/config.ts";
-import type { Fetch } from "../src/type/review/request.ts";
 import {
     checkDataset,
     DATASET_SPLITS,
@@ -14,11 +9,11 @@ import {
     type LoadedSample,
     nodeDatasetReader,
     samplesInSplit,
-} from "./prompt-quality/dataset.ts";
+} from "@/scripts/prompt-quality/dataset.ts";
 import {
     evaluateSample,
     type SampleEvaluation,
-} from "./prompt-quality/evaluate.ts";
+} from "@/scripts/prompt-quality/evaluate.ts";
 import {
     checkResultCoverage,
     parseResultLines,
@@ -26,7 +21,12 @@ import {
     renderSummary,
     resultRecord,
     summarizeResults,
-} from "./prompt-quality/results.ts";
+} from "@/scripts/prompt-quality/results.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { DEFAULT_AUDIT_RULE_IDS } from "@/src/audit/audit-rules.ts";
+import { parseStrictJson } from "@/src/audit/strict-json.ts";
+import { resolveApiConfig } from "@/src/config/environment.ts";
+import type { ReviewConnectionOptions } from "@/src/config/model.ts";
 
 const USAGE = `Usage:
   bun --no-env-file scripts/eval-prompt-quality.ts check

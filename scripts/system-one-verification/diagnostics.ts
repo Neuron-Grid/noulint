@@ -1,5 +1,5 @@
-import { readBoundedBytes } from "../../src/review/providers/system-one/http.ts";
-import type { SystemOneQuestionType } from "../../src/type/review/system-one.ts";
+import { readBoundedBytes } from "@/src/adapters/providers/system-one/http.ts";
+import type { SystemOneQuestionType } from "@/src/audit/system-one/model.ts";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);

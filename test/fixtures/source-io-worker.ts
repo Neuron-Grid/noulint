@@ -5,8 +5,8 @@ import { parentPort, workerData } from "node:worker_threads";
 import {
     prepareReviewableFiles,
     readReviewableFiles,
-} from "@/src/review/source/files.ts";
-import type { SourceFileBatch } from "@/src/review/source/parallel.ts";
+} from "@/src/adapters/source/files.ts";
+import type { SourceFileBatch } from "@/src/adapters/source/parallel.ts";
 
 const port = parentPort;
 if (port === null) throw new Error("Worker requires a parent port.");

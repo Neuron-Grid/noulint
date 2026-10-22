@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { CheckoutRead } from "./verify.ts";
+import type { CheckoutRead } from "@/scripts/certificate-verification/verify.ts";
 
 const isNotFound = (error: unknown) =>
     error instanceof Error &&

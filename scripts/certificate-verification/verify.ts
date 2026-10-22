@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import type { SourceManifest } from "../../src/review/mece/source-manifest.ts";
+import type { SourceManifest } from "@/src/audit/mece/source-manifest.ts";
 import type {
     ContextPartitionPlan,
     MeceCertificate,
-} from "../../src/review/mece.ts";
+} from "@/src/audit/mece.ts";
 
 /**
  * Independent offline verification of a published certificate bundle.

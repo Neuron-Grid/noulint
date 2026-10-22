@@ -1,5 +1,6 @@
-import type { ClefModel } from "@/src/type/api/config.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import type { ClefModel } from "@/src/config/model.ts";
 
 type ClefWireRequest = {
     model: ClefModel;

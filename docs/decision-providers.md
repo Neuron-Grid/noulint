@@ -20,7 +20,7 @@
 
 ## 正規のSystem One境界
 
-provider、model、provider/model bindingを別のIDとして管理します。モデルを特定provider専属とはみなしません。接続先、wire format、provider固有の識別子はadapterとcatalogに置き、監査coreには持ち込みません。
+provider、model、provider/model bindingを別のIDとして管理します。モデルを特定provider専属とはみなしません。接続先、認証、provider固有の応答補正はadapterとcatalogに置きます。共通のwire表現は`src/audit/system-one/wire.ts`に定義し、計画時の正確なbody予算測定とadapterで共有します。これにより予算判定がProviderの通信実装を参照せず、実際に送るbodyと同じbytesを測定できます。
 
 ```text
 filesystem
@@ -37,23 +37,38 @@ filesystem
 
 正規interfaceは`SystemOneProvider`です。評価入力にはJSON stateと型付きquestionを使い、結果にはprovider、model、capability、回答ID、usage attempt、request hashを保持します。外部応答はuntrusted inputとして厳密に検証します。欠落、重複、未知ID、型不一致、範囲外の数値、壊れたJSON、部分失敗を成功扱いしません。
 
+実装の責務と依存方向は次のとおりです。
+
+| 配置 | 責務と依存 |
+| --- | --- |
+| `src/audit/` | ルール、source snapshotの値、MECE計画、contextとcoverage、回答とusageの検証、集約、証明書内容を所有します。Git、filesystem、HTTP、環境変数、console、具体的なProviderに依存しません。 |
+| `src/engine/` | canonical Provider portを受け取り、計画順にrequestを実行して評価と試行台帳を集めます。監査規則と不変条件はAudit Coreから使い、非同期処理の共通helperは`src/shared/async.ts`から使います。不許可requestがあれば送信せず、最初の失敗後は残りを未送信として記録します。 |
+| `src/adapters/`、`src/git/` | Provider通信、source収集、no-follow読取、Worker、Git、証明書の永続化を担当します。Providerの登録と認証は`src/adapters/providers/registry.ts`で組み立てます。 |
+| `src/reporting/`、`src/cli/` | `src/reporting/row.ts`が表示専用のchannelを監査の判定型から分けます。reportingは判定から表示行・終了コードへ変換し、console出力とCLI引数を担当します。公開結果の`exitCode`は維持します。 |
+| `src/review/` | 設定、adapter、Engine、reportingを組み立てます。`prepare.ts`が公開前の監査を完了し、`request.ts`がsnapshot検証を待ち、証明書callback、通常出力の順に公開します。 |
+| `src/shared/` | `src/shared/async.ts`がengineとadaptersで使う、順序を保つ非同期処理と失敗を値として扱うhelperを提供します。 |
+
+`src/index.ts`がpackageの公開APIです。`src/type/`は既存の型を所有元からnamed re-exportする互換窓口です。内部moduleは所有元を直接importします。依存の許可範囲は`.agent/domain-map.json`に定義し、`test/architecture.test.ts`で型だけのimportを含めた依存方向と循環を検査します。
+
+証明書の内容とbundle serialization/hash validationは`src/audit/mece/certificate.ts`が所有します。`src/adapters/certificate.ts`は出力pathを検証し、bytesをstageしてsnapshot検証後に新規fileとして公開します。公開失敗時のrollbackと既知の競合範囲は[証明書の説明](../README-ja.md#使い方)を参照してください。
+
 通常経路と旧SDK evaluatorは、同じ登録bindingの`jev-latest` aliasを送信します。通常経路は応答の`model`が`jev-`で始まることを検証し、1回の監査で異なるモデル名が混在すればERRORにします。旧SDK evaluatorは空でない`model`だけを検証します。旧SDK evaluatorのretryとtimeoutは引き続きSDK既定値です。Cloudflare adapterはカタログ上のモデルbindingを選びます。自動provider fallbackはありません。CLIの認証情報もproviderを自動選択しません。
 
 ## Provider/model追加手順
 
 新しいbindingを追加するときは、次の境界に変更を閉じ込めます。
 
-1. `src/type/review/system-one.ts`でprovider/model IDとcanonical型を確認します。provider、model、provider/model bindingは別identityです。
-2. `src/review/providers/system-one/catalog.ts`にprovider/model definition、binding、capability、limits、usage semantics、conformance mode、readinessを登録します。`src/review/provider-registry.ts`の`PROVIDER_ADAPTERS`に、そのproviderのmodel選択とadapter生成を1 entryとして登録します。selection処理にprovider別の分岐は追加しません。
-3. `src/review/providers/<adapter>.ts`で`SystemOneWireProtocol`を定義し、`system-one/adapter.ts`の`createSystemOneAdapter`で`SystemOneProvider`にします。protocolが持つのは、provider identity、endpoint、credential、成功payloadの正規化、usageの読取、入力上限による拒否の判定だけです。readinessとbudgetの判定、wire question IDとbodyの生成（`system-one/wire.ts`）、HTTP試行、canonical resultへの写像、attempt ledgerは全providerで共有します。共通のstrict request/response validationは`src/review/providers/system-one/contract.ts`、hashing・immutable valueは`src/review/providers/system-one/foundation.ts`、JSON形状の述語は`system-one/json-shape.ts`、共通errorは`system-one/errors.ts`を使います。request hashの定義は`src/review/system-one-request.ts`にあり、MECE coreとContextPlanはprovider moduleを経由せずにこれを使います。HTTP POSTの試行・bounded retry・usage attemptの記録・失敗分類は`system-one/exchange.ts`の`exchangeSystemOneRequest`に共通化しています。bounded HTTP transport自体は`system-one/http.ts`です。transportは`fetch`として明示的に渡します。adapter生成時にbindingを深くcopyしてfreezeし、protocolとtransportを保持する設定も独立したcopyへ固定するため、呼出側の後続変更で送信先や監査条件は変わりません。`runReview`の`ReviewOptions.fetch`と`ReviewOptions.output`で、HTTP transportと報告行の出力先を差し替えられます。省略時は、provider生成時に固定したglobal `fetch`の関数参照とconsoleを使います。生成後のglobal `fetch`差し替えは既存providerのtransportを変えません。`system-one/core.ts`は既存のnamed exportを維持する互換窓口です。`typesafe.ts`がcanonical Jev adapter、`typesafe/decision.ts`が旧SDK evaluator、`typesafe/input-limit.ts`が両経路の上限エラー判定を担当します。`cloudflare-clef.ts`のHTTP実行と`cloudflare-clef/response.ts`の応答正規化を分離し、provider固有の補正はこのadapter内に留めます。接続設定が増える場合は`src/type/api/config.ts`と`src/config/api-config.ts`（明示的なoptionの検証と正規化）を更新します。CLIの環境変数からoptionへの対応は`src/config/environment.ts`が担当し、どのproviderのresolverも同じ`runReview`接続option形を返します。CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
-4. `test/system-one-test-helpers.ts`の`providerCases`へ追加し、`test/system-one.test.ts`の共有adapter contract testsを通します。attempt/retryは`test/system-one-transport.test.ts`、binding/capabilityは`test/system-one-capabilities.test.ts`、bounded HTTPは`test/system-one-http.test.ts`で確認します。設定選択、CLI設定、監査フローはそれぞれ`test/provider-selection.test.ts`、`test/provider-cli-config.test.ts`、`test/provider-audit-flow.test.ts`で確認します。
+1. `src/audit/system-one/model.ts`でprovider/model IDとcanonical型、`src/engine/ports/system-one.ts`でProvider portを確認します。provider、model、provider/model bindingは別identityです。
+2. `src/adapters/providers/system-one/catalog.ts`にprovider/model definition、binding、capability、limits、usage semantics、conformance mode、readinessを登録します。`src/adapters/providers/registry.ts`の`PROVIDER_ADAPTERS`に、そのproviderのmodel選択とadapter生成を1 entryとして登録します。selection処理にprovider別の分岐は追加しません。
+3. `src/adapters/providers/<adapter>.ts`で`SystemOneWireProtocol`を定義し、`src/adapters/providers/system-one/adapter.ts`の`createSystemOneAdapter`で`SystemOneProvider`にします。protocolが持つのは、provider identity、endpoint、credential、成功payloadの正規化、usageの読取、入力上限による拒否の判定だけです。readinessとbudgetの判定、wire question IDとbodyの生成（`src/audit/system-one/wire.ts`）、HTTP試行、canonical resultへの写像、attempt ledgerは全providerで共有します。共通のstrict request/response validationは`src/audit/system-one/contract.ts`、hashing・immutable valueは`src/audit/system-one/foundation.ts`、JSON形状の述語は`src/audit/system-one/json-shape.ts`、共通errorは`src/audit/system-one/errors.ts`を使います。request hashの定義は`src/audit/system-one-request.ts`にあり、MECE coreとContextPlanはprovider moduleを経由せずにこれを使います。HTTP POSTの試行・bounded retry・usage attemptの記録・失敗分類は`src/adapters/providers/system-one/exchange.ts`の`exchangeSystemOneRequest`に共通化しています。bounded HTTP transport自体は`src/adapters/providers/system-one/http.ts`です。transportは`fetch`として明示的に渡します。adapter生成時にbindingを深くcopyしてfreezeし、protocolとtransportを保持する設定も独立したcopyへ固定するため、呼出側の後続変更で送信先や監査条件は変わりません。`runReview`の`ReviewOptions.fetch`と`ReviewOptions.output`で、HTTP transportと報告行の出力先を差し替えられます。省略時は、provider生成時に固定したglobal `fetch`の関数参照とconsoleを使います。生成後のglobal `fetch`差し替えは既存providerのtransportを変えません。`src/adapters/providers/system-one/core.ts`は既存のnamed exportを維持する互換窓口です。`src/adapters/providers/typesafe.ts`がcanonical Jev adapter、`src/adapters/providers/typesafe/decision.ts`が旧SDK evaluator、`src/adapters/providers/typesafe/input-limit.ts`が両経路の上限エラー判定を担当します。`src/adapters/providers/cloudflare-clef.ts`のHTTP実行と`src/adapters/providers/cloudflare-clef/response.ts`の応答正規化を分離し、provider固有の補正はこのadapter内に留めます。接続設定が増える場合は`src/config/model.ts`と`src/config/api-config.ts`（明示的なoptionの検証と正規化）を更新します。CLIの環境変数からoptionへの対応は`src/config/environment.ts`が担当し、どのproviderのresolverも同じ`runReview`接続option形を返します。CLI選択やopt-inが必要な場合はCLI optionの型とparserも更新します。
+4. `test/system-one-test-helpers.ts`の`providerCases`へ追加し、`test/system-one.test.ts`と`test/provider-contract.test.ts`の共有adapter contract testsを通します。attempt/retryは`test/system-one-transport.test.ts`、binding/capabilityは`test/system-one-capabilities.test.ts`、bounded HTTPは`test/system-one-http.test.ts`で確認します。設定選択、CLI設定、監査フローはそれぞれ`test/provider-selection.test.ts`、`test/provider-cli-config.test.ts`、`test/provider-audit-flow.test.ts`で確認します。
 5. `scripts/verify-system-one.ts`で承認された実API conformanceを確認し、実結果を研究記録とreadinessへ反映します。診断用の回答集計とサイズ制限付きJSON読取は`scripts/system-one-verification/diagnostics.ts`が担当します。offline fixtureはHosted evidenceの代わりになりません。adapter検証だけでfull self-auditやproduction readinessを宣言しません。
 
 provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、certificateの意味を変更しません。
 
 ## AuditObligationとContextPlan
 
-既定の20 ruleは`global` scopeで、`@target` source全体を必要とし、`contextPolicy: "source-partitions"`を宣言します。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。組み込み質問は生成時に深くfreezeし、呼出側の変更で後続監査の意味が変わることを防ぎます。入力snapshot・custom rule・question・dependency relationは独立したcopyをplanへ固定し、呼出側の値をfreezeしません。不変化はproviderに依存しない`src/review/immutable.ts`へ集約し、浅いfreezeと循環参照も扱います。
+既定の20 ruleは`global` scopeで、`@target` source全体を必要とし、`contextPolicy: "source-partitions"`を宣言します。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。組み込み質問は生成時に深くfreezeし、呼出側の変更で後続監査の意味が変わることを防ぎます。入力snapshot・custom rule・question・dependency relationは独立したcopyをplanへ固定し、呼出側の値をfreezeしません。不変化はproviderに依存しない`src/audit/immutable.ts`へ集約し、浅いfreezeと循環参照も扱います。
 
 必要に応じてcustom ruleは`file`または`relation` scopeを指定できます。その場合は対象fileまたは依存relationごとにobligationを作ります。関係するsource pathとdependency relationはContextPlanへ記録します。fileごとの評価を複数回行っただけでは、file間の関係を評価した証拠になりません。
 
@@ -76,7 +91,7 @@ ContextPlanは常に元のrequired contextを表し、各sourceを1つのfull-fi
 - `whole-context`: 元のContextPlanのstateを1 partitionとしてそのまま送ります。全文が収まる場合の結果は従来と同じです。question batchを分けても、required source contextは縮小しません。
 - `source-unit-packing`: `contextPolicy: "source-partitions"`のruleで、不許可理由が`body-limit`、`input-byte-budget`、`state-plus-longest-question-budget`だけの場合に使います。missing source、truncation、dependency relation、experimental opt-in不足、unsupported question typeなどは分割で解決しないため、従来どおり不許可です。relation ruleは`source-partitions`を宣言できません。
 
-partitionの計画は2層に分けます。`src/review/partition.ts`はprovider非依存のpure moduleです。sourceをpath順に並べ、file、top-level block（空行の後のインデントなし行）、物理行の順に分割単位を細かくします。渡された依存の組（affinity）は、まとめて1 partitionに収まる範囲でgroupにします。接続数の少ない組、合計sizeの小さい組、identifierの順に結合するため、決定論的です。容量判定は渡された`fits`だけで行います。1 partitionに収まるfileは分割せず、収まらないunitだけを細かくします。1行でも収まらなければ`unit-exceeds-budget`を返します。byte単位の切断や切り詰めはしません。`src/review/mece/partition-plan.ts`は、選択bindingのcapability manifestと既存の`assessSystemOneRequestBudget`から`fits`を作ります。partition stateとobligationのquestionのうち、budget寄与が最大のquestionで判定します。provider固有の分岐はありません。change監査ではdiffをpinned sourceとして全partitionへ含め、context fileだけを分割します。
+partitionの計画は2層に分けます。`src/audit/partition.ts`はprovider非依存のpure moduleです。sourceをpath順に並べ、file、top-level block（空行の後のインデントなし行）、物理行の順に分割単位を細かくします。渡された依存の組（affinity）は、まとめて1 partitionに収まる範囲でgroupにします。接続数の少ない組、合計sizeの小さい組、identifierの順に結合するため、決定論的です。容量判定は渡された`fits`だけで行います。1 partitionに収まるfileは分割せず、収まらないunitだけを細かくします。1行でも収まらなければ`unit-exceeds-budget`を返します。byte単位の切断や切り詰めはしません。`src/audit/mece/partition-plan.ts`は、選択bindingのcapability manifestと既存の`assessSystemOneRequestBudget`から`fits`を作ります。partition stateとobligationのquestionのうち、budget寄与が最大のquestionで判定します。provider固有の分岐はありません。change監査ではdiffをpinned sourceとして全partitionへ含め、context fileだけを分割します。
 
 被覆は次のように検証します。
 
@@ -91,7 +106,7 @@ evaluationは(obligation, partition)ごとに1件です。集約方法`max-over-
 
 partition-localな評価では、異なるpartitionにあるコード同士の関係をまとめて評価しません。これはruleが宣言した監査宇宙の範囲です。certificateの`evaluationScope: "partition-local"`がその範囲を示します。関係の評価が必要なruleは、relation scopeでdependency relationを宣言してください。
 
-この範囲を検証できるよう、`src/review/dependencies.ts`がsnapshot内のfile間の静的import依存を抽出します（`static-import-scan-v1`）。JSONC設定とpath aliasの解釈は`src/review/dependencies/path-aliases.ts`が担当し、snapshotに収録された設定本文だけを使います。対象は相対pathとroot `tsconfig.json`の`compilerOptions.paths`で、`extends`はたどりません。以前は設定の解析失敗を「aliasなし」と扱っていましたが、現在は不正なJSONCやalias設定を明示的な失敗として返し、provider送信前に監査を止めます。重複keyも拒否し、完全一致のaliasを長いspecifierへ誤適用しません。抽出は字句解析なので、文字列やcomment内のimport風の記述も依存に数えることがあります。package importは数えません。依存はpartitionのgroupingに使い、partition planの`dependencies`に全件を記録します。各依存には、両端のfileを同じpartitionが含むかどうか（`colocated`）と、分断数`splitCount`を付けます。`assertPartitionContent`は依存をsnapshotから再抽出し、`assertPartitionPlansIntegrity`は`colocated`をchunkから再計算します。依存の記録は分断を証明可能にするものです。分断された関係を評価したという証拠にはなりません。
+この範囲を検証できるよう、`src/audit/dependencies.ts`がsnapshot内のfile間の静的import依存を抽出します（`static-import-scan-v1`）。JSONC設定とpath aliasの解釈は`src/audit/dependencies/path-aliases.ts`が担当し、snapshotに収録された設定本文だけを使います。対象は相対pathとroot `tsconfig.json`の`compilerOptions.paths`で、`extends`はたどりません。以前は設定の解析失敗を「aliasなし」と扱っていましたが、現在は不正なJSONCやalias設定を明示的な失敗として返し、provider送信前に監査を止めます。重複keyも拒否し、完全一致のaliasを長いspecifierへ誤適用しません。抽出は字句解析なので、文字列やcomment内のimport風の記述も依存に数えることがあります。package importは数えません。依存はpartitionのgroupingに使い、partition planの`dependencies`に全件を記録します。各依存には、両端のfileを同じpartitionが含むかどうか（`colocated`）と、分断数`splitCount`を付けます。`assertPartitionContent`は依存をsnapshotから再抽出し、`assertPartitionPlansIntegrity`は`colocated`をchunkから再計算します。依存の記録は分断を証明可能にするものです。分断された関係を評価したという証拠にはなりません。
 
 `--details`の質問（派生rule）は親の組み込みruleの`contextPolicy`を継承し、候補の現在の行範囲を`contextAnchors`として持ちます。partitionに分けたcontextでは、anchorの行を含むpartitionにだけ割り当てます（`assignments`）。どのpartitionにもanchorがない場合は全partitionに割り当てます。削除行だけの候補や除外されたfileの候補がこれに当たります。anchorのないobligationは全partitionで質問します。割り当てはrule manifestのanchorとchunkの行範囲から再計算して検証します。評価の組と集約は、割り当てたpartitionだけを対象にします。
 
@@ -101,7 +116,7 @@ partition-localな評価では、異なるpartitionにあるコード同士の�
 
 ## MECEの正式定義
 
-MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。収集入口は`src/review/source.ts`です。同期の`collectReviewInput`を維持し、`runReview`は内部の`collectReviewInputAsync`で条件に合うworking treeの読み取り・UTF-8復号・hash生成を並列化します。stagedのblob一括取得、snapshotのclosing pass、certificate公開前後の同期検証は維持します。MECEの内部実装は`src/review/mece/`にあり、`source-manifest.ts`がsource manifest、`rule-manifest.ts`がrule/question定義、`obligations.ts`が義務と必須source、`plan.ts`がContextPlanとrequestの計画、`partition-plan.ts`がContextPlanの配送（whole-contextまたはsource partition）の計画と本文再検証、`plan-integrity.ts`が計画全体とrequestの再検証、`context-plan-integrity.ts`が個々のContextPlanのidentity・source/chunk coverage・capability検証、`partition-plan-integrity.ts`がpartition planの被覆と適用条件の検証を担当します。`evaluation.ts`と`evaluation-evidence.ts`が評価と証跡検証、`failure-report.ts`が未完了の証跡、`aggregation.ts`がpartition結果の集約、`certificate.ts`がcertificate生成と検証を担当します。provider非依存のpartition packingと被覆証明は`src/review/partition.ts`にあります。`src/review/mece.ts`は検証済みplanの作成入口と既存のnamed exportを維持します。抽出moduleは内部実装であり、package entrypointの公開APIは`src/index.ts`のままです。
+MECEは、各pipeline段階の期待集合と実際の証跡を独立に照合する契約です。後段のもっともらしいmodel answerで前段の欠落を補えません。収集入口は`src/adapters/source.ts`です。`src/adapters/source/audit-snapshot.ts`は完全snapshotと同期・非同期の再検証を提供します。同期の`collectReviewInput`を維持し、`runReview`は内部の`collectReviewInputAsync`で条件に合うworking treeの読み取り・UTF-8復号・hash生成を並列化します。stagedのblob一括取得、snapshotのclosing pass、certificate公開前後の同期検証は維持します。MECEの内部実装は`src/audit/mece/`にあり、`source-manifest.ts`がsource manifest、`rule-manifest.ts`がrule/question定義、`obligations.ts`が義務と必須source、`plan.ts`がContextPlanとrequestの計画、`partition-plan.ts`がContextPlanの配送（whole-contextまたはsource partition）の計画と本文再検証、`plan-integrity.ts`が計画全体とrequestの再検証、`context-plan-integrity.ts`が個々のContextPlanのidentity・source/chunk coverage・capability検証、`partition-plan-integrity.ts`がpartition planの被覆と適用条件の検証を担当します。`evaluation.ts`と`evaluation-evidence.ts`が評価と証跡検証、`failure-report.ts`が未完了の証跡、`aggregation.ts`がpartition結果の集約、`certificate.ts`がcertificate生成と検証を担当します。provider非依存のpartition packingと被覆証明は`src/audit/partition.ts`にあります。`src/audit/mece.ts`は検証済みplanの作成入口です。`src/review/mece.ts`と`src/review/audit.ts`は既存のnamed exportを維持します。抽出moduleは内部実装であり、package entrypointの公開APIは`src/index.ts`のままです。
 
 ### Audit universe
 

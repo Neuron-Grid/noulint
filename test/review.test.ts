@@ -1,16 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
 import { runReview } from "@/src/index.ts";
-import type { MeceCertificate } from "@/src/review/mece.ts";
+import type { ReviewOutput, ReviewReportLine } from "@/src/reporting/model.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
-import { collectReviewInput } from "@/src/review/source.ts";
-import type {
-    ReviewOutput,
-    ReviewReportLine,
-} from "@/src/type/review/report.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
 import { createClefTestTransport } from "@/test/clef-test-helpers.ts";
 import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";

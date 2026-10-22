@@ -1,16 +1,3 @@
-import { classify } from "../../src/review/analysis.ts";
-import { hashJson } from "../../src/review/audit.ts";
-import { DEFAULT_AUDIT_RULE_IDS } from "../../src/review/audit-rules.ts";
-import {
-    buildDetailWork,
-    DETAIL_FOCUS_POLICY,
-    plannedQuestions,
-} from "../../src/review/details/questions.ts";
-import { parseStrictJson } from "../../src/review/providers/strict-json.ts";
-import { PROJECT_QUESTIONS, QUESTIONS } from "../../src/review/rules.ts";
-import { buildReviewState } from "../../src/review/state.ts";
-import type { ReviewLocation } from "../../src/type/review/details.ts";
-import type { ReviewInput } from "../../src/type/review/source.ts";
 import {
     DATASET_SPLITS,
     type Dataset,
@@ -18,8 +5,24 @@ import {
     type LoadedSample,
     SAMPLE_LABELS,
     type SampleLabel,
-} from "./dataset.ts";
-import { predictionFor, type SampleEvaluation } from "./evaluate.ts";
+} from "@/scripts/prompt-quality/dataset.ts";
+import {
+    predictionFor,
+    type SampleEvaluation,
+} from "@/scripts/prompt-quality/evaluate.ts";
+import { DEFAULT_AUDIT_RULE_IDS } from "@/src/audit/audit-rules.ts";
+import { hashJson } from "@/src/audit/coverage.ts";
+import type { ReviewLocation } from "@/src/audit/details/model.ts";
+import {
+    buildDetailWork,
+    DETAIL_FOCUS_POLICY,
+    plannedQuestions,
+} from "@/src/audit/details/questions.ts";
+import type { ReviewInput } from "@/src/audit/input.ts";
+import { PROJECT_QUESTIONS, QUESTIONS } from "@/src/audit/rules.ts";
+import { buildReviewState } from "@/src/audit/state.ts";
+import { parseStrictJson } from "@/src/audit/strict-json.ts";
+import { classify } from "@/src/reporting/analysis.ts";
 
 /**
  * One JSONL line per evaluated sample, and the summary over a complete split.

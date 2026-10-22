@@ -1,8 +1,8 @@
 import { join } from "node:path";
 
-import type { DirectoryStats, GitRootDependencies } from "@/src/type/git.ts";
+import type { DirectoryStats, GitRootDependencies } from "@/src/git/model.ts";
 
-export type { GitRootDependencies } from "@/src/type/git.ts";
+export type { GitRootDependencies } from "@/src/git/model.ts";
 
 type PathStat = { exists: true; stats: DirectoryStats } | { exists: false };
 

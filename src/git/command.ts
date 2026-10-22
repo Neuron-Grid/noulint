@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 
-import type { GitRunner } from "@/src/type/git.ts";
+import type { GitRunner } from "@/src/git/model.ts";
 
-export type { GitRunner } from "@/src/type/git.ts";
+export type { GitRunner } from "@/src/git/model.ts";
 
 export const GIT_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 

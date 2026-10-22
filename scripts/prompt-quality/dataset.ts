@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve, sep } from "node:path";
-import { parseStrictJson } from "../../src/review/providers/strict-json.ts";
+import { parseStrictJson } from "@/src/audit/strict-json.ts";
 
 /**
  * The prompt-quality dataset: a language registry (`dataset.json`) and one

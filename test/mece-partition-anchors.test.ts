@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 
-import { hashJson } from "@/src/review/audit.ts";
+import { hashJson } from "@/src/audit/coverage.ts";
 import {
     createMeceCertificate,
     createMecePlan,
     verifyMeceCertificate,
-} from "@/src/review/mece.ts";
+} from "@/src/audit/mece.ts";
 import { binding, question } from "@/test/mece-test-helpers.ts";
 import {
     evaluateAll,
