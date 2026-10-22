@@ -9,7 +9,11 @@ import {
 } from "@/src/audit/partition.ts";
 import { createReviewRequest } from "@/src/review/client.ts";
 import { binding } from "@/test/mece-test-helpers.ts";
-import { projectInput, sourceText } from "@/test/partition-test-helpers.ts";
+import {
+    partitionedRules,
+    projectInput,
+    sourceText,
+} from "@/test/partition-test-helpers.ts";
 
 const TSCONFIG = `{
     // Comments and trailing commas are valid in tsconfig.json.
@@ -340,7 +344,7 @@ test("partition plans record which detected dependencies are split", () => {
         content: `${name === "a" ? 'import { e } from "./e.ts";\n' : ""}${name === "b" ? 'import { c } from "./c.ts";\nimport { d } from "./d.ts";\n' : ""}${sourceText(name, 32)}`,
     }));
     const input = projectInput(files);
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
     const partitionPlan = plan.partitionPlans[0];
     if (partitionPlan === undefined) throw new Error("Expected a plan.");
     const holding = (path: string) =>

@@ -34,13 +34,12 @@ Cloudflare uses CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and optional
 NOULINT_CLOUDFLARE_MODEL=clef|clef-flash (default clef). Do not combine it with
 NOULINT_API_URL or NOULINT_API_KEY. Clef requires --experimental-provider.
 All providers use the same snapshot, rule/question, obligation, context, evaluation,
-aggregation, and certificate checks. When a built-in rule's full context exceeds the
-selected model's budget, it is split before HTTP into deterministic line-aligned
-partitions that cover every source byte exactly once; the rule takes its highest
-partition result. Files linked by imports are grouped when they fit, and split
-dependencies are listed in the certificate. --details questions use the partitions
-holding their candidate lines. Contexts that still cannot fit return ERROR before
-HTTP. Sources are never truncated. Usage counters never prove input coverage.
+aggregation, and certificate checks. Built-in rules and their --details questions
+require the whole context in each evaluation. If it exceeds the selected binding's
+budget, the audit returns ERROR before HTTP and issues no success certificate.
+Only custom rules explicitly allowing source-partitions can use line-aligned
+partitioning; their certificates describe partition-local evaluation.
+Sources are never truncated. Usage counters never prove input coverage.
 Certificates separate model accuracy, audit completeness, and provider readiness.
 Environment files are not loaded automatically. No automatic provider fallback.
 Review targets resolve to a Git root containing a .git directory or file.

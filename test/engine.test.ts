@@ -14,6 +14,7 @@ import {
     createInput,
     binding as fixtureBinding,
 } from "@/test/mece-test-helpers.ts";
+import { multiFileProject } from "@/test/partition-test-helpers.ts";
 
 const reportedModelFor = (binding: SystemOneProviderModelBinding) =>
     binding.responseModel.match === "exact"
@@ -77,6 +78,39 @@ test("engine completes and certifies an audit with only the canonical provider p
         Object.values(result.answers).every(({ noul }) => noul === 0.1),
     ).toBe(true);
     expect(result.usage).toEqual({ input_tokens: 20, output_tokens: 2 });
+});
+
+test("an oversized default audit fails closed without sending partial context", async () => {
+    const binding: SystemOneProviderModelBinding =
+        structuredClone(fixtureBinding);
+    let calls = 0;
+    const provider = providerFor(binding, async () => {
+        calls += 1;
+        throw new Error("Provider must not receive incomplete context.");
+    });
+    const auditRequest = createAuditRequest({ binding, provider });
+    const failure = await auditRequest(multiFileProject(), {
+        partitioned: false,
+    }).then(
+        () => undefined,
+        (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(MeceExecutionError);
+    if (!(failure instanceof MeceExecutionError))
+        throw new Error("Expected an incomplete audit error.");
+    expect(calls).toBe(0);
+    expect(failure.report.failureCount).toBe(20);
+    expect(
+        failure.report.lifecycle.every(({ status }) => status === "ERROR"),
+    ).toBe(true);
+    expect(
+        failure.report.lifecycle.every(
+            ({ questionState }) => questionState === "generated-not-sent",
+        ),
+    ).toBe(true);
+    expect(failure.report.aggregation).toBe("not-issued");
+    expect(failure.report.certificate).toBe("not-issued");
 });
 
 test("engine stops after a provider failure and reports later requests as unsent", async () => {

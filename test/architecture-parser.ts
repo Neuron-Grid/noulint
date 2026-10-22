@@ -143,16 +143,28 @@ const processGlobalViolation = (name: string, property: string) => {
     return undefined;
 };
 
+const memberGlobalViolation = (
+    node: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+) => {
+    const property = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : ts.isStringLiteral(node.argumentExpression)
+          ? node.argumentExpression.text
+          : undefined;
+    if (property === undefined || !ts.isIdentifier(node.expression))
+        return undefined;
+    const name = node.expression.text;
+    if (name === "console") return "console";
+    if (name === "globalThis") return "globalThis property access";
+    return processGlobalViolation(name, property);
+};
+
 const globalViolationAt = (node: ts.Node) => {
     if (
-        ts.isPropertyAccessExpression(node) &&
-        ts.isIdentifier(node.expression)
-    ) {
-        const name = node.expression.text;
-        if (name === "console") return "console";
-        if (name === "globalThis") return "globalThis property access";
-        return processGlobalViolation(name, node.name.text);
-    }
+        ts.isPropertyAccessExpression(node) ||
+        ts.isElementAccessExpression(node)
+    )
+        return memberGlobalViolation(node);
     if (
         (ts.isCallExpression(node) || ts.isNewExpression(node)) &&
         ts.isIdentifier(node.expression) &&

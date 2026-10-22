@@ -6,10 +6,13 @@ import {
     bindingWithStateBudget,
     evaluateAll,
     multiFileProject,
+    partitionedRules,
 } from "@/test/partition-test-helpers.ts";
 
 const partitionedPlan = () =>
-    createMecePlan(multiFileProject(), bindingWithStateBudget(20_000));
+    createMecePlan(multiFileProject(), bindingWithStateBudget(20_000), {
+        rules: partitionedRules,
+    });
 
 test("aggregation takes the maximum over every planned partition answer", () => {
     const plan = partitionedPlan();

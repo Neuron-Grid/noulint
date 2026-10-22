@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
+import { builtinModules } from "node:module";
 import { dirname, relative, resolve } from "node:path";
 import {
     parseSourceFacts,
@@ -10,6 +11,9 @@ type Domain = { id: string; owns: string[]; talksTo: string[] };
 type DomainMap = { version: 1; domains: Domain[] };
 
 const root = resolve(import.meta.dir, "..");
+const nodeBuiltinModules = new Set(
+    builtinModules.map((module) => module.replace(/^node:/, "")),
+);
 
 const sourceFiles = (directory: string): string[] =>
     readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -161,9 +165,9 @@ const inspectModuleSpecifier = (
 };
 
 const isForbiddenIoModule = (specifier: string) =>
-    /^(node:|bun:)/.test(specifier) &&
-    specifier !== "node:crypto" &&
-    specifier !== "node:path/posix";
+    specifier.startsWith("bun:") ||
+    ((specifier.startsWith("node:") || nodeBuiltinModules.has(specifier)) &&
+        !["crypto", "path/posix"].includes(specifier.replace(/^node:/, "")));
 
 const inspectSourceFile = (
     file: string,
@@ -282,6 +286,12 @@ test.each([
             "audit imports forbidden I/O module node:fs (src/audit/inspection-fixture.ts)",
         ],
     },
+    {
+        text: 'import { spawn } from "child_process";',
+        errors: [
+            "audit imports forbidden I/O module child_process (src/audit/inspection-fixture.ts)",
+        ],
+    },
 ])(
     "source inspection uses supplied text without reading a file: %j",
     ({ text, errors }) => {
@@ -389,10 +399,10 @@ test("adapter dependencies can target engine ports but not engine internals", ()
 
 test("core boundary inspection rejects I/O and global access but permits deterministic hashing and path handling", () => {
     const forbidden = parseSource(
-        `import "node:fs"; console.log("x"); process?.env.KEY; fetch("/"); fetch?.("/"); new fetch("/"); globalThis.fetch("/");`,
+        `import "node:fs"; console.log("x"); console["log"]("x"); process?.env.KEY; process["cwd"](); process?.["env"].KEY; globalThis["fetch"]("/"); fetch("/"); fetch?.("/"); new fetch("/"); globalThis.fetch("/"); logger["log"]("x"); const text = "process.env";`,
     );
     const permitted = parseSource(
-        `import "node:crypto"; import "node:path/posix"; Buffer.byteLength("x");`,
+        `import "node:crypto"; import "node:path/posix"; import "crypto"; import "path/posix"; Buffer.byteLength("x");`,
     );
     expect(forbidden.modules).toEqual(["node:fs"]);
     expect(
@@ -403,8 +413,49 @@ test("core boundary inspection rejects I/O and global access but permits determi
         "console",
         "fetch",
         "globalThis property access",
+        "process.cwd",
         "process.env",
     ]);
     expect(forbiddenGlobals(permitted, "audit")).toEqual([]);
     expect(forbiddenGlobals(forbidden, "review")).toEqual([]);
+});
+
+test("core boundary detects forbidden globals accessed only by string-literal element access", () => {
+    const source = parseSource(
+        `process["env"]; console["log"]("x"); globalThis["fetch"]("/");`,
+    );
+    expect(
+        forbiddenGlobals(source, "audit").toSorted((a, b) =>
+            a.localeCompare(b),
+        ),
+    ).toEqual(["console", "globalThis property access", "process.env"]);
+});
+
+test("core boundary rejects bare Node builtins while preserving deterministic builtin exceptions", () => {
+    const forbidden = parseSource(
+        `import "fs"; import "fs/promises"; import "child_process";`,
+    );
+    const file = resolve(root, "src/audit/inspection-fixture.ts");
+    expect(
+        inspectSourceFile(
+            file,
+            [{ id: "audit", owns: ["src/audit"], talksTo: [] }],
+            new Set([file]),
+            forbidden,
+        ).errors,
+    ).toEqual([
+        "audit imports forbidden I/O module fs (src/audit/inspection-fixture.ts)",
+        "audit imports forbidden I/O module fs/promises (src/audit/inspection-fixture.ts)",
+        "audit imports forbidden I/O module child_process (src/audit/inspection-fixture.ts)",
+    ]);
+    const permitted = parseSource(`import "crypto"; import "path/posix";`);
+    expect(permitted.modules).toEqual(["crypto", "path/posix"]);
+    expect(
+        inspectSourceFile(
+            file,
+            [{ id: "audit", owns: ["src/audit"], talksTo: [] }],
+            new Set([file]),
+            permitted,
+        ).errors,
+    ).toEqual([]);
 });

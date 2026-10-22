@@ -28,6 +28,7 @@ import {
 import {
     evaluateAll,
     multiFileProject,
+    partitionedRules,
     projectInput,
 } from "@/test/partition-test-helpers.ts";
 
@@ -50,7 +51,13 @@ const fixture = (
     input = multiFileProject(),
     options?: Parameters<typeof createMecePlan>[2],
 ) => {
-    const plan = createMecePlan(input, binding, options);
+    const plan = createMecePlan(
+        input,
+        binding,
+        options ?? {
+            rules: partitionedRules,
+        },
+    );
     const evaluations = evaluateAll(plan, (questionId) =>
         questionId === "F01_SHARED_MUTABLE_STATE" ? 0.8 : 0.1,
     );
@@ -2159,13 +2166,17 @@ test.each([{ version: " ", expected: "failed" }] as const)(
 
 test("a certificate generated with a historical capability version verifies without the live registry", () => {
     const input = multiFileProject();
-    const plan = createMecePlan(input, {
-        ...binding,
-        capabilities: {
-            ...binding.capabilities,
-            capabilityVersion: "historical-capabilities-v0",
+    const plan = createMecePlan(
+        input,
+        {
+            ...binding,
+            capabilities: {
+                ...binding.capabilities,
+                capabilityVersion: "historical-capabilities-v0",
+            },
         },
-    });
+        { rules: partitionedRules },
+    );
     const certificate = createMeceCertificate(plan, evaluateAll(plan));
     const files = new Map(
         input.sourceContext.map(({ path, content }) => [

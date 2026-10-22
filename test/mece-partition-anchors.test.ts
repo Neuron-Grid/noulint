@@ -1,18 +1,48 @@
 import { expect, test } from "bun:test";
-
+import type { AuditRuleDefinition } from "@/src/audit/audit-rules.ts";
 import { hashJson } from "@/src/audit/coverage.ts";
 import {
     createMeceCertificate,
     createMecePlan,
     verifyMeceCertificate,
 } from "@/src/audit/mece.ts";
-import { binding, question } from "@/test/mece-test-helpers.ts";
+import { binding, customRule, question } from "@/test/mece-test-helpers.ts";
 import {
     evaluateAll,
     multiFileProject,
+    partitionedRules,
 } from "@/test/partition-test-helpers.ts";
 
 const DETAIL_POLICY = "Evaluate only the named candidate.";
+
+const anchoredRule = (
+    id: string,
+    parentRuleId: string,
+    contextAnchors?: AuditRuleDefinition["contextAnchors"],
+) => {
+    const parent = partitionedRules.find((rule) => rule.id === parentRuleId);
+    if (parent === undefined) throw new Error("Expected a parent rule.");
+    return {
+        ...parent,
+        id,
+        questionId: id,
+        ...(contextAnchors === undefined ? {} : { contextAnchors }),
+    };
+};
+
+const anchoredRules = [
+    anchoredRule("F01_SHARED_MUTABLE_STATE:c1", "F01_SHARED_MUTABLE_STATE", [
+        { path: "src/c.ts", startLine: 1, endLine: 5 },
+    ]),
+    anchoredRule("F01_SHARED_MUTABLE_STATE:c2", "F01_SHARED_MUTABLE_STATE", [
+        { path: "src/a.ts", startLine: 10, endLine: 20 },
+        { path: "src/e.ts", startLine: 1, endLine: 2 },
+    ]),
+    anchoredRule("F01_SHARED_MUTABLE_STATE:c3", "F01_SHARED_MUTABLE_STATE", [
+        { path: "src/deleted.ts", startLine: 1, endLine: 3 },
+    ]),
+    anchoredRule("F02_MUTATION_SCOPE:c4", "F02_MUTATION_SCOPE"),
+];
 
 const anchoredPlan = () =>
     createMecePlan(multiFileProject(), binding, {
@@ -28,18 +58,7 @@ const anchoredPlan = () =>
             ),
             "F02_MUTATION_SCOPE:c4": question("Is candidate c4 a violation?"),
         },
-        questionAnchors: {
-            "F01_SHARED_MUTABLE_STATE:c1": [
-                { path: "src/c.ts", startLine: 1, endLine: 5 },
-            ],
-            "F01_SHARED_MUTABLE_STATE:c2": [
-                { path: "src/a.ts", startLine: 10, endLine: 20 },
-                { path: "src/e.ts", startLine: 1, endLine: 2 },
-            ],
-            "F01_SHARED_MUTABLE_STATE:c3": [
-                { path: "src/deleted.ts", startLine: 1, endLine: 3 },
-            ],
-        },
+        rules: anchoredRules,
         detailFocusPolicy: DETAIL_POLICY,
     });
 
@@ -127,6 +146,29 @@ test("questions without a built-in parent keep the whole-context contract", () =
     expect(plan.requests.every(({ admitted }) => !admitted)).toBe(true);
 });
 
+test("built-in detail questions inherit whole-context version 2 without anchors", () => {
+    const plan = createMecePlan(multiFileProject(), binding, {
+        questions: { "F01_SHARED_MUTABLE_STATE:c1": question() },
+        questionAnchors: {
+            "F01_SHARED_MUTABLE_STATE:c1": [
+                { path: "src/a.ts", startLine: 1, endLine: 2 },
+            ],
+        },
+    });
+
+    expect(plan.ruleManifest.rules).toEqual([
+        expect.objectContaining({
+            id: "F01_SHARED_MUTABLE_STATE:c1",
+            version: 2,
+            origin: "derived",
+            contextPolicy: "whole-context",
+        }),
+    ]);
+    expect(plan.ruleManifest.rules[0]).not.toHaveProperty("contextAnchors");
+    expect(plan.partitionPlans[0]?.method).toBe("whole-context");
+    expect(plan.partitionPlans[0]?.admitted).toBe(false);
+});
+
 test("context anchors must be valid and name supplied derived questions", () => {
     const input = multiFileProject(1);
     const questions = { "F01_SHARED_MUTABLE_STATE:c1": question() };
@@ -139,6 +181,20 @@ test("context anchors must be valid and name supplied derived questions", () => 
                     { path: "src/a.ts", startLine: 5, endLine: 4 },
                 ],
             },
+        }),
+    ).toThrow(/invalid context anchors/);
+    expect(() =>
+        createMecePlan(input, binding, {
+            rules: [
+                {
+                    ...customRule("global", ["@target"]),
+                    contextPolicy: "source-partitions",
+                    contextAnchors: [
+                        { path: "src/a.ts", startLine: 5, endLine: 4 },
+                    ],
+                },
+            ],
+            questions: { "test-rule": question() },
         }),
     ).toThrow(/invalid context anchors/);
     expect(() =>

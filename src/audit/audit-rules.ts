@@ -52,7 +52,7 @@ export const DEFAULT_AUDIT_RULES = DEFAULT_AUDIT_RULE_IDS.map(
     (id) =>
         ({
             id,
-            version: 1,
+            version: 2,
             questionId: id,
             parentRuleId: id,
             scope: "global",
@@ -60,6 +60,6 @@ export const DEFAULT_AUDIT_RULES = DEFAULT_AUDIT_RULE_IDS.map(
             dependencyRelations: [],
             enabled: true,
             origin: "builtin",
-            contextPolicy: "source-partitions",
+            contextPolicy: "whole-context",
         }) as const satisfies AuditRuleDefinition,
 );

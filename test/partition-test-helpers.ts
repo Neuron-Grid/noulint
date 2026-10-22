@@ -1,3 +1,4 @@
+import { DEFAULT_AUDIT_RULES } from "@/src/audit/audit-rules.ts";
 import type { ReviewFileContext, ReviewInput } from "@/src/audit/input.ts";
 import {
     createMeceEvaluation,
@@ -13,6 +14,13 @@ import { reportedModelFor } from "@/test/system-one-model-helpers.ts";
 
 type Plan = ReturnType<typeof createMecePlan>;
 type PlannedRequest = Plan["requests"][number];
+
+/** Explicit local-evaluation rules for tests of partition mechanics. */
+export const partitionedRules = DEFAULT_AUDIT_RULES.map((rule) => ({
+    ...rule,
+    origin: "custom" as const,
+    contextPolicy: "source-partitions" as const,
+}));
 
 /** Deterministic TypeScript-like source with blank-line separated top-level blocks. */
 export const sourceText = (name: string, blocks: number, bodyLines = 6) => {

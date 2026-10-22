@@ -43,7 +43,8 @@ verify:
         - bun install --frozen-lockfile --cache-dir .cache/bun
     script:
         - bun --no-env-file run typecheck
-        - bun --no-env-file test --parallel --timeout 5000
+        - bun --no-env-file ./node_modules/@biomejs/biome/bin/biome ci .
+        - bun --no-env-file test --parallel --concurrent --timeout 5000
 
 release:validate:
     stage: verify

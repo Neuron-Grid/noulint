@@ -1,3 +1,4 @@
+import { DEFAULT_AUDIT_RULES } from "@/src/audit/audit-rules.ts";
 import { hash, hashJson } from "@/src/audit/coverage/value.ts";
 import type {
     ReviewDetailScope,
@@ -403,6 +404,9 @@ const detailAnswerMismatch = (
     response: DetailResponse,
     question: DetailCertificateQuestion,
 ) => {
+    const parentRuleVersion = DEFAULT_AUDIT_RULES.find(
+        ({ id }) => id === question.work.target.row.rule,
+    )?.version;
     const definition = certificate.questionDefinitions.find(
         ({ id }) => id === question.id,
     );
@@ -434,7 +438,7 @@ const detailAnswerMismatch = (
                 question: question.question,
             }) ||
         definition.parentRule.id !== question.work.target.row.rule ||
-        definition.parentRule.version !== 1 ||
+        definition.parentRule.version !== parentRuleVersion ||
         aggregated === undefined ||
         evaluations.length === 0 ||
         evaluatedProbabilities.length !== evaluations.length ||

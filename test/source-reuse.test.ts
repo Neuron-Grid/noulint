@@ -100,6 +100,8 @@ test.each(["changed", "restored", "unreadable", "malformed"])(
                                 '{"exclude":["tracked.ts"]}\n',
                             );
                             fs.writeFileSync(path, configuration);
+                            // Keep the ABA observable on filesystems with coarse timestamps.
+                            fs.utimesSync(path, 0, 0);
                             break;
                         default:
                             fs.writeFileSync(

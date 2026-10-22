@@ -5622,3 +5622,54 @@ Git ignoreや設定でroot `tsconfig.json`が外れると、alias経由の依存
 `SHA256SUMS`自体のSHA-256は`c5b58e63fd98bc1e7b0e56abead349b2a3f10fc09963437f49a954f44c77f658`である。スクリプトはrepository rootから`bun --no-env-file docs/evidence/2026-10-23-self-audit-exclusions/analyze-certificates.mjs`のように実行でき、providerへは送信しない。`docs/`へ移した後に`summarize.py`と各スクリプトを再実行し、`comparison.json`がbyte単位で一致し、ほかの出力もこの節の数値と一致することを確かめた。認証情報、Authorization header、providerのraw responseは保存していない。
 
 この節、README・設計文書への追記、証跡の保存は、独立検証と再計画の後に行った。このcertificateは追記前のツリーに対応する。評価prompt、しきい値、20 rule、provider設定、依存抽出の実装は変更していない。
+
+## 2026-10-23 組み込みruleのwhole-context保証
+
+### 以前の想定
+
+2026-10-11以降の設計ではbuilt-in ruleに`source-partitions`を許し、各partitionの回答を最大値で集約すれば監査を完了できるとしていた。独立検証でsource byteの被覆、partition・request・evaluationの対応、集約を確認できるため、証明書も完全性を示すと扱っていた。
+
+### 今回確認した根拠
+
+独立検証が示すbyte被覆と評価集合の完全性は、providerへ各partitionが送られたことと、保存された結果が計画に対応することまでである。異なるpartitionにある定義、呼出元、設定を同じ評価で比較した証拠にはならない。既定のS10を含む20 ruleは関係を問う場合があり、partitionごとの回答だけから必要な関係全体の評価を導けない。過去の証明書にも、partitionsをまたぐ依存が同時に評価されたことを示す証拠はない。
+
+### 現在の判断
+
+組み込み20 ruleは`whole-context`を要求する。rule definition versionは2へ更新し、10個のFunctional ruleと10個のSOLID rule、question ID、question definition version 1、instructions、criteriaは維持する。必須context全体が現在のbinding予算に収まらない場合はprovider requestを1件も送らず、全obligationを`ERROR`にし、成功certificateを発行しない。安全性を示すpartition-local証明がない状態を成功扱いしないためである。
+
+`source-partitions`は、明示的に選択したcustom rule向けに残す。この方式を使うcertificateが示すのはpartition-local評価であり、partitionをまたぐ関係の評価ではない。派生detail questionは親policyを継承し、rule definition version 2を使う。question anchorの型と内容を検証し、whole-contextの親ruleではpartition割当metadataをmanifestへ付けない。候補位置は質問文に含める。
+
+変更は既存の`contextPolicy`を組み込みruleへ適用し、契約を保証できない監査をfail-closedにする範囲に限る。2026-10-11の実API自己監査とそのcertificateは、当時のpartition-local契約についての履歴として残す。現在のwhole-context保証の根拠には使わない。
+
+同じレビューで、既存の型互換窓口から7つのnamed type exportが欠落している問題、architecture testがbare builtin importとelement accessによるglobal参照を検出しない問題、CI verifyにBiomeが含まれない問題も確認し、型export、AST guard、CI lintを修正した。CLI helpと関連文書も現行のcontext policyへ合わせた。
+
+### コンテナでの回帰検証
+
+機密ファイルと実際のGit metadataを含めない作業ツリーのsnapshotを作り、コンテナで検証した。sourceと依存パッケージはread-onlyでmountし、一時領域だけを書込み可能にした。外部networkを無効にし、空の環境から必要な変数だけを渡した。Bunは1.4.2、TypeScriptは7.0.2、Biomeは2.5.14を使用した。
+
+| 検証 | 結果 |
+| --- | --- |
+| `bun --no-env-file test --parallel --concurrent` | 61ファイル、915成功、5 skip、0失敗、4,486 assertion。skipはWindows / PowerShell専用の5件 |
+| `bun --no-env-file ./node_modules/typescript/bin/tsc --noEmit` | 成功。既存の型互換窓口から7型をimportするfixtureも対象 |
+| `bun --no-env-file ./node_modules/@biomejs/biome/bin/biome ci .` | 363ファイル、成功 |
+| `bun --no-env-file scripts/build.ts` | Linux arm64のbuild成功。生成バイナリの`--version`と`--help`も成功 |
+
+初回の全テストでは、一時領域の実行権限がないためmock scriptを起動できなかった。一時領域に実行を許可して解消した。また、既存の設定復元テストは、同一inodeへの変更と復元がfilesystemの同じtimestamp刻みに収まると不安定だった。元のbytesへ戻した後にmtimeを明示的に変え、metadata差を確実に観測できるfixtureへ修正した。snapshotの本番処理や、観測できない任意のABAに対する保証は変更していない。
+
+### 自己監査の実行と証跡照合
+
+production CLI経路を使って、このsnapshotのproject監査を実行した。実際の認証情報は渡さず、外部networkも無効にした。実APIに対するconformance検証ではない。CLIはbudget admissionでexit 2となり、成功certificateを発行しなかった。同じsnapshotから別途再計画し、失敗証跡のplan・snapshot・rule manifest・question manifestのhashと、obligationの集合を照合した。
+
+| 段階 | 確認した状態 |
+| --- | --- |
+| Source | 275ファイル、1,912,895 bytes。再計画のsnapshot hashが失敗証跡と一致 |
+| Rule / Question | 20 rule（definition version 2）、20 question（definition version 1）。各manifest hashが一致 |
+| AuditObligation / ContextPlan | 各20件。計画と失敗証跡の集合が一致。各contextのbyte被覆は完全で、missing sourceは0件 |
+| Provider Evaluation | 全文contextの計画requestは20件、許可は0件。provider試行・回答は0件。全20件が`ERROR`・`generated-not-sent` |
+| Aggregation / Certificate | いずれも`not-issued`。certificate fileも存在しない |
+
+再現したplan hashは`564b919ca69c9d2fc81c72deb98d106fa3044bb99d3397f87c2699098bf2ec38`、snapshot hashは`c3221f63b2b6a751976da94f8042065e8562493233241c0393194b837a8b2164`だった。これは同一snapshotでの照合であり、filesystem identityが変わる別snapshotとのhash一致を求めるものではない。
+
+Noulint自身の全文は現在のJev binding予算に収まらず、自己監査の判定は`ERROR`である。これは必要なcontextを評価できない場合のfail-closed動作を確認した結果であり、監査成功や実API検証の代わりにはしない。budget、prompt、source除外は変更していない。Noulint coreのproduction readinessは未承認のままで、provider readinessも更新していない。
+
+検証log、隔離実行runner、自己監査の照合scriptは`/private/tmp/noulint-fixes-20261023/container-validation-agent/`に保存した。最終結果は`logs/full-final.log`、`logs/typecheck-final.log`、`logs/biome-final.log`、`logs/build-exec.log`、`logs/self-audit-verified.log`にある。

@@ -2,9 +2,9 @@
 
 コードの現在の配置と依存境界は[provider設計](decision-providers.md)を参照してください。日付付きの記録にある`src/review/`の内部パスは、その測定時点の配置です。監査ロジックは`src/audit/`、実行は`src/engine/`、外部I/Oは`src/adapters/`と`src/git/`、表示は`src/reporting/`が所有します。
 
-この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-11。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。2026-10-10のself-auditはJevのadmission budgetでfail-closedしました。2026-10-11に決定論的なcontext partitionを導入し、self-auditはexit 0で、verifiedなcertificateを公開して完了しました。readinessは変更しておらず、Noulint coreのproduction readinessは未承認です。
+この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-23。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。built-in ruleのcontext policyは`whole-context`です。必要な全文が選択bindingの予算を超える場合、全provider送信を止め、全obligationを`ERROR`にしてcertificateを発行しません。`source-partitions`は明示的に選んだcustom ruleに限ります。旧partition self-auditのcertificateは、当時のpartition-local契約だけを証明し、現行のwhole-context保証には使えません。2026-10-10・11の実行結果は日付付きの履歴です。
 
-現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。暗黙のsource partition fallbackやprovider fallbackで完全性不足を隠しません。2026-10-11からは、`source-partitions` ruleのcontextが予算を超える場合に限り、HTTP前に決定論的なcontext partitionを計画します。被覆と集約はcertificateで証明します（[2026-10-11記録](#2026-10-11-deterministic-context-partitions)）。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は現在の要件ではありません。
+現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。built-in 20 ruleのdefinition versionは2で、question IDとquestion definition version 1、instructions、criteriaは変更していません。partition-localの証明がないため、built-in ruleは`whole-context`を要求します。`source-partitions`の分割と最大値集約は明示的に選んだcustom ruleだけに適用します。provider送信とregression検証の実行結果は、確認後に研究記録へ追記します。
 
 下の初期工程と日付別記録は、その時点の計画・実装・実測を保存した履歴です。古い`jev-latest`、partition、Clef calibration、実API結果の記述を現行仕様へ適用しないでください。現行のpending項目は本書末尾を参照してください。
 
@@ -15,8 +15,8 @@
 | P0 | Capabilityとadmission予算 | なし | Catalogのローカル上限を実装。限定adapter API evidenceを記録。Hosted service limitの保証はない |
 | P1 | Canonical System One境界 | なし | provider、model、binding、strict response validationを実装。current regression suiteは435 passed、5 skipped、0 failed |
 | P2 | Provider adapter | P0、P1 | Jev `1.13.0`とClef/Clef-flash bindingを実装。Clefはopt-in。通常経路に校正probeなし。限定API conformanceを記録。full audit evidenceはpending |
-| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。暗黙のsource partition fallbackなし。2026-10-11にHTTP前の決定論的context partitionとmax-over-partitions集約を追加 |
-| P4 | 検証と文書 | P3 | regression test、typecheck、build、lintは成功。2026-10-10のself-auditはJev予算でfail-closed。2026-10-11のpartition導入後はexit 0でverified certificateを発行。Jevは利用者の判断で`self-audited`へ昇格。core production readinessは未承認 |
+| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。built-in ruleは全contextを要求し、予算超過時は全送信を止めてERRORにする。明示的なcustom `source-partitions` policyだけがpartitionを使う |
+| P4 | 検証と文書 | P3 | R01〜R04の修正を反映。対象回帰、型互換、Biome/CI、self-auditの検証結果は未記録であり、完了後に本書末尾へ追加する |
 
 ```mermaid
 flowchart TD
@@ -488,11 +488,11 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 | partition間の関係 | 当時の旧CLIはpartitionを使っていた。2026-10-10のMECE経路はsource partitionを使わなかった。2026-10-11からは、HTTP前に計画したcontext partitionを`source-partitions` ruleに限り使う。partition間の関係はまとめて評価しない。 |
 | CLI usage表示 | 当時のCLIでevaluation、integrity/conformance、totalを分けて表示した。これらのrequest値は請求額ではない。 |
 
-## Current implementation status (2026-10-10)
+## Historical implementation status (2026-10-10)
 
 この節は2026-10-10時点の状態です。context partition導入後の状態と検証は[2026-10-11記録](#2026-10-11-deterministic-context-partitions)を参照してください。
 
-現行コードはprovider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使います。TypeSafeの既定modelは`jev-1.13.0`で、eligibilityは`baseline`、manifest validationは`verified-adapter`です。certificate readinessはfull self-auditが必要なため`pending-evidence`のままで、production-readyではありません。ClefとClef-flashは`experimental-opt-in`で、CLIでは`--experimental-provider`が必要です。
+当時のコードはprovider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使っていました。TypeSafeの既定modelは`jev-1.13.0`で、eligibilityは`baseline`、manifest validationは`verified-adapter`でした。certificate readinessはfull self-auditが必要なため`pending-evidence`で、production-readyではありませんでした。ClefとClef-flashは`experimental-opt-in`で、CLIでは`--experimental-provider`が必要でした。
 
 監査計画はsource snapshot、ruleとquestionのmanifest、AuditObligation、ContextPlan、provider request、evaluation、aggregation、certificateを結びます。既定の20 ruleはglobal scopeで、project全体またはdiff全体を必要とします。custom ruleはfileまたはrelation scopeを宣言できます。ContextPlanはrequired source、dependency relation、全byte範囲とcontent hashを固定します。question batchを分ける場合もsource contextは縮小しません。予算を超えたrequest、欠落source、snapshot mutation、responseやobligation集合の不一致は送信前または集約時にERRORとなり、source partitionやprovider fallbackで成功扱いしません。
 

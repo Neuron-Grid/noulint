@@ -81,7 +81,7 @@ const derivedRulesFor = (
             const contextAnchors = anchors[id];
             return {
                 id,
-                version: 1,
+                version: parent?.version ?? 1,
                 questionId: id,
                 parentRuleId: parent?.id ?? id,
                 scope: "global",
@@ -92,7 +92,9 @@ const derivedRulesFor = (
                 ...(parent === undefined
                     ? {}
                     : { contextPolicy: contextPolicyFor(parent) }),
-                ...(contextAnchors === undefined
+                ...(contextAnchors === undefined ||
+                (parent !== undefined &&
+                    contextPolicyFor(parent) !== "source-partitions")
                     ? {}
                     : { contextAnchors: sortAnchors(contextAnchors) }),
             } satisfies AuditRuleDefinition;
@@ -278,6 +280,15 @@ const assertAnchorsNameSuppliedQuestions = (options: CreateMecePlanOptions) => {
     ) {
         throw new Error(
             "MECE question anchors must name supplied derived questions.",
+        );
+    }
+    if (
+        Object.values(options.questionAnchors ?? {}).some(
+            (anchors) => anchors.length === 0 || !anchors.every(isValidAnchor),
+        )
+    ) {
+        throw new Error(
+            "MECE derived questions declare invalid context anchors.",
         );
     }
 };

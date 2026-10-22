@@ -25,6 +25,7 @@ import {
     bindingWithStateBudget,
     evaluateAll,
     multiFileProject,
+    partitionedRules,
     partitionIndexOf,
     projectInput,
     sourceText,
@@ -102,9 +103,9 @@ test("a context that fits keeps the original single whole-context request", () =
     ).toMatchObject({ probability: 0.8, status: "WARN", partitionCount: 1 });
 });
 
-test("an oversized built-in context is planned as partitions that cover every byte once", () => {
+test("an oversized partition-enabled context covers every byte once", () => {
     const input = multiFileProject();
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
     const partitionPlan = onlyPartitionPlan(plan);
 
     expect(
@@ -160,7 +161,7 @@ test("an oversized built-in context is planned as partitions that cover every by
 test("a file larger than one partition is segmented with explicit line ranges", () => {
     const content = sourceText("large", 120);
     const input = projectInput([{ path: "src/large.ts", content }]);
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
     const partitionPlan = onlyPartitionPlan(plan);
     const lines = content.split("\n");
 
@@ -199,6 +200,7 @@ test("partitioning starts exactly at the selected binding's state-plus-question 
     const unpartitioned = createMecePlan(
         input,
         bindingWithStateBudget(10_000_000),
+        { rules: partitionedRules },
     );
     const exact = Math.max(
         ...unpartitioned.contextPlans.map(
@@ -208,8 +210,16 @@ test("partitioning starts exactly at the selected binding's state-plus-question 
     const longest = unpartitioned.contextPlans
         .filter(({ budget }) => budget.statePlusLongestQuestionBytes === exact)
         .map(({ obligationId }) => obligationId);
-    const atLimit = createMecePlan(input, bindingWithStateBudget(exact));
-    const belowLimit = createMecePlan(input, bindingWithStateBudget(exact - 1));
+    const atLimit = createMecePlan(input, bindingWithStateBudget(exact), {
+        rules: partitionedRules,
+    });
+    const belowLimit = createMecePlan(
+        input,
+        bindingWithStateBudget(exact - 1),
+        {
+            rules: partitionedRules,
+        },
+    );
 
     expect(onlyPartitionPlan(atLimit).method).toBe("whole-context");
     expect(atLimit.requests.every(({ admitted }) => admitted)).toBe(true);
@@ -242,9 +252,11 @@ test("partition plans are deterministic and independent of input file order", ()
             content,
         })),
     );
-    const first = createMecePlan(input, binding);
-    const second = createMecePlan(input, binding);
-    const shuffled = createMecePlan(reordered, binding);
+    const first = createMecePlan(input, binding, { rules: partitionedRules });
+    const second = createMecePlan(input, binding, { rules: partitionedRules });
+    const shuffled = createMecePlan(reordered, binding, {
+        rules: partitionedRules,
+    });
 
     expect(second.planHash).toBe(first.planHash);
     expect(hashJson(second.partitionPlans)).toBe(
@@ -322,7 +334,7 @@ test("an unsplittable line fails closed before HTTP with an explicit reason", ()
         { path: "src/a.ts", content: sourceText("a", 10) },
         { path: "src/minified.js", content: `${"x".repeat(30_000)}\n` },
     ]);
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
     const partitionPlan = onlyPartitionPlan(plan);
 
     expect(partitionPlan.method).toBe("whole-context");
@@ -389,7 +401,7 @@ test("change reviews pin the complete diff in every partition", () => {
             truncated: false,
         })),
     );
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
     const partitionPlan = onlyPartitionPlan(plan);
 
     expect(partitionPlan.method).toBe("source-unit-packing");
@@ -411,7 +423,7 @@ test("change reviews pin the complete diff in every partition", () => {
 
 test("partition content is re-derived from the snapshot and rejects mutated sources", () => {
     const input = multiFileProject();
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
     const mutated = projectInput(
         input.sourceContext.map(({ path, content }) => ({
             path,
@@ -546,7 +558,7 @@ test("partition content rejects non-integer and out-of-bounds byte ranges", () =
 
 test("aggregation takes the maximum partition answer without promoting uncertainty", () => {
     const input = multiFileProject();
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
     const evaluations = evaluateAll(plan, (questionId, request) => {
         const index = partitionIndexOf(plan, request);
         if (questionId === "F01_SHARED_MUTABLE_STATE")
@@ -578,7 +590,9 @@ test("aggregation takes the maximum partition answer without promoting uncertain
 });
 
 test("a failed, missing, or duplicate partition evaluation blocks aggregation", () => {
-    const plan = createMecePlan(multiFileProject(), binding);
+    const plan = createMecePlan(multiFileProject(), binding, {
+        rules: partitionedRules,
+    });
     const [firstRequest, secondRequest] = plan.requests;
     if (firstRequest === undefined || secondRequest === undefined)
         throw new Error("Expected partition requests.");
@@ -709,7 +723,7 @@ const expectCertificateBindingsAndTamperingRejected = (
 
 test("the certificate alone proves full source coverage for each partition plan", () => {
     const input = multiFileProject();
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
     const certificate = createMeceCertificate(plan, evaluateAll(plan));
     const contents = new Map(
         input.sourceContext.map(({ path, content }) => [
