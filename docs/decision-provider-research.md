@@ -5555,3 +5555,70 @@ S10の文脈の限界を、計34,179 bytesの2ファイルで再現した。poli
 前回のS10の最大値を決めたsrc/audit/capabilities.ts、src/audit/system-one-usage.ts、src/review/capabilities.tsも確認した。予算判定とadapterが同じwire serializerを使う構造は、計測したbodyと送信bodyを一致させる設計だった。engineはSystemOneProvider portを使い、テストではfake providerを注入している。この範囲から具体的な依存性逆転違反を確定できず、UNCERTAINを減らすための抽象化は加えていない。
 
 証跡は/private/tmp/noulint-s10-context-evidence-20261022.bqzx6v8g/に保存した。probe.ts・fixture-input.json・local-plan.json・joint-plan.json・probe.jsonが2ファイルの再現、repository-probe.ts・repository-probe.json・repository-failure-report.jsonが現在入力での実行制御を記録する。最初のrepository probeには集計用フィールドの指定誤りがあり、repository-probe-initial-error.logへ残した。修正後の再実行は成功した。いずれもネットワークを使わない契約検証であり、新たな実API自己監査ではない。今回のリポジトリ変更は文書のみで、評価prompt・しきい値・20 rule・既定context policyは変更していない。
+
+## 2026-10-23 文書とツール設定のself-audit除外
+
+### 除外したpathと理由
+
+`.noulint.json`の`exclude`に`README.md`、`README-ja.md`、`LICENSE`、`.gitlab-ci.yml`、`.gitignore`、`biome.json`、`.agent/`を加えた。既定の20 ruleはどれも`scope: "global"`・`requiredSources: ["@target"]`で、プログラムの設計を問う。今回のpathは文書、ライセンス、CIとツールの設定、agent向けのdomain mapで、ruleが評価する対象ではない。それでも変更前の入力の約6%（119,533 bytes）を占め、計画上8 request分になっていた。除外の目的は送信量と費用を減らすことで、指摘を消すためではない。前回の実API自己監査（certificate `ef2aa02d…`、285 source）で20義務のdecisive partitionを調べ、今回のpathがどれにも含まれないことを確認した。
+
+`tsconfig.json`と`package.json`は監査対象に残した。依存抽出は、snapshotに収録されたroot `tsconfig.json`から`compilerOptions.paths`を読む。これを除外すると設定なしとして扱われ、エラーにならないまま、このリポジトリの検出依存は1,053件から0件になる。partitionの詰め順は依存グループに従うので、関係するfileを同じpartitionに入れる手がかりも失う。`package.json`は`src/cli/cli.ts`と`test/cli.test.ts`がimportしており、除外すると依存が2件減る。どちらの数もprovider呼出しなしで計算した。`.noulint.json`自体（188 bytes）は従来どおりsourceに含まれる。
+
+Git ignoreや設定でroot `tsconfig.json`が外れると、alias経由の依存がエラーなしに検出されなくなる。これはこのリポジトリに限らず起こるので、README両言語と設計文書に追記した。fail closedにするかどうかは別に検討する。
+
+`src/`・`scripts/`・`test/`だけを許可する方式は採らなかった。設定は`exclude`だけを受け付けるので、後から追加したpathは既定で監査対象になる。除外したpathは1件ずつ`reason: "configured"`と設定のpointerつきでsnapshotに記録される。
+
+### 変更前後の計画
+
+実際のJev bindingと既定の20 ruleで、provider呼出しなしに計画を作った。変更前のsourceとrequestは前節の測定で、検出依存は除外したfileを戻して計算した。
+
+| 項目 | 変更前 | 変更後 |
+| --- | --- | --- |
+| source | 281 files、2,023,976 bytes | 274 files、1,904,568 bytes |
+| request | 136（すべて許可） | 128（すべて許可） |
+| 検出依存 | 1,053 | 1,053（833件がpartitionをまたぐ） |
+
+### 実API自己監査
+
+変更後のツリー（HEAD `a2856a6`に`.noulint.json`の差分を加えたもの）で、production CLIをJevの実APIに対して実行した。実行は2026-10-22 16:09:22〜16:10:42 UTC（日本時間10月23日）で、CLIはexit 0だった。直後の独立検証と再計画は`verified`、`planHash reproduced`だった。
+
+| 項目 | 値 |
+| --- | --- |
+| 判定 | PASS 3、UNCERTAIN 16、WARN 1、BLOCK 0、ERROR 0。WARNは`S02_FUNCTION_RESPONSIBILITY`の0.73 |
+| provider / model | TypeSafe / `jev-latest`。全evaluationの報告modelは`jev-1.14.0` |
+| 監査完全性 | 20 rule・question・obligation・ContextPlan、1 partition plan、128 partition、128 request、2,560 answered evaluation、20 aggregation result。planned、ContextPlan、evaluated、aggregated、aggregation結果、certificate状態の集合は一致し、欠落・未知・重複は0件 |
+| usage | 128 attemptすべてHTTP 200。retry・失敗・usage不明は0件。input 956,920 / output 61,056 tokens |
+| 依存 | 1,053件のうち833件がpartitionをまたぐ |
+| hash | certificate `f99759f51dd65772bb72414ea15f2d29b94970ac34d94e961b5b9f5eb18d954e`、plan `ca7b2ecd814a6251bc0d2c99debdc7090ac8a323fe7899a16122b63ea0490a0e`、snapshot `c5b57a32529056b2821cfc194d8ae67cf371a8a31c8bc174c9022066443fae9e` |
+
+前回の実API自己監査は183 request、input 1,529,237 / output 87,291 tokensだった。今回の128 requestのうち127件は前回とrequest hashが同じで、input tokensも同じ949,073だった。前回だけにあった56 requestの内訳は次のとおり。
+
+- `docs/`だけを含む47件（input 503,447 tokens）。`docs/`の除外は今回より前の変更である。
+- `README.md`・`README-ja.md`・`LICENSE`だけを含む6件（52,302 tokens）。今回の除外に直接対応する。
+- `docs/`とCI・ツール設定・domain mapが混ざった2件（16,661 tokens）。CI・ツール設定とdomain mapだけの削減量は測っていない。
+- `package.json`と`src/cli/cli.ts`・`test/cli.test.ts`を含む1件（7,754 tokens）。今回は同じpartitionに`.noulint.json`が入り、別のrequest（7,847 tokens）になった。
+
+判定の数は前回と同じだった。同じrequest hashの2,540回答のうち1,682件で確率が変わり（最大0.09）、判定区分はPASSからUNCERTAINへ23件、UNCERTAINからPASSへ31件変わった。同じrequestでもこの程度は揺れるので、ruleごとの確率の差を今回の除外の効果とはみなさない。S04は0.45から0.38になったが、前回のdecisive partitionには先に除外した`docs/decision-provider-research.md`が含まれていた。今回は、`src/`・`scripts/`・`test/`以外のfileを含むdecisive partitionはない。
+
+### 検証と証跡
+
+型チェック、Biome（362 files）、全テスト（909成功・5 skip・0失敗、61ファイル、4,501 assertion）、macOS arm64 buildが成功した。テストは`bun --no-env-file test --parallel --concurrent`で実行した。
+
+証跡は`docs/evidence/2026-10-23-self-audit-exclusions/`に保存した。`docs/*`はGit ignoreの対象なので、このdirectoryはリポジトリに含まれないローカル成果物である。`.noulint.json`の`docs/`除外により、自己監査の対象にもならない。
+
+| file | 内容 |
+| --- | --- |
+| `self-certificate.json`、`self-verify.json`、`self-verify.log`、`self-audit.log` | 実API自己監査のcertificate、独立検証と再計画の結果、CLI出力 |
+| `base-commit.txt`、`current-changes.patch`、`started-at.txt`、`finished-at.txt` | 監査時のHEAD、作業ツリーの差分（`.noulint.json`）、開始・終了時刻（UTC） |
+| `baseline-certificate.json` | 比較に使った前回の実API自己監査のcertificate（`ef2aa02d…`）。`/private/tmp/noulint-dependency-evidence-20261022.xbb05g6z/self-certificate.json`から複製した |
+| `summarize.py`、`comparison.json` | 前回の証跡の集計スクリプトと、その前後集計（MECE各段の集合、回答、usage、decisive source） |
+| `analyze-certificates.mjs`、`analysis.json` | request hashの重なり、前回だけにあったrequestの分類とtokens、同じrequestでの回答の揺れ、decisive partitionのpath |
+| `plan-stats.mjs`、`plan-after.json` | provider呼出しなしの変更後の計画と、`tsconfig.json`を除いた場合の依存数 |
+| `excluded-edges.mjs`、`excluded-edges.json` | 除外したfileと`package.json`が持つ依存の計算 |
+| `plan-package-excluded.json` | `package.json`も除外していた時点の計画。`plan-stats.mjs`と同じ処理のTypeScript版で作った |
+| `validation/` | 型チェック、Biome、全テスト、buildのlog |
+| `SHA256SUMS` | 上記fileのSHA-256 |
+
+`SHA256SUMS`自体のSHA-256は`c5b58e63fd98bc1e7b0e56abead349b2a3f10fc09963437f49a954f44c77f658`である。スクリプトはrepository rootから`bun --no-env-file docs/evidence/2026-10-23-self-audit-exclusions/analyze-certificates.mjs`のように実行でき、providerへは送信しない。`docs/`へ移した後に`summarize.py`と各スクリプトを再実行し、`comparison.json`がbyte単位で一致し、ほかの出力もこの節の数値と一致することを確かめた。認証情報、Authorization header、providerのraw responseは保存していない。
+
+この節、README・設計文書への追記、証跡の保存は、独立検証と再計画の後に行った。このcertificateは追記前のツリーに対応する。評価prompt、しきい値、20 rule、provider設定、依存抽出の実装は変更していない。
