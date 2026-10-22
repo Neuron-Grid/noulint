@@ -154,6 +154,40 @@ const rehashRequestRecords = (certificate: MeceCertificate) => {
     });
 };
 
+const rehashQuestionManifest = (
+    certificate: MeceCertificate,
+    questionDefinitions: MeceCertificate["questionDefinitions"],
+) => {
+    const questionManifestHash = hashJson(questionDefinitions);
+    const hashes = new Map(
+        questionDefinitions.map(({ id, hash }) => [id, hash]),
+    );
+    return rehashRequestRecords({
+        ...certificate,
+        questionDefinitions,
+        questionManifestHash,
+        integrity: { ...certificate.integrity, questionManifestHash },
+        planId: `mece:${hashJson({
+            snapshotHash: certificate.snapshotHash,
+            ruleManifestHash: certificate.ruleManifestHash,
+            questionManifestHash,
+        })}`,
+        evaluations: certificate.evaluations.map((evaluation) => {
+            if (evaluation.questionState !== "answered")
+                throw new Error("Expected an answered evaluation.");
+            return {
+                ...evaluation,
+                evidence: {
+                    ...evaluation.evidence,
+                    questionHash:
+                        hashes.get(evaluation.questionId) ??
+                        evaluation.evidence.questionHash,
+                },
+            };
+        }),
+    });
+};
+
 /** Rebinds rule metadata so stale hashes cannot conceal a rule classification defect. */
 const rehashRuleManifest = (
     certificate: MeceCertificate,
@@ -379,6 +413,26 @@ test("an untouched checkout verifies independently of the audit core", () => {
         ],
     });
 });
+
+test.each([{ version: 2 }, { kind: "other-format" }])(
+    "unsupported bundle formats fail after rehashing: %j",
+    (change) => {
+        const { certificate, files } = fixture();
+        const { bundleHash: _hash, ...body } = {
+            ...bundleOf([certificate]),
+            ...change,
+        };
+        expect(
+            verifyCertificateBundle(
+                { ...body, bundleHash: hashJson(body) },
+                readerFor(files),
+            ),
+        ).toEqual({
+            status: "failed",
+            issues: ["bundle shape is invalid"],
+        });
+    },
+);
 
 test("rule manifest hashes are independently rederived and bound", () => {
     const { certificate, files } = fixture();
@@ -966,6 +1020,76 @@ test("a rehashed question manifest remains bound to the plan identity", () => {
     });
 });
 
+test.each([
+    { id: "unknown-parent-rule", version: 1 },
+    { id: "test-rule", version: 2 },
+])("rehashed question lineage %j must match its enabled rule", (parentRule) => {
+    const { certificate, files } = fixture(
+        undefined,
+        multiFileProject(),
+        customOptions(),
+    );
+    const questionDefinitions = certificate.questionDefinitions.map(
+        (definition) => ({
+            ...definition,
+            parentRule,
+        }),
+    );
+    const forged = rehashQuestionManifest(certificate, questionDefinitions);
+    expect(
+        verifyCertificateBundle(bundleOf([forged]), readerFor(files)),
+    ).toEqual({
+        status: "failed",
+        issues: ["question test-rule parent rule binding differs"],
+    });
+});
+
+test("unsupported question versions fail after question evidence is rehashed", () => {
+    const options = customOptions();
+    const { certificate, files } = fixture(
+        undefined,
+        multiFileProject(),
+        options,
+    );
+    const questionDefinitions = certificate.questionDefinitions.map(
+        (definition) => ({
+            ...definition,
+            version: 7,
+            hash: hashJson({
+                id: definition.id,
+                version: 7,
+                question: options.questions[definition.id],
+            }),
+        }),
+    );
+    const forged = rehashQuestionManifest(certificate, questionDefinitions);
+    expect(
+        verifyCertificateBundle(bundleOf([forged]), readerFor(files)),
+    ).toEqual({
+        status: "failed",
+        issues: ["question test-rule version is unsupported"],
+    });
+});
+
+test("derived questions bind the parent rule version without requiring a parent manifest entry", () => {
+    const rule = { ...customRule(), parentRuleId: "parent-rule", version: 7 };
+    const { certificate, files } = fixture(
+        undefined,
+        multiFileProject(),
+        customOptions(rule),
+    );
+    expect(certificate.questionDefinitions).toMatchObject([
+        {
+            id: "test-rule",
+            version: 1,
+            parentRule: { id: "parent-rule", version: 7 },
+        },
+    ]);
+    expect(
+        verifyCertificateBundle(bundleOf([certificate]), readerFor(files)),
+    ).toMatchObject({ status: "verified" });
+});
+
 test("disabled rules need no question definition in a custom file-scope audit", () => {
     const options = customOptions();
     const { certificate, files } = fixture(undefined, multiFileProject(), {
@@ -1182,6 +1306,55 @@ test.each([1, 5])(
         });
     },
 );
+
+test("partition identity remains bound after every reference is renamed", () => {
+    const { certificate, files } = fixture(
+        undefined,
+        multiFileProject(1),
+        customOptions(),
+    );
+    const [plan] = certificate.partitionPlans;
+    if (plan === undefined) throw new Error("Expected a partition plan.");
+    expect(plan.partitions).toHaveLength(1);
+    const renamed = `partition:${"0".repeat(64)}`;
+    const requests = certificate.requests.map((request) => ({
+        ...request,
+        partitionId: renamed,
+    }));
+    const evaluations = certificate.evaluations.map((evaluation) => ({
+        ...evaluation,
+        partitionId: renamed,
+    }));
+    const results = certificate.aggregation.results.map((result) => ({
+        ...result,
+        decisivePartitionIds: [renamed],
+    }));
+    const rebound = {
+        ...certificate,
+        requests,
+        evaluations,
+        aggregation: { ...certificate.aggregation, results },
+    };
+    const forged = rehashPartitionPlan(rebound, {
+        ...plan,
+        partitions: plan.partitions.map((partition) => ({
+            ...partition,
+            id: renamed,
+        })),
+        assignments: plan.assignments.map((assignment) => ({
+            ...assignment,
+            partitionIds: [renamed],
+        })),
+    });
+    expect(
+        verifyCertificateBundle(bundleOf([forged]), readerFor(files)),
+    ).toEqual({
+        status: "failed",
+        issues: [
+            `partition plan ${forged.partitionPlans[0]?.id} partition 0 ID does not bind its contents`,
+        ],
+    });
+});
 
 test.each([
     { method: "whole-context", evaluationScope: "whole-context" },

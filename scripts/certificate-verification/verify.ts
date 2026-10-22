@@ -862,6 +862,17 @@ const verifyPartitionPlan = (
             ...(partition.index === index
                 ? []
                 : [`${label} partition ${index} is out of order`]),
+            ...(partition.id ===
+            `partition:${digest({
+                obligationIds: plan.obligationIds,
+                index,
+                chunks: partition.chunks,
+                stateHash: partition.stateHash,
+            })}`
+                ? []
+                : [
+                      `${label} partition ${index} ID does not bind its contents`,
+                  ]),
             ...partition.chunks.flatMap((chunk) =>
                 chunkIssues(chunk, chunkContext),
             ),
@@ -1273,6 +1284,21 @@ const questionManifestIssues = (certificate: MeceCertificate) => [
     )
         ? []
         : ["question definition IDs differ from enabled rule questions"]),
+    ...certificate.questionDefinitions.flatMap((question) => {
+        const rule = certificate.ruleManifest.rules.find(
+            ({ enabled, questionId }) => enabled && questionId === question.id,
+        );
+        return rule !== undefined &&
+            question.parentRule.id === rule.parentRuleId &&
+            question.parentRule.version === rule.version
+            ? []
+            : [`question ${question.id} parent rule binding differs`];
+    }),
+    ...certificate.questionDefinitions.flatMap((question) =>
+        question.version === 1
+            ? []
+            : [`question ${question.id} version is unsupported`],
+    ),
 ];
 
 /** The certificate must bind its own hash, identity, and one obligation set at every stage. */
@@ -1529,6 +1555,10 @@ export const verifyCertificateBundle = (
     if (
         typeof bundle !== "object" ||
         bundle === null ||
+        !("version" in bundle) ||
+        bundle.version !== 1 ||
+        !("kind" in bundle) ||
+        bundle.kind !== "noulint-mece-certificates" ||
         !("certificates" in bundle) ||
         !("bundleHash" in bundle) ||
         !Array.isArray(bundle.certificates) ||

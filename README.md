@@ -44,6 +44,8 @@ The shell installer accepts only Apple Silicon macOS or glibc Linux x64/AArch64 
 
 Both installers download the version-specific GitLab Release executable and its matching `.sha256` file, validate the SHA-256 checksum and version, then replace the installed executable. Failed downloads, unsupported platforms, malformed/mismatched checksums, or invalid tags do not replace an existing executable. They run the installed binary with `--version` and attempt to restore the previous installation if this check fails. They require no Bun, Node.js, or npm.
 
+The shell installer rejects special files such as FIFOs at the destination without replacing them.
+
 Verify that the installation is on your PATH (no API key needed):
 
 ```sh

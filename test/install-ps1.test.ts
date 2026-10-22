@@ -176,6 +176,7 @@ if (powerShell) {
         });
     }
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: Tag validation requires a PowerShell runtime.
     test.skip("tag validation requires PowerShell", () => {});
 }
 
@@ -192,6 +193,7 @@ if (powerShell && !windowsX64) {
         );
     });
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: This check requires PowerShell on an unsupported host.
     test.skip("unsupported-platform check requires PowerShell on a non-Windows-x64 host", () => {});
 }
 
@@ -333,6 +335,7 @@ if (-not $state.Disposed) { throw 'user PATH key was not disposed' }
         });
     });
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: Windows registry PATH behavior requires Windows x64 and PowerShell.
     test.skip("injected PATH boundary test requires PowerShell on Windows x64", () => {});
 }
 
@@ -461,6 +464,7 @@ if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry 
         });
     }
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: Installer failure checks require Windows x64 and PowerShell.
     test.skip("download and checksum failure tests require Windows x64 and PowerShell", () => {});
 }
 
@@ -515,5 +519,6 @@ if (windowsX64 && existsSync(hostname)) {
         });
     }
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: Rollback checks require the Windows hostname executable and PowerShell.
     test.skip("rollback tests require hostname.exe on Windows x64 and PowerShell", () => {});
 }

@@ -1,19 +1,15 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
-import * as ts from "typescript/unstable/ast";
-import { createScanner } from "typescript/unstable/ast/scanner";
+import {
+    parseSourceFacts,
+    type SourceFacts,
+} from "@/test/architecture-parser.ts";
 
 type Domain = { id: string; owns: string[]; talksTo: string[] };
 type DomainMap = { version: 1; domains: Domain[] };
-type Token = {
-    kind: ts.SyntaxKind;
-    value: string;
-    text: string;
-    lineBreak: boolean;
-};
 
-const root = process.cwd();
+const root = resolve(import.meta.dir, "..");
 
 const sourceFiles = (directory: string): string[] =>
     readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -25,185 +21,49 @@ const sourceFiles = (directory: string): string[] =>
               : [];
     });
 
-const tokensFor = (text: string): Token[] => {
-    const scanner = createScanner(true, ts.LanguageVariant.Standard, text);
-    const tokens: Token[] = [];
-    let kind = scanner.scan();
-    while (kind !== ts.SyntaxKind.EndOfFile) {
-        const tokenStart = scanner.getTokenStart();
-        const tokenEnd = scanner.getTokenEnd();
-        if (tokenEnd <= tokenStart) {
-            // The scanner reports `#` in regex literals as a zero-width private identifier.
-            scanner.setText(text, tokenStart + 1);
-            kind = scanner.scan();
-            continue;
-        }
-        tokens.push({
-            kind,
-            value: scanner.getTokenValue(),
-            text: scanner.getTokenText(),
-            lineBreak: scanner.hasPrecedingLineBreak(),
-        });
-        kind = scanner.scan();
-    }
-    return tokens;
-};
-
-const isUnqualifiedCall = (tokens: Token[], index: number) =>
-    tokens[index - 1]?.kind !== ts.SyntaxKind.DotToken;
-
-const dynamicModuleSpecifier = (tokens: Token[], index: number) => {
-    const token = tokens[index];
-    const next = tokens[index + 1];
-    if (
-        token?.kind === ts.SyntaxKind.ImportKeyword &&
-        next?.kind === ts.SyntaxKind.OpenParenToken &&
-        isUnqualifiedCall(tokens, index) &&
-        tokens[index + 2]?.kind === ts.SyntaxKind.StringLiteral
-    ) {
-        return tokens[index + 2]?.value;
-    }
-    if (
-        token?.kind === ts.SyntaxKind.RequireKeyword &&
-        next?.kind === ts.SyntaxKind.OpenParenToken &&
-        isUnqualifiedCall(tokens, index) &&
-        tokens[index + 2]?.kind === ts.SyntaxKind.StringLiteral
-    ) {
-        return tokens[index + 2]?.value;
-    }
-    return undefined;
-};
-
-const isDeclarationBoundary = (
-    tokens: Token[],
-    cursor: number,
-    index: number,
-) => {
-    const candidate = tokens[cursor];
-    return (
-        candidate === undefined ||
-        candidate.kind === ts.SyntaxKind.SemicolonToken ||
-        (cursor > index + 1 &&
-            candidate.lineBreak &&
-            (candidate.kind === ts.SyntaxKind.ImportKeyword ||
-                candidate.kind === ts.SyntaxKind.ExportKeyword))
+const parseSources = (files: Map<string, string>) => {
+    // Isolate compiler callbacks from synchronous work in concurrent test files.
+    const result = Bun.spawnSync(
+        [
+            process.execPath,
+            "--no-env-file",
+            resolve(import.meta.dir, "architecture-parser.ts"),
+        ],
+        {
+            cwd: root,
+            stdin: new TextEncoder().encode(JSON.stringify([...files])),
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 5_000,
+        },
     );
-};
-
-const moduleFromDeclarationBody = (tokens: Token[], index: number) => {
-    for (let cursor = index + 1; cursor < tokens.length; cursor += 1) {
-        const candidate = tokens[cursor];
-        if (candidate === undefined) break;
-        if (isDeclarationBoundary(tokens, cursor, index)) break;
-        if (candidate.kind === ts.SyntaxKind.FromKeyword) {
-            return tokens[cursor + 1]?.kind === ts.SyntaxKind.StringLiteral
-                ? tokens[cursor + 1]?.value
-                : undefined;
-        }
+    if (result.exitCode !== 0) {
+        throw new Error(
+            new TextDecoder().decode(result.stderr) ||
+                "Architecture parser failed",
+        );
     }
-    return undefined;
-};
-
-const declarationModuleSpecifier = (tokens: Token[], index: number) => {
-    const token = tokens[index];
-    const next = tokens[index + 1];
+    const facts = parseSourceFacts(new TextDecoder().decode(result.stdout));
     if (
-        (token?.kind !== ts.SyntaxKind.ImportKeyword &&
-            token?.kind !== ts.SyntaxKind.ExportKeyword) ||
-        !isUnqualifiedCall(tokens, index)
+        facts.length !== files.size ||
+        new Set(facts.map(({ file }) => file)).size !== files.size ||
+        facts.some(({ file }) => !files.has(file))
     ) {
-        return undefined;
+        throw new Error("Architecture parser source membership mismatch");
     }
-    if (next?.kind === ts.SyntaxKind.StringLiteral) return next.value;
-    return moduleFromDeclarationBody(tokens, index);
+    return facts;
 };
 
-const moduleSpecifierAt = (tokens: Token[], index: number) =>
-    dynamicModuleSpecifier(tokens, index) ??
-    declarationModuleSpecifier(tokens, index);
-
-const moduleSpecifiers = (text: string): string[] => {
-    const tokens = tokensFor(text);
-    const modules: string[] = [];
-    for (let index = 0; index < tokens.length; index += 1) {
-        const specifier = moduleSpecifierAt(tokens, index);
-        if (specifier !== undefined) modules.push(specifier);
-    }
-    return modules;
-};
-
-const isPropertyAccess = (next: Token | undefined) =>
-    next?.kind === ts.SyntaxKind.DotToken || next?.text === "?.";
-
-const processGlobalViolation = (
-    token: Token,
-    property: string,
-    hasProperty: boolean,
-) => {
-    const forbiddenProperties = [
-        "env",
-        "cwd",
-        "exit",
-        "argv",
-        "stdout",
-        "stderr",
-        "stdin",
-        "chdir",
-    ];
-    if (
-        token.value === "process" &&
-        hasProperty &&
-        forbiddenProperties.includes(property)
-    ) {
-        return `process.${property}`;
-    }
-    if (
-        (token.value === "Deno" || token.value === "Bun") &&
-        hasProperty &&
-        property === "env"
-    ) {
-        return `${token.value}.${property}`;
-    }
-    return undefined;
-};
-
-const globalViolationAt = (tokens: Token[], index: number) => {
-    const token = tokens[index];
-    const next = tokens[index + 1];
-    if (token === undefined || next === undefined) return undefined;
-    const property = tokens[index + 2]?.value ?? "";
-    const hasProperty = isPropertyAccess(next);
-
-    if (token.value === "console" && hasProperty) return "console";
-    const processViolation = processGlobalViolation(
-        token,
-        property,
-        hasProperty,
+const parseSource = (text: string) => {
+    const [parsed] = parseSources(
+        new Map([[resolve(root, "architecture-input.ts"), text]]),
     );
-    if (processViolation !== undefined) return processViolation;
-    if (token.value === "globalThis" && hasProperty) {
-        return "globalThis property access";
-    }
-    if (
-        token.value === "fetch" &&
-        next.kind === ts.SyntaxKind.OpenParenToken &&
-        isUnqualifiedCall(tokens, index)
-    ) {
-        return "fetch";
-    }
-    return undefined;
+    if (parsed === undefined) throw new Error("Architecture source is missing");
+    return parsed;
 };
 
-const forbiddenGlobals = (text: string, domainId: string): string[] => {
-    if (domainId !== "audit" && domainId !== "engine") return [];
-    const tokens = tokensFor(text);
-    const violations = new Set<string>();
-    for (let index = 0; index < tokens.length; index += 1) {
-        const violation = globalViolationAt(tokens, index);
-        if (violation !== undefined) violations.add(violation);
-    }
-    return [...violations];
-};
+const forbiddenGlobals = (source: SourceFacts, domainId: string) =>
+    domainId === "audit" || domainId === "engine" ? source.globals : [];
 
 const ownerFor = (file: string, domains: Domain[]) => {
     const path = relative(root, file).split("\\").join("/");
@@ -309,6 +169,7 @@ const inspectSourceFile = (
     file: string,
     domains: Domain[],
     knownFiles: Set<string>,
+    source: SourceFacts,
 ) => {
     const errors: string[] = [];
     const dependencies: string[] = [];
@@ -318,8 +179,7 @@ const inspectSourceFile = (
         return { dependencies, errors };
     }
 
-    const text = readFileSync(file, "utf8");
-    const specifiers = moduleSpecifiers(text);
+    const specifiers = source.modules;
     const context = { domains, knownFiles };
     for (const specifier of specifiers) {
         const result = inspectModuleSpecifier(file, specifier, owner, context);
@@ -328,7 +188,7 @@ const inspectSourceFile = (
         if (result.error !== undefined) errors.push(result.error);
     }
     errors.push(
-        ...forbiddenGlobals(text, owner.id).map(
+        ...forbiddenGlobals(source, owner.id).map(
             (violation) =>
                 `${owner.id} uses forbidden global ${violation} (${relative(root, file)})`,
         ),
@@ -350,8 +210,12 @@ const architectureErrors = (files: string[], domains: Domain[]) => {
     const knownFiles = new Set(files);
     const graph = new Map<string, string[]>();
     const errors: string[] = [];
-    for (const file of files) {
-        const result = inspectSourceFile(file, domains, knownFiles);
+    const sources = parseSources(
+        new Map(files.map((file) => [file, readFileSync(file, "utf8")])),
+    );
+    for (const source of sources) {
+        const { file } = source;
+        const result = inspectSourceFile(file, domains, knownFiles, source);
         graph.set(file, result.dependencies);
         errors.push(...result.errors);
     }
@@ -410,7 +274,30 @@ test("domain map owns every source file and permits all direct dependencies", ()
     ).toEqual([]);
 });
 
-test("dependency scanner recognizes real edges and ignores comments and string contents", () => {
+test.each([
+    { text: "export const value = 1;", errors: [] },
+    {
+        text: 'import { readFileSync } from "node:fs";',
+        errors: [
+            "audit imports forbidden I/O module node:fs (src/audit/inspection-fixture.ts)",
+        ],
+    },
+])(
+    "source inspection uses supplied text without reading a file: %j",
+    ({ text, errors }) => {
+        const file = resolve(root, "src/audit/inspection-fixture.ts");
+        expect(
+            inspectSourceFile(
+                file,
+                [{ id: "audit", owns: ["src/audit"], talksTo: [] }],
+                new Set([file]),
+                parseSource(text),
+            ),
+        ).toEqual({ dependencies: [], errors: [...errors] });
+    },
+);
+
+test("dependency inspection recognizes real edges and ignores comments and string contents", () => {
     const fixture = `
         // import "./comment.ts";
         const note = "require('./string.ts')";
@@ -421,23 +308,59 @@ test("dependency scanner recognizes real edges and ignores comments and string c
         const text = "process.env.SECRET";
         const pattern = /[?#]/u;
     `;
-    expect(moduleSpecifiers(fixture)).toEqual([
+    const source = parseSource(fixture);
+    expect(source.modules).toEqual([
         "./model.ts",
         "../shared/shape.ts",
         "./lazy.ts",
         "./legacy.ts",
     ]);
-    expect(forbiddenGlobals(fixture, "audit")).toEqual([]);
+    expect(forbiddenGlobals(source, "audit")).toEqual([]);
 });
 
-test("dependency scanner handles side-effect imports, re-exports, and ignores member calls", () => {
+test("dependency inspection handles side-effect imports, re-exports, and ignores member calls", () => {
     const fixture = `
         import "node:fs";
         export { value } from "./value.ts";
+        import legacy = require("./legacy.ts");
+        type Model = import("./model.ts").Model;
+        const constructed = new require("./constructed.ts");
         object.import("./member-import.ts");
         object.require("./member-require.ts");
+        object?.require("./optional-member.ts");
     `;
-    expect(moduleSpecifiers(fixture)).toEqual(["node:fs", "./value.ts"]);
+    expect(parseSource(fixture).modules).toEqual([
+        "node:fs",
+        "./value.ts",
+        "./legacy.ts",
+        "./model.ts",
+        "./constructed.ts",
+    ]);
+});
+
+test("architecture inspection distinguishes regex and template text from executable expressions", () => {
+    const fixture = [
+        'const pattern = /process.env|import("node:fs")|require("bun:sqlite")/;',
+        "if (ready) /process.env/.test(text);",
+        `const template = \`\${value} process.env import("node:fs")\`;`,
+        `const after = \`\${value}\`; process.cwd();`,
+        `const nested = \`\${{ value: \`\${process.env.KEY}\` }.value}\`;`,
+        "const quotient = total / process.argv.length / scale;",
+        `const dependency = \`\${import("./real.ts")}\`;`,
+    ].join("\n");
+    const source = parseSource(fixture);
+    expect(source.modules).toEqual(["./real.ts"]);
+    expect(
+        forbiddenGlobals(source, "audit").toSorted((a, b) =>
+            a.localeCompare(b),
+        ),
+    ).toEqual(["process.argv", "process.cwd", "process.env"]);
+});
+
+test("architecture inspection rejects a source with syntax errors", () => {
+    expect(() => parseSource("const broken = ;")).toThrow(
+        "Architecture source has syntax errors",
+    );
 });
 
 test("adapter dependencies can target engine ports but not engine internals", () => {
@@ -464,10 +387,14 @@ test("adapter dependencies can target engine ports but not engine internals", ()
     );
 });
 
-test("core boundary scanner rejects I/O and global access but permits deterministic hashing and path handling", () => {
-    const forbidden = `import "node:fs"; console.log("x"); process.env.KEY; fetch("/"); globalThis.fetch("/");`;
-    const permitted = `import "node:crypto"; import "node:path/posix"; Buffer.byteLength("x");`;
-    expect(moduleSpecifiers(forbidden)).toEqual(["node:fs"]);
+test("core boundary inspection rejects I/O and global access but permits deterministic hashing and path handling", () => {
+    const forbidden = parseSource(
+        `import "node:fs"; console.log("x"); process?.env.KEY; fetch("/"); fetch?.("/"); new fetch("/"); globalThis.fetch("/");`,
+    );
+    const permitted = parseSource(
+        `import "node:crypto"; import "node:path/posix"; Buffer.byteLength("x");`,
+    );
+    expect(forbidden.modules).toEqual(["node:fs"]);
     expect(
         forbiddenGlobals(forbidden, "audit").toSorted((a, b) =>
             a.localeCompare(b),

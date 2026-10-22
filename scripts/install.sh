@@ -175,6 +175,8 @@ version_output=$("$binary" --version) || fail "Downloaded $artifact failed --ver
 backup=$stage_dir/previous-noulint
 had_previous=no
 if [ -e "$destination" ] || [ -L "$destination" ]; then
+    [ -f "$destination" ] || [ -L "$destination" ] ||
+        fail "$destination is not a regular file or symlink; cannot replace it."
     cp -pP "$destination" "$backup" || fail "Could not back up $destination; existing installation was not changed."
     had_previous=yes
 fi

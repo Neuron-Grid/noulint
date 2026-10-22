@@ -5457,3 +5457,101 @@ bun --env-file=".env" "scripts/verify-system-one.ts" --run --model jev --diagnos
 証跡は`/private/tmp/noulint-architecture-0oky2u7n/`の`self-certificate.json`、`self-verify.json`、`evidence-summary.json`、`self-audit.log`に保存しました。certificate hashは`c47bc7e34d34503e0871f6b1327d59968b672fe8197ae0aa521e1d5af09989ad`です。この記録とretryテストのtimeout修正は、初回自己監査の後に追加しました。これらを含む最終checkoutは別のcertificateで検証します。
 
 判定はPASS 3件、UNCERTAIN 16件、WARN 1件、BLOCK 0件です。WARNは`S02_FUNCTION_RESPONSIBILITY`の0.710で、certificate公開adapterとapplication orchestrationを含むpartitionでした。該当コードはsnapshot確認、公開、rollbackの順序を維持しており、この確率だけを理由に処理やpromptを変更していません。832 / 1,052の依存関係はpartitionをまたいでおり、同時に評価した証拠ではありません。model判断の精度、partitionをまたぐ意味的な関係の評価、score型の実API conformanceは、実行完全性と分けて扱います。
+
+## 2026-10-22 自己監査の再測定と独立検証の対応関係修正
+
+20/20 PASSの根拠を確かめるため、現checkoutのproduction CLIをJev実APIで監査した。初期結果はPASS 3、UNCERTAIN 16、WARN 1、BLOCK 0。modelはjev-1.14.0、requested aliasはjev-latestだった。284 source、20 rule/question/obligation、180 request、3,600 answered evaluationを記録し、直後の独立検証と再計画はverified / planHash reproducedになった。usageはinput 1,507,102 / output 85,860 tokensで、retry・失敗・usage不明は0件。初期certificate hashは4387b6edca6a8ee430cda4b73298640dfee719260e8cdde02c40f0b482c788ea。
+
+前の引継ぎで未修正だったQuestionの親Ruleとの対応不整合を、現コードでも再現した。親IDまたはversionを変更し、question manifest、plan ID、request ID、evaluation参照、aggregation、certificate/bundle hashを更新すると、独立verifierが受理した。対応するenabled ruleのparentRuleIdとversionへ照合する修正を加え、反例がその照合の失敗だけで拒否される回帰テストにした。親ruleがmanifestの独立entryでないderived questionと、question version 1 / parent rule version 7の正常系は維持した。
+
+もう1件は先行記録でコード上の候補だったpartition IDの未検証である。partition、assignment、request、evaluation、aggregationのdecisive partition参照と関連hashをすべて更新した反例で、旧verifierの受理を再現した。obligationIds、index、chunks、stateHashからIDを独立再導出し、この不一致だけを理由に拒否するテストを加えた。両修正ともcoreのruntime validatorを独立verifierへimportしていない。
+
+修正後の関連テストは130成功。全体は891成功・5 skip・0失敗、61ファイル、4,477 assertionだった。skipはWindows/PowerShellを必要とするテスト。型チェック、Biome、macOS arm64 build、git diff --checkも成功した。テストはbun --no-env-file test --parallel=4 --concurrent --max-concurrency=4で実行した。
+
+高い確率を示したpartitionについてコードも確認した。Git adapterのprocess環境確認はrepository overrideを拒否する安全ガードで、決定的なpath処理にはGitRunnerを注入している。certificate公開処理はsnapshot確認・公開・rollbackの順序を保つ。Gitの環境変数ガードと証明書の公開処理を、単に確率が高いという理由で分割する根拠は得られなかった。テスト内のclock/environmentコード文字列はfixtureであり、production処理が実際にそれを呼ぶ証拠とは区別する。各ruleの正解ラベルは未確定で、UNCERTAINを誤検出と断定しない。
+
+初期測定では1,052依存関係のうち832件がpartitionをまたぐ。全source byteと予定評価の実行は、これらの関係を同時評価した証拠ではない。JevのNoulは確率を返すため、判定理由はモデル出力から取得できない。義務ごとの判定、decisive source、実装確認、回帰テストを別々の証拠として扱う。既存のscore conformance不成立、unsigned certificateの出所認証、証明書にないquestion本文・完全なrequest/budget payloadの独立再導出は今回も未解決である。
+
+証跡の保存先は/private/tmp/noulint-evidence-20261022.rfa64D/。baseline-certificate.json、baseline-verify.json、baseline-audit.log、baseline-tests.logが初期測定、lineage-before.logとpartition-before.logが修正前の反例、binding-after.logとfinal-*.logがローカル検証を記録する。初期測定の後でこの節を追記しているため、baseline certificateを現在ツリーの証明に使わない。再監査の保存先は同ディレクトリのfinal-certificate.jsonとfinal-verify.jsonで、summarize.pyがcomparison.json用の前後集計を行う。修正後の測定結果はこの外部証跡で確認する。
+
+評価prompt、20 ruleの構成、判定しきい値、source除外、provider既定値、dependencyは維持した。既存のtest/install-ps1.test.tsの変更も保持している。今回の修正は独立検証器の不正受理を減らすもので、PASS数の改善や20/20の達成を示すものではない。
+
+### 検証器修正後の実API監査とインストーラの停止修正
+
+検証器の2件の修正と上の節を含むツリーで、Jev実API監査と直後の独立検証・再計画を行った。結果はPASS 3、UNCERTAIN 17、WARN 0、BLOCK 0、284 source / 181 request / 3,620 answered evaluation。certificate hashはf28a417dc1d495d8f25a4c0327b0c671d1b8212ba2544fbbc84bbe45ab47f2c6で、final-verify.jsonはverified / planHash reproducedを記録した。usageはinput 1,513,392 / output 86,337 tokens、全181 attemptが成功、retry・usage不明は0件だった。832 / 1,052の依存関係は引き続きpartitionをまたぐ。
+
+初期測定と同じrequest hashの2,520回答には、PASSからUNCERTAINが22件、UNCERTAINからPASSが25件、WARNからUNCERTAINが1件あった。S02の集約は0.710 WARNから0.690 UNCERTAINに変わったが、モデルの変動を含むため修正の因果効果とは断定しない。S05・S06・S09の3つの集約PASSは維持された。20義務すべての前後判定とdecisive sourceはcomparison.jsonにある。
+
+続けてscripts/install.shで実害を再現した。既存のインストール先noulintがFIFOの場合、バックアップのcp -pPがEOFを待って停止する。隔離したFIFOへの実cpを0.5秒で打ち切る反例をfifo-copy-before.jsonに保存した。回帰テストでは本物のFIFOを作り、誤ってバックアップすると停止する代わりに77を返すcp shimを使った。旧実装でそのbackupが実行され、期待する拒否診断が出ないことをfifo-before.logで確認した。
+
+バックアップ前に既存destinationを通常ファイルまたはsymlinkへ限定し、FIFOなどをエラーにした。特殊ファイルの保持とstage cleanupもテストした。通常ファイル・symlinkの既存のrollback試験は維持している。同じdirectoryを別プロセスが判定直後に変更する競合までは解決していない。README両言語へ拒否動作を追記した。
+
+インストーラ関連テストは36成功。変更後の全体は892成功・5 skip・0失敗で、型チェック、Biome、macOS arm64 build、sh -nも成功した。shellcheckはこの環境にない。iteration-2-*.logとfifo-after.logに記録した。この追記までを含む次の自己監査はiteration-2-certificate.jsonへ保存し、直後の独立検証・再計画はiteration-2-verify.json、初期状態との比較はiteration-2-comparison.jsonへ記録する。先のfinal-certificate.jsonはこの追加修正前の履歴として保持する。
+
+### 未知の証明書形式と質問versionの拒否
+
+インストーラ修正後のiteration-2は、PASS 3、UNCERTAIN 16、WARN 1、BLOCK 0だった。284 source / 181 request / 3,620 answered evaluationで、直後の独立検証と再計画も成功した。modelはjev-1.14.0、usageはinput 1,514,707 / output 86,337 tokens。certificate hashは1d07d3c3440a46993ff3304b53725b1bb2328fbb655ec819281ade97be858e49。S02は0.720 WARNに戻り、S05・S06・S09の集約PASSは維持した。したがってインストーラ修正が集約PASSを増やした証拠はない。
+
+独立検証を続け、未知のbundle versionまたはkindを、bundle hashの再計算後も受理する反例を確認した。producerが生成するversion 1 / kind noulint-mece-certificatesを要求する検証を追加した。QuestionDefinitionのversion 7も、question hash・manifest・plan ID・request ID・evaluationのquestionHash・aggregation・certificate/bundle hashを更新した後に受理されていたため、現行producerとdetail verifierに合わせてquestion version 1を要求した。definition本文がないため本文由来のhashを独立検算できない制約は残る。opaqueなplanHashを完全なplan payloadから再導出したという主張もしない。
+
+format-before.logでは旧実装が3つの不正形式を受理し、拒否を要求する回帰テスト3件が失敗した。同時に親rule不整合の既存テスト2件は成功した。修正後の関連テストは133成功、全体は895成功・5 skip・0失敗、4,486 assertion。型チェック、Biome、macOS arm64 buildも成功した。question version 1 / 親rule version 7の正常系も維持している。
+
+この節までの最新ツリーはiteration-3-certificate.jsonへ再監査し、独立検証・再計画をiteration-3-verify.json、初期状態との比較をiteration-3-comparison.jsonへ記録する。過去のcertificateは各測定時点の履歴として保持する。20/20 PASSはまだ確認できず、未達の判定を手動でPASSへ書き換えない。
+
+## 2026-10-22 詳細質問による非PASS位置の調査
+
+前節のiteration-3（PASS 3 / UNCERTAIN 16 / WARN 1）について、判定を決めたpartitionと重なる位置候補を既存の詳細質問で追加評価した。現在のcheckoutで独立検証と再計画を行い、元のplanHashが再現することを確認してから開始した。元の20義務と判定は保持し、選んだ候補だけを調べる診断として別記録にした。詳細監査全体の網羅性を確立したものではない。
+
+非PASSの17 ruleから196候補を選び、13 batch / 65 request / 218 evaluationを実APIで実行した。各batchは元の284 sourceのimmutable snapshotを使い、各要求の前と診断終了時にsnapshotを再確認した。既存のcandidate質問、criteria、DETAIL_FOCUS_POLICYを使い、評価promptは変更していない。13証明書は元のsnapshot hashに一致し、評価時点のcheckoutに対する独立検証にも成功した。modelは元の監査と同じjev-1.14.0。全65 attemptがHTTP 200で成功し、retryは0、usageはinput 467,428 / output 6,319 tokensだった。
+
+候補位置の判定はPASS 146、UNCERTAIN 49、WARN 1。F04・S07・S08では選んだ候補がすべてPASSだったが、これは元のrule全体をPASSへ変更する根拠にはしない。最も高い候補はF05のsrc/git/command.ts 1〜64行（0.770 WARN）で、環境変数ガードを含む。ガードを削除したり安全性を下げたりしていない。F10はusage集計の互換境界でthrowする箇所、S03はprovider別conformanceテストの有限な分岐、S04は研究文書中のコード例を含む位置だった。これらの候補について、追加変更を必要とする独立した失敗は確認できていない。
+
+F06の最大候補はtest/architecture.test.ts 1〜64行（0.670）。この位置にあるprocess.cwd()への依存は、別のdirectoryからテストを実行すると、そのdirectoryの.agent/domain-map.jsonを読もうとして失敗することを実際に再現できた。テスト自身のimport.meta.dirからrepository rootを求める1行修正を行い、同じ外部directoryからの実行が4成功・1失敗から5成功・0失敗に変わることを確認した。テストが検証するrepositoryを固定する修正であり、監査対象や判定条件を減らしていない。
+
+F03の最大候補は同ファイル289〜352行（0.570）。依存関係を判定するinspectSourceFileが本文もreadFileSyncで取得していたため、取得は呼出側のarchitectureErrorsへ移し、本文を引数として渡す形にした。正常な本文と禁止I/O importを、実ファイルなしで検査する回帰テストを追加した。旧実装では両方がENOENTで失敗し、修正後は両方成功した。scanner、所有domain、禁止global/I/O、循環参照の検査内容は保持した。
+
+修正後の関連テストはrepository内・外とも7成功。全体回帰は897成功・5 skip・0失敗、61ファイル、4,488 assertion。型チェックとBiomeも成功した。production codeやbuild対象の変更はないため、前節で成功したbuildは繰り返していない。今回のソース差分はtest/architecture.test.tsとこの研究記録のみ。先行ターンの修正と、既存のtest/install-ps1.test.tsの変更も保持している。
+
+診断証跡は/private/tmp/noulint-detail-evidence-20261022.F2kejG/に保存した。plan.json、results.json、batch-*-certificate.json、batch-*-verify.jsonが追加照会、architecture-external-cwd-*.log、source-inspection-*.logが反例と修正後、regression-tests.log等が回帰を記録する。診断は修正前のsnapshotに対する履歴であり、変更後のtreeに対する証明とは区別する。この節を含む次の全体自己監査はself-certificate.json、独立検証と再計画はself-verify.json、初期・変更前との比較は対応するcomparison JSONへ保存する。
+
+## 2026-10-22 構文解析に基づくarchitecture検査
+
+前節を含む全体自己監査はPASS 3、UNCERTAIN 16、WARN 1、BLOCK 0だった。全284 source、20義務、181 request、3,620 answered evaluationを記録し、独立検証と再計画も成功した。この結果は/private/tmp/noulint-detail-evidence-20261022.F2kejG/self-certificate.jsonにある。F03・F06の候補位置だったtest/architecture.test.tsについて、さらに静的解析の反例を調べた。
+
+旧tokensForは構文上の文脈を使わず字句だけを走査していた。正規表現内のprocess.envを禁止globalと誤認し、正規表現やテンプレート文字列の本文中のimportを実際の依存として数えることを再現した。一方、テンプレート文字列の直後にある本物のprocess.envは見落とした。実際のアクセスを見逃すため、単なる警告の精度問題として扱わない。
+
+独自scannerを、既存dependencyであるTypeScript 7.0.2の非同期APIと構文木の検査に置き換えた。仮想ファイルへ渡した本文だけを解析し、存在しないパスのreadFileはnullを返して実ファイルへのfallbackを防ぐ。構文エラーや解析できないsourceはエラーにする。依存関係、所有domain、禁止global・I/O、循環参照の検査を維持した。import type、import equals、dynamic import、require、optional member callも確認した。補間式や除算中の実アクセスは検出し、文字列と正規表現の本文はコードとして数えない。
+
+最初はsourceごとにAPIを起動したため、関連テスト9件は通ったが、全体回帰のarchitecture検査が5秒で失敗した。一つの仮想プロジェクトへの一括解析で単体実行は速くなったが、他のテストとの並列実行では応答待ちが再びタイムアウトした。4ファイルの実行でも再現したため、構文解析をtest/architecture-parser.tsの別プロセスへ隔離した。source本文は引数ではなくstdinのJSONで渡し、返されたfile・module・globalの型と、source集合の一致を検証する。APIはfinallyで閉じる。制限時間や並列実行条件は緩めていない。隔離後は4ファイル63テストと、外部directoryからの関連テスト9件が成功した。型チェックとBiomeも成功した。Windowsでパス区切りが混在しないよう仮想パスを正規化したが、Windows実機の実行は確認していない。
+
+証跡は/private/tmp/noulint-scanner-evidence-20261022.qrmbve0q/に保存した。probe-results-before.jsonとregression-before.logが誤検出・見落としの反例、full-tests.log、full-tests-batched.log、concurrency-repro.logが途中のタイムアウト、concurrency-isolated.logとexternal-cwd-isolated.logが隔離後を記録する。全体回帰は899成功・5 skip・0失敗、61ファイル、4,491 assertionで、full-tests-isolated.logへ記録した。この節までの次の実API監査はself-certificate.json、独立検証と再計画はself-verify.json、前回・初期状態との比較は対応するcomparison JSONへ保存する。
+
+今回の変更は静的検査の構文誤認を直すもので、モデル判定の正解や20/20 PASSを証明するものではない。評価prompt、しきい値、20 rule、監査対象、除外、provider設定は維持した。型解決や別名経由のアクセスを網羅する検査にはしていない。production codeとbuild対象は変更していない。
+
+## 2026-10-22 module call内のcommentを含む依存の検出
+
+前節の自己監査はPASS 3、UNCERTAIN 16、WARN 1、BLOCK 0だった。285 source、182 request、3,640 answered evaluation、全20義務の集合一致とcomplete状態を確認し、独立検証と再計画も成功した。certificate hashは01f7d254586d5b9e4afe42537e65783fc9945ab000d5467a79af80fcd31d70ef。833 / 1,053の検出済み依存関係はpartitionをまたぐ。Jev 1.14のinput 1,523,299 / output 86,814 tokens、全182 attemptはHTTP 200で、retry・failed・usage不明は0だった。証跡は/private/tmp/noulint-scanner-evidence-20261022.qrmbve0q/にある。
+
+続けて、production側のextractSourceDependenciesがimport(/* comment */ "./dep.ts")を見落とす反例を再現した。keywordと括弧の間、引数の前後にcommentを持つrequireやimportも同じ原因で、修正前の4ケースが失敗した。空白だけを許す正規表現を使っていたため、依存のgroupingや分断数の記録から辺が欠けていた。
+
+最初の正規表現によるcomment対応は通常のテストを通ったが、採用しなかった。文字列中のrequire風の記述を繰り返す約80KBの入力に約2.5秒かかり、その後にある実際のimportまで見落とすことを確認した。trivia-adversarial-probe.jsonとregex-prototype-replay.jsonへ記録した。空白とcommentの終端を後方走査で一度だけ求め、その表を参照してliteral引数を読む形へ変更した。同じ約80KBの不完全comment入力は約6msで処理でき、長い文字列後の実importも検出した。この値は単一環境での計測であり、一般的な速度保証ではない。
+
+block commentの終了位置が開始位置と重なる/*/のケース、未終了comment、CR・LF・CRLF・U+2028・U+2029、非literal引数と後続の式を回帰対象にした。関連テストは47成功。Biomeの型推論はRegExp.execのnull判定を不要と警告したが、import(variable)では実際にnullになるため、このガードを維持して該当警告だけを理由付きで抑制した。終端表の作業memoryは入力文字数に比例する。動的call以外の既存パターン、path aliasの検証、method名static-import-scan-v1は維持した。
+
+依存抽出は引き続き字句走査の近似で、計算されたspecifierやoptions付きdynamic importを含む全構文を網羅するものではない。今回の修正もsplitされたS10等の関係を同時評価した証拠にはならない。評価prompt、しきい値、20 rule、source除外、provider設定、dependencyは変更していない。
+
+新しい証跡は/private/tmp/noulint-dependency-evidence-20261022.xbb05g6z/に保存する。regression-before.logが修正前、regression-final.logが関連テスト、full-tests-final.logとtypecheck-final.log・biome-final.log・build-final.logが最終検証。この節を含む次の実API自己監査はself-certificate.json、独立検証と再計画はself-verify.json、前回と初期状態との比較は対応するcomparison JSONへ記録する。過去の証明書を変更後treeの証明には使わない。
+
+## 2026-10-22 S10の文脈分割と未許可要求の影響
+
+前節までの最新の実API自己監査はPASS 3、UNCERTAIN 16、WARN 1、BLOCK 0だった。S05・S06・S09のPASSは初期測定から維持し、S10は0.450 UNCERTAIN。285 source、183 request、3,660 answered evaluationで、独立検証と再計画も成功した。certificate hashはef2aa02d429b92ba1c4aef389a51bce5cbfea473be0afbb5b69425f9391061a1。833 / 1,053の検出済み依存関係はpartitionをまたぐ。これは実行と証跡の整合性を示すが、分断された関係を評価した証明にはならない。
+
+S10の文脈の限界を、計34,179 bytesの2ファイルで再現した。policyが具体的なstoreをimportして呼ぶ入力に、実際のJev bindingと既定の20 ruleを適用すると、2つのpartitionに分かれた。依存はcolocated: falseとなり、両端を同じ要求へ含めるS10評価はなかった。両partitionに確率0.1の合成回答を与えると、coreはpartition-localのS10 PASSと証明書を受理した。この回答はテスト用に注入したもので、モデルの正解や実APIのPASSを測定していない。
+
+同じ入力で、実験用rule配列のS10だけをwhole-contextへ変更した。20 obligation IDとquestion definitionは同一のままだが、state-plus-longest-question-budgetで不許可となった。実際のexecutePlanとcompleteAuditResultへ通すと、provider呼出し0件、attempt 0件、全20義務がERROR、certificateはnot-issuedだった。S10以外の許可された要求も送らないのは、未許可の要求が1件でもあれば全送信を止める既存の実行契約による。既定ruleにはこの変更を適用していない。
+
+現在のリポジトリでも同じ影響を測った。調査開始時に.noulint.jsonへdocs/の除外が追加されていることを検出したため、前回と同じ入力という前提は使わなかった。ユーザーは、docs/は監査不要な文書として除外したと説明した。この方針で変更を保持する。この入力は281 source、2,023,976 bytes。既定計画の136 requestはすべて許可されたが、S10だけをwhole-contextにした計画は137 request中1件が不許可となった。S10のrequestは2,140,932 bytesで、input-byte-budget・body-limit・state-plus-longest-question-budgetを超えた。実行経路はprovider呼出し0件、未許可1件と未送信2,584件のevaluationを記録し、全20義務をERRORにして成功証明書を拒否した。収集前後のsnapshot一致も確認した。docs/の除外を実装修正によるPASS改善の根拠に使っていない。
+
+前回のS10の最大値を決めたsrc/audit/capabilities.ts、src/audit/system-one-usage.ts、src/review/capabilities.tsも確認した。予算判定とadapterが同じwire serializerを使う構造は、計測したbodyと送信bodyを一致させる設計だった。engineはSystemOneProvider portを使い、テストではfake providerを注入している。この範囲から具体的な依存性逆転違反を確定できず、UNCERTAINを減らすための抽象化は加えていない。
+
+証跡は/private/tmp/noulint-s10-context-evidence-20261022.bqzx6v8g/に保存した。probe.ts・fixture-input.json・local-plan.json・joint-plan.json・probe.jsonが2ファイルの再現、repository-probe.ts・repository-probe.json・repository-failure-report.jsonが現在入力での実行制御を記録する。最初のrepository probeには集計用フィールドの指定誤りがあり、repository-probe-initial-error.logへ残した。修正後の再実行は成功した。いずれもネットワークを使わない契約検証であり、新たな実API自己監査ではない。今回のリポジトリ変更は文書のみで、評価prompt・しきい値・20 rule・既定context policyは変更していない。

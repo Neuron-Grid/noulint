@@ -78,6 +78,38 @@ test("JSONC trailing-comma removal preserves commas and delimiters inside alias 
     ).toEqual([{ from: "src/app.ts", to: "src/a,].ts" }]);
 });
 
+test.each([
+    'import(/* webpackChunkName: "lazy" */ "./dep.ts")',
+    'import(/*/ "not-the-path" */ "./dep.ts")',
+    'require /* before call */ ( /* before path */ "./dep.ts" /* after path */ )',
+    'import(// comment\r\n"./dep.ts"// closing comment\r)',
+    'import(// comment\u2028"./dep.ts"// closing comment\u2029)',
+])("module call comments preserve the dependency: %s", (content) => {
+    expect(
+        extractSourceDependencies([
+            { path: "src/app.ts", content },
+            { path: "src/dep.ts", content: "export {};" },
+        ]),
+    ).toEqual([{ from: "src/app.ts", to: "src/dep.ts" }]);
+});
+
+test.each([
+    "import(variable)",
+    'import(/* unterminated "./dep.ts")',
+    'import(/*/ "./dep.ts")',
+    `import(${"/* closed */ ".repeat(64)}"./dep.ts" + suffix)`,
+])(
+    "module call trivia does not consume an incomplete comment or expression",
+    (content) => {
+        expect(
+            extractSourceDependencies([
+                { path: "src/app.ts", content },
+                { path: "src/dep.ts", content: "export {};" },
+            ]),
+        ).toEqual([]);
+    },
+);
+
 test("JSONC line comments preserve aliases with CR and CRLF line endings", () => {
     for (const lineEnding of ["\r", "\r\n"]) {
         expect(
@@ -91,6 +123,18 @@ test("JSONC line comments preserve aliases with CR and CRLF line endings", () =>
             ]),
         ).toEqual([{ from: "src/app.ts", to: "lib/index.ts" }]);
     }
+});
+
+test("many import-like words in a string do not hide a later dependency", () => {
+    expect(
+        extractSourceDependencies([
+            {
+                path: "src/app.ts",
+                content: `const note = "${"require /*".repeat(8_000)}"; import("./dep.ts");`,
+            },
+            { path: "src/dep.ts", content: "export {};" },
+        ]),
+    ).toEqual([{ from: "src/app.ts", to: "src/dep.ts" }]);
 });
 
 test("exact path aliases do not resolve longer specifiers with the same prefix", () => {

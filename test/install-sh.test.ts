@@ -375,6 +375,33 @@ test("uses ldd's GNU libc result if getconf is missing", () => {
     });
 });
 
+test("an existing FIFO is rejected before backup without changing it", () => {
+    withFixture((fixture) => {
+        publish(fixture, "noulint-linux-x64");
+        mkdirSync(fixture.installDir, { recursive: true });
+        const fifo = Bun.spawnSync(["mkfifo", fixture.destination], {
+            env: { PATH: HOST.path },
+        });
+        expect(fifo.exitCode).toBe(0);
+        const result = install(fixture, {
+            tools: {
+                cp: `#!/bin/sh
+if [ "$1" = -pP ]; then
+    printf 'unexpected special-file backup\\n' >&2
+    exit 77
+fi
+exec /bin/cp "$@"
+`,
+            },
+        });
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain("is not a regular file or symlink");
+        expect(result.stderr).not.toContain("unexpected special-file backup");
+        expect(statSync(fixture.destination).isFIFO()).toBe(true);
+        expectNoStaging(fixture, ["noulint"]);
+    });
+});
+
 test("reinstall replaces the binary and suppresses the PATH notice when already configured", () => {
     withFixture((fixture) => {
         const artifact = "noulint-linux-x64";
