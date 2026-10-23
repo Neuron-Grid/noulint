@@ -28,7 +28,8 @@ export type SystemOneExchange<Accepted> = {
     /** Provider name used in failure messages. */
     providerName: string;
     url: string;
-    bearerToken: string;
+    bearerToken?: string;
+    headers?: Readonly<Record<string, string>>;
     body: string;
     usagePhase: SystemOneUsageAttempt["phase"];
     capabilities: Pick<
@@ -154,15 +155,19 @@ const statusOf = (error: unknown, fallback: number) =>
 const postInit = ({
     bearerToken,
     body,
-}: Pick<SystemOneExchange<unknown>, "bearerToken" | "body">) => ({
-    method: "POST",
-    headers: {
-        Authorization: `Bearer ${bearerToken}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-    },
-    body,
-});
+    headers,
+}: Pick<SystemOneExchange<unknown>, "bearerToken" | "body" | "headers">) => {
+    const requestHeaders = new Headers(headers);
+    if (bearerToken !== undefined)
+        requestHeaders.set("Authorization", `Bearer ${bearerToken}`);
+    requestHeaders.set("Content-Type", "application/json");
+    requestHeaders.set("Accept", "application/json");
+    return {
+        method: "POST",
+        headers: requestHeaders,
+        body,
+    };
+};
 
 const acceptPayload = <Accepted>(
     exchange: SystemOneExchange<Accepted>,

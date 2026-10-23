@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 type CliRuntime = {
@@ -34,7 +36,12 @@ export const withoutApiCredentials = (
 
 export const createCliRunner = (runtime: CliRuntime) => {
     const cliPath = join(runtime.projectRoot, "src", "cli", "cli.ts");
-    const baseEnvironment = withoutApiCredentials(runtime.environment);
+    const isolatedHome = join(tmpdir(), `noulint-cli-home-${randomUUID()}`);
+    const baseEnvironment = {
+        ...withoutApiCredentials(runtime.environment),
+        HOME: isolatedHome,
+        USERPROFILE: isolatedHome,
+    };
 
     return (args: readonly string[], options: RunCliOptions = {}) =>
         spawnSync(runtime.executable, ["--no-env-file", cliPath, ...args], {

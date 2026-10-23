@@ -159,6 +159,7 @@ const captureMainScenarios = async (
             main(args, PROJECT_ROOT, review, {
                 environment: testEnvironment(),
                 output: write,
+                loadUserConfiguration: async () => undefined,
             }),
         ),
     );

@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/adapters/providers/registry.ts";
-import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import {
     hashSystemOneRequest,
     SystemOneProviderError,
@@ -15,6 +13,7 @@ import type {
 import {
     answers,
     answersForWire,
+    bindingWithCapabilities,
     captureFetch,
     contextFor,
     makeRawResult,
@@ -30,12 +29,10 @@ const createNoWaitProvider = (
     providerCase: (typeof providerCases)[number],
     fetch: Parameters<(typeof providerCases)[number]["createBoundProvider"]>[1],
 ) => {
-    const source = resolveSystemOneBinding(providerCase.modelId, {
-        providerId: providerCase.providerId,
-    });
-    const binding: SystemOneProviderModelBinding = {
-        ...source,
-        capabilities: {
+    const source = providerCase.binding;
+    const binding: SystemOneProviderModelBinding = bindingWithCapabilities(
+        source,
+        {
             ...source.capabilities,
             retry: {
                 ...source.capabilities.retry,
@@ -43,7 +40,7 @@ const createNoWaitProvider = (
                 maxBackoffMs: 0,
             },
         },
-    };
+    );
     return providerCase.createBoundProvider(binding, fetch);
 };
 
@@ -196,13 +193,17 @@ const malformedResponsesFor = (
         unexpected: { type: "noul", noul: 0.2 },
     });
     const choiceId =
-        providerCase.providerId === "typesafe" ? "choice:behavior" : "q1";
+        providerCase.binding.questionIdStrategy === "preserve"
+            ? "choice:behavior"
+            : "q1";
     const invalidConfidence = invalidConfidenceAnswersFor(
         wireAnswers,
         choiceId,
     );
     const scoreId =
-        providerCase.providerId === "typesafe" ? "score:quality" : "q2";
+        providerCase.binding.questionIdStrategy === "preserve"
+            ? "score:quality"
+            : "q2";
     const invalidScoreLegend = changedScoreAnswersFor(
         wireAnswers,
         scoreId,
@@ -309,7 +310,11 @@ for (const providerCase of providerCases) {
         expect(result.modelId).toBe(providerCase.modelId);
         expect(result.requestedModel).toBe(providerCase.requestedModel);
         expect(result.reportedModel).toBe(providerCase.reportedModel);
-        expect(result.capabilityVersion).toBe("system-one-capabilities-v1");
+        expect(result.capabilityVersion).toBe(
+            providerCase.providerId === "custom-provider:fixture"
+                ? "system-one-custom-capabilities-v1"
+                : "system-one-capabilities-v1",
+        );
         expect(result.answers).toEqual(answers);
         expect(result.context.audit?.contextPlanIds).toEqual([
             "context-plan-2",
@@ -331,9 +336,9 @@ for (const providerCase of providerCases) {
         expect(result.hashes.questions).toMatch(/^[a-f0-9]{64}$/u);
         expect(transport.requests).toHaveLength(1);
         expect(transport.requests[0]?.url).toContain(
-            providerCase.modelId === "jev"
-                ? "/v1/systemone"
-                : `/ai/run/@cf/cloudflare/${providerCase.requestedModel}`,
+            providerCase.providerId === "cloudflare"
+                ? `/ai/run/@cf/cloudflare/${providerCase.requestedModel}`
+                : "/v1/systemone",
         );
         expect(String(transport.requests[0]?.init?.body)).toContain(
             providerCase.requestedModel,
@@ -341,7 +346,7 @@ for (const providerCase of providerCases) {
         const sentBody = JSON.parse(String(transport.requests[0]?.init?.body));
         expect(sentBody.state).toEqual(request.state);
         expect(Object.keys(sentBody.questions)).toEqual(
-            providerCase.providerId === "typesafe"
+            providerCase.binding.questionIdStrategy === "preserve"
                 ? Object.keys(request.questions)
                 : ["q0", "q1", "q2"],
         );
@@ -350,14 +355,20 @@ for (const providerCase of providerCases) {
     test(`${providerCase.name} rejects malformed, duplicate-key and incomplete responses`, async () => {
         for (const body of malformedResponsesFor(providerCase)) {
             const transport = captureFetch(() => new Response(body));
-            const provider = createNoWaitProvider(
-                providerCase,
+            const provider = providerCase.createBoundProvider(
+                providerCase.binding,
                 transport.fetch,
             );
+            const context = {
+                ...contextFor(providerCase),
+                usagePhase: "conformance" as const,
+            };
             await expect(
-                provider.evaluate(request, contextFor(providerCase)),
-            ).rejects.toBeInstanceOf(SystemOneProviderError);
-            expect(transport.requests).toHaveLength(4);
+                provider.evaluate(request, context),
+            ).rejects.toMatchObject({
+                usage: [{ phase: "conformance", attempt: 1, retry: false }],
+            });
+            expect(transport.requests).toHaveLength(1);
         }
     });
 
@@ -402,13 +413,7 @@ for (const providerCase of providerCases) {
 
 for (const providerCase of providerCases) {
     test(`${providerCase.name} adapter snapshots its binding at construction`, async () => {
-        const registeredBinding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS.find(
-            ({ providerId, modelId }) =>
-                providerId === providerCase.providerId &&
-                modelId === providerCase.modelId,
-        );
-        if (registeredBinding === undefined)
-            throw new Error("Missing provider/model binding fixture.");
+        const registeredBinding = providerCase.binding;
         const binding: SystemOneProviderModelBinding =
             structuredClone(registeredBinding);
         const transport = captureFetch(() => successResponse(providerCase));
@@ -459,7 +464,9 @@ for (const providerCase of providerCases) {
         contextPlanIds[0] = "mutated context plan";
         const sentBody = JSON.parse(String(transport.requests[0]?.init?.body));
         const choiceWireId =
-            providerCase.providerId === "typesafe" ? "choice:behavior" : "q1";
+            providerCase.binding.questionIdStrategy === "preserve"
+                ? "choice:behavior"
+                : "q1";
         expect(sentBody.state).toEqual(request.state);
         expect(sentBody.questions[choiceWireId].instructions).toBe(
             "Choose the best description.",

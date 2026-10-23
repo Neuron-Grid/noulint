@@ -14,8 +14,8 @@ import {
     SystemOneProviderError,
 } from "@/src/adapters/providers/system-one/core.ts";
 import type {
+    BuiltinSystemOneModelId,
     SystemOneEvaluationContext,
-    SystemOneModelId,
     SystemOneRequest,
     SystemOneResult,
 } from "@/src/audit/system-one/model.ts";
@@ -30,7 +30,7 @@ const USAGE =
 
 const isSystemOneModelId = (
     value: string | undefined,
-): value is SystemOneModelId =>
+): value is BuiltinSystemOneModelId =>
     value === "jev" || value === "clef" || value === "clef-flash";
 
 const ALLOWED_FLAGS = new Set([

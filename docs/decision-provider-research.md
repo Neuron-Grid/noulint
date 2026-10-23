@@ -5697,3 +5697,35 @@ production sourceをすべて収集できることを検査する回帰テスト
 [TypeSafeの公式モデル仕様](https://docs.typesafe.ai/models)では、長文脈ヘッダーでrequestとquestionの上限がともに262k tokensになる。[公式エラー仕様](https://docs.typesafe.ai/api/errors)のmax_tokens_exceededはcontext超過を示す。今回の応答には実token数とmodel versionがなく、それらは確定できない。ClefとClef-flashも既存bindingと公式仕様を再確認したが、長いstateを切り詰めるため、安全な全文評価の条件は確立していない。[Clef](https://developers.cloudflare.com/workers-ai/models/clef/)、[Clef-flash](https://developers.cloudflare.com/workers-ai/models/clef-flash/)。今回Cloudflareへの追加送信はしていない。
 
 この追記の証跡は/private/tmp/noulint-whole-context-probe-20261023.vGcOyrhS/へ保存した。probe-input.jsonとimmutable-input.jsonが入力、attempts.jsonと各response.txtが2回の実API結果、post-provider-snapshot.jsonが送信前後の一致を記録する。容量確認用の一時scriptからローカルadmissionの外で送信しており、本番CLIの完全性検証を成功した扱いにはしていない。現行のwhole-context契約による20/20 PASSは未達成である。
+
+## 2026-10-23 ユーザー設定によるカスタムSystem One provider
+
+### 以前の前提
+
+CLIのprovider選択は環境変数に置き、System One providerとmodel bindingはコードのcatalogへ登録する設計だった。provider固有の挙動を追加するにはadapterとregistry変更が必要だった。
+
+### 確認した根拠
+
+標準System One wire形式を使う接続は、endpoint、request model、response model規則、認証参照、追加header、budget、readinessを設定から決められる。request body生成、admission、strict response validation、attempt ledger、retry、集約、MECE検証は既存の共通経路で扱える。Bun組み込みの`Bun.TOML.parse`で解析するため、依存追加はない。
+
+### 現在の判断
+
+CLIは`~/.config/noulint/config.toml`だけを読み、`model_provider`と論理`model`を選択する。custom providerは`model_providers.<id>`へ定義する。project設定とrepository内設定はproviderの定義・選択に使わない。設定ファイルがない場合は従来の環境変数選択を使う。
+
+組み込みは`typesafe / jev`、`cloudflare / clef`、`cloudflare / clef-flash`で選ぶ。`typesafe`と`cloudflare`は予約IDである。選択と環境変数が競合すれば送信前にエラーにする。認証情報は選択したproviderのものだけを送信時に読む。`NOULINT_API_URL`と`NOULINT_API_KEY`はTypeSafe専用として現行動作を維持し、将来削除する方針を文書化した。
+
+custom adapterは既存の`createSystemOneAdapter`、`wireBodyFor`、admission、exchange、`normalizeSystemOneResponse`を利用する。形式は`{ model, state, questions }`で、pathは`/v1/systemone`に固定する。`noul`、`choice`、`score`を受け付け、question IDを保持する。provider固有のresponse補正は適用しない。既存の共有retry契約を使い、HTTP 200かつ妥当なresponseだけを成功とする。
+
+budgetはJevのローカルadmission値をcustom初期値として使う。これらはprovider側のcapacityを保証しない。custom readinessのvalidationは常に`pending-evidence`で、`baseline`宣言は`ready`を意味しない。certificateはcustom bindingの証跡を記録するためversion 3、built-inはversion 2、bundleはversion 1を保つ。定義hashはbindingと公開定義をhashし、API key、展開済み環境値、静的header値を含めない。証明書はheader名と、`env_key`が指定された場合の環境変数名を記録する。`--replan`はcertificateに含まれるcustom bindingを検証して再利用し、現在のユーザー設定とcredentialを読み直さない。
+
+### オフライン検証
+
+実装後の最終検証では、`bun --no-env-file test --parallel --concurrent`が962件成功、5件skip、0件失敗（65 files、4,739 assertions）となった。skipはWindowsとPowerShellが必要な5件である。`bun --no-env-file run typecheck`、Biomeの`check src scripts test`（285 files）、macOS arm64 build（134 modules）、`git diff --check`は成功した。生成binaryの`--version`と`--help`も成功し、設定ファイルが不正な起動は終了コード2で失敗した。初回の全件実行では956件成功、5件skip、3件失敗だった。2件はstrict validatorが拒否するretry policyをfixtureが指定していたためで、fixtureを共有契約に合わせた。残る1件は既存エラー文言との互換性で、文言を維持した。修正後の最終suiteではいずれも再発していない。
+
+オフラインの赤確認では、`Retry-After`と`Retry-After-Ms`のhintがそれぞれ0.8秒と25 msの場合、大きい方の800 msが選ばれ、旧100 msのdelayを上書きすること、TOML dateがheader mapとして受理されないこと、header名・値・未宣言header・欠落headerの検証とadapter入力のmutation隔離、custom providerのCLI registry経路、certificate version 3のreadiness改変拒否を確認した。custom provider経路の5件の異常入力は失敗し、v3 readinessの改変と再hashでは旧verifierが受理する一方、新verifierは拒否した。TypeSafe/JevおよびCloudflare/ClefとClef-flashの同一fixture比較では、binding、plan hash、certificate hash、本体の互換性を確認し、旧・新verifierともv2証明書を検証した。
+
+承認された1回の実API conformance requestでは、標準3問（`noul`、`choice`、`score`）を送信し、HTTP 200の応答をstrict validatorが受理した。Jevが報告したモデルは`jev-1.14.0`、使用量は入力417・出力69 tokens、attemptは1、retryは0だった。この入力での成功であり、既知のscore conformance問題全体が解消したとは結論しない。Cloudflareへの送信はない。custom provider readinessは引き続き`pending-evidence`である。
+
+承認されたproduction CLI自己監査は2回ともprovider requestを送らず、ERRORでfail closedした。最終runでは290 sources、2,062,041 bytesから20 rules、questions、obligations、context plans、planned requestsを生成したが、20 requestすべてadmissionで拒否され、状態は`generated-not-sent`となった。aggregationとcertificateは発行されず、snapshotは開始時と終了時で一致した。計画hashは`71a421d940f63deae7e4ab3fb78501eca6ef3b935e29111271cef33b7386892b`、snapshot hashは`33cbf634978f132a920ce787bfa892f89952e2084a8c834e25ec76ade60851c6`である。この結果はMECE自己監査の成功やproduction approvalを示さず、whole-context監査の完了条件は未達成である。選択したTypeSafe bindingの予算では全文を評価できず、未送信の`ERROR`とした。
+
+証跡は`/private/tmp/noulint-custom-provider-20261023.e76j233m/`に保存した。`tests-result.json`、`typecheck-result.json`、`biome-result.json`、`build-result.json`、`binary-smoke-result.json`、`conformance-live-result.json`、`self-audit-result.json`と`self-audit-failure.json`、`compatibility-result.json`が結果を記録する。選択されたTypeSafe credentialの値は出力せず、変更ファイル、native binary、監査artifactに含まれないことを確認した。実API request body、認証値、秘密情報はこの研究記録へ含めていない。

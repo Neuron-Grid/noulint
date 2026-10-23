@@ -12,6 +12,7 @@ import {
 import { exactSet, sortedUnique } from "@/src/audit/mece/identifiers.ts";
 import type { MecePlan } from "@/src/audit/mece/plan.ts";
 import { assertPlanIntegrity } from "@/src/audit/mece/plan-integrity.ts";
+import { customSystemOneBindingFailure } from "@/src/audit/system-one/provider-definition.ts";
 import { acceptsReportedModel } from "@/src/audit/system-one-response-model.ts";
 import { summarizeSystemOneUsage } from "@/src/audit/system-one-usage.ts";
 import { classify } from "@/src/audit/verdict.ts";
@@ -263,6 +264,8 @@ export const createMeceFailureReport = (
     evaluations: readonly AuditEvaluation[],
 ) => {
     assertPlanIntegrity(plan);
+    const bindingFailure = customSystemOneBindingFailure(plan.binding);
+    if (bindingFailure !== null) throw new Error(bindingFailure);
     const verified = validateFailureEvaluationSet(plan, evaluations);
     const failures = verified.filter(
         (evaluation): evaluation is FailedEvaluation =>
@@ -282,6 +285,9 @@ export const createMeceFailureReport = (
         snapshotHash: plan.snapshotHash,
         ruleManifestHash: plan.ruleManifestHash,
         questionManifestHash: plan.questionManifestHash,
+        ...(plan.binding.definition === undefined
+            ? {}
+            : { binding: structuredClone(plan.binding) }),
         planned: obligationIds,
         contextPlanned: plan.contextPlans
             .map(({ obligationId, id }) => ({ obligationId, id }))

@@ -48,7 +48,8 @@ export type SystemOneWireProtocol = {
     /** Provider name used in failure messages. */
     providerName: string;
     url: string;
-    bearerToken: string;
+    bearerToken?: string;
+    headers?: Readonly<Record<string, string>>;
     /** Validates a successful payload against the wire request; throwing marks the response invalid. */
     normalize: (
         payload: unknown,
@@ -116,7 +117,12 @@ const exchangeFor = (
     return {
         providerName: protocol.providerName,
         url: protocol.url,
-        bearerToken: protocol.bearerToken,
+        ...(protocol.bearerToken === undefined
+            ? {}
+            : { bearerToken: protocol.bearerToken }),
+        ...(protocol.headers === undefined
+            ? {}
+            : { headers: protocol.headers }),
         body: wireBodyFor(binding, wire),
         usagePhase,
         capabilities: binding.capabilities,
@@ -202,7 +208,16 @@ export const createSystemOneAdapter = (
     const configured = Object.freeze({
         ...options,
         binding: cloneAndFreezeSystemOneValue(options.binding),
-        protocol: Object.freeze({ ...options.protocol }),
+        protocol: Object.freeze({
+            ...options.protocol,
+            ...(options.protocol.headers === undefined
+                ? {}
+                : {
+                      headers: cloneAndFreezeSystemOneValue(
+                          options.protocol.headers,
+                      ),
+                  }),
+        }),
     });
     const { binding, protocol } = configured;
     return {

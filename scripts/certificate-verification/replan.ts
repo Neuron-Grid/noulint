@@ -3,6 +3,7 @@ import { collectReviewInput } from "@/src/adapters/source.ts";
 import { DEFAULT_AUDIT_RULE_IDS } from "@/src/audit/audit-rules.ts";
 import type { MeceCertificate } from "@/src/audit/mece.ts";
 import { createMecePlan, verifyMeceCertificate } from "@/src/audit/mece.ts";
+import { customSystemOneBindingFailure } from "@/src/audit/system-one/provider-definition.ts";
 
 const isDefaultProjectAudit = (certificate: MeceCertificate) =>
     certificate.snapshotManifest.source === "project" &&
@@ -18,6 +19,28 @@ export type ReplanOutcome = {
     status: "skipped" | "reproduced" | "not-reproduced";
 };
 
+const bindingForReplan = (
+    certificate: MeceCertificate,
+    evidence: MeceCertificate["evaluations"][number]["evidence"],
+) => {
+    if (certificate.version === 3) {
+        const binding = certificate.binding;
+        return Object.hasOwn(certificate, "binding") &&
+            customSystemOneBindingFailure(binding) === null &&
+            evidence.providerId === binding.providerId &&
+            evidence.modelId === binding.modelId
+            ? binding
+            : undefined;
+    }
+    const binding = resolveSystemOneBinding(evidence.modelId, {
+        providerId: evidence.providerId,
+    });
+    return binding.providerId.startsWith("custom-provider:") ||
+        binding.modelId.startsWith("custom-model:")
+        ? undefined
+        : binding;
+};
+
 /** Rebuilds a default project audit plan from the current tree and compares it with the certificate. */
 export const replanCertificate = (
     root: string,
@@ -27,9 +50,8 @@ export const replanCertificate = (
     const evidence = certificate.evaluations[0]?.evidence;
     if (!isDefaultProjectAudit(certificate) || evidence === undefined)
         return { planId, status: "skipped" };
-    const binding = resolveSystemOneBinding(evidence.modelId, {
-        providerId: evidence.providerId,
-    });
+    const binding = bindingForReplan(certificate, evidence);
+    if (binding === undefined) return { planId, status: "not-reproduced" };
     const plan = createMecePlan(
         collectReviewInput(root, "project", { completeContext: true }),
         binding,

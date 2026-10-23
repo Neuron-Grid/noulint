@@ -26,10 +26,23 @@ Options:
   -h, --help        Show this help
   --version         Show the Noulint version
 
-By default, use TYPESAFE_API_KEY with https://api.typesafe.ai (jev-latest).
-To change the endpoint, set NOULINT_API_URL (HTTPS base URL) and NOULINT_API_KEY.
-Custom endpoints must support the TypeSafe API; redirects are not followed.
-NOULINT_PROVIDER selects typesafe (default) or cloudflare; credentials never select it.
+If ~/.config/noulint/config.toml exists, it selects the provider and model.
+Otherwise NOULINT_PROVIDER selects typesafe (default) or cloudflare.
+Built-in config choices: typesafe / jev, cloudflare / clef or clef-flash.
+Custom System One providers are defined under [model_providers.<id>].
+Custom provider eligibility defaults to experimental-opt-in and requires --experimental-provider.
+Example:
+  version = 1
+  model_provider = "team-api"
+  model = "review-model"
+  [model_providers.team-api]
+  base_url = "https://system-one.example"
+  model = "vendor-model-v1"
+Use env_key = "TEAM_API_KEY" to name a credential environment variable.
+NOULINT_PROVIDER must agree with a present user config. Credentials do not select a provider.
+By default, TypeSafe uses TYPESAFE_API_KEY with https://api.typesafe.ai (jev-latest).
+NOULINT_API_URL and NOULINT_API_KEY are TypeSafe-only and planned for removal.
+Custom providers use HTTPS and POST to <base_url>/v1/systemone; redirects are not followed.
 Cloudflare uses CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and optional
 NOULINT_CLOUDFLARE_MODEL=clef|clef-flash (default clef). Do not combine it with
 NOULINT_API_URL or NOULINT_API_KEY. Clef requires --experimental-provider.
@@ -41,6 +54,7 @@ Only custom rules explicitly allowing source-partitions can use line-aligned
 partitioning; their certificates describe partition-local evaluation.
 Sources are never truncated. Usage counters never prove input coverage.
 Certificates separate model accuracy, audit completeness, and provider readiness.
+Only ~/.config/noulint/config.toml defines user providers. Unknown config keys fail.
 Environment files are not loaded automatically. No automatic provider fallback.
 Review targets resolve to a Git root containing a .git directory or file.
 Git ignore rules apply to all diff and source content, including tracked files.

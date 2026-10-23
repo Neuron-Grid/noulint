@@ -108,7 +108,7 @@ Windowsで手動インストールする場合は、`$env:LOCALAPPDATA\Noulint\b
 
 ## API の送信先とキーを設定する
 
-`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。既定のbindingはTypeSafeのJev `jev-latest`エイリアスです。binding readinessの`self-audited`（certificate readiness `ready`）は、`jev-1.13.0`で実行した当時のfull-repository self-auditを記録しています。その実行はpartition-local評価を使っており、現在の組み込みruleに対するwhole-context保証を示しません。`jev-latest`は現在別のバージョンを指している可能性があります。Cloudflare ClefとClef-flashはexperimentalで、利用には`--experimental-provider`が必要です。選択したプロバイダーは共通のfail-closed監査検証を通ります。certificateでは監査の完全性、プロバイダーのreadiness、モデルの判定精度を分けて記録します。
+`~/.config/noulint/config.toml`がある場合は、そこに書いた`model_provider`と`model`でプロバイダーとモデルを選びます。ファイルがない場合は、従来どおり`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。既定のbindingはTypeSafeのJev `jev-latest`エイリアスです。binding readinessの`self-audited`（certificate readiness `ready`）は、`jev-1.13.0`で実行した当時のfull-repository self-auditを記録しています。その実行はpartition-local評価を使っており、現在の組み込みruleに対するwhole-context保証を示しません。`jev-latest`は現在別のバージョンを指している可能性があります。Cloudflare ClefとClef-flashはexperimentalで、利用には`--experimental-provider`が必要です。選択したプロバイダーは共通のfail-closed監査検証を通ります。certificateでは監査の完全性、プロバイダーのreadiness、モデルの判定精度を分けて記録します。
 
 既定では、`TYPESAFE_API_KEY`を使い、`https://api.typesafe.ai`にレビュー内容を送信します。モデルには`jev-latest`エイリアスを指定します。応答の`model`は`jev-`で始まる名前なら受け付けますが、1回の監査ではすべての応答が同じモデルを返す必要があります。APIキーはプロセス環境変数からのみ読み取り、コマンドライン引数では受け付けません。単体実行ファイルは`.env`や`bunfig.toml`を自動で読み込みません。ソースからの実行にも`bun --no-env-file`を使います。`.env`に保存するだけでは、CLIに認証情報は渡りません。
 
@@ -122,12 +122,69 @@ export TYPESAFE_API_KEY
 
 継続して利用する場合は、既存のシークレット管理ツール、CI/CDの保護された変数、利用環境に適した環境変数の設定方法を使ってください。キーをコミットしたり、コマンドライン引数に含めたりしないでください。
 
-`NOULINT_PROVIDER=typesafe`またはプロバイダー未指定の場合、送信先は以下のHTTPS URLの条件とAPIプロトコルを満たす信頼できるエンドポイントに変更できます。TypeSafe互換の送信先に許可リストによる制限はありません。変更するには、次の2つのプロセス環境変数を両方とも明示的に設定してください。
+### ユーザー設定ファイルでプロバイダーを選ぶ
+
+`~/.config/noulint/config.toml`にプロバイダーとモデルの選択、カスタム接続先を記述してください。設定ファイルは`version = 1`のスキーマに基づいて厳密に検証します。未知のキーや不正な値があれば、送信前にエラーになります。ルートの`model`は利用者が選ぶモデルID、provider定義内の`model`はAPIへ送るモデル名です。
+
+```toml
+version = 1
+model_provider = "team-api"
+model = "review-model"
+
+[model_providers.team-api]
+base_url = "https://system-one.example"
+model = "vendor-model-v1"
+env_key = "TEAM_SYSTEM_ONE_API_KEY"
+response_model = { match = "prefix", prefix = "vendor-model-" }
+
+[model_providers.team-api.http_headers]
+"X-Client" = "noulint"
+
+[model_providers.team-api.env_http_headers]
+"X-Tenant" = "TEAM_SYSTEM_ONE_TENANT"
+
+[model_providers.team-api.readiness]
+eligibility = "experimental-opt-in"
+```
+
+APIキーとtenant値はプロセス環境変数から読み込みます。設定ファイルに書くのは環境変数名です。`env_key`を省略すると`Authorization`を送りません。接続先はHTTPSにし、`<base_url>/v1/systemone`で標準System One形式を受け付ける必要があります。HTTP、URL内の認証情報、query、fragmentは拒否します。末尾のスラッシュは取り除きます。
+
+`model_provider`には`typesafe`、`cloudflare`、またはカスタムIDを指定します。組み込みモデルは次の組み合わせで選びます。
+
+| `model_provider` | `model` |
+| --- | --- |
+| `typesafe` | `jev` |
+| `cloudflare` | `clef`または`clef-flash` |
+
+カスタムIDは、小文字英字で始まり、小文字英字・数字・`_`・`-`を使う64文字以内の名前です。`typesafe`と`cloudflare`は予約IDです。`model_providers`に定義するとエラーになります。設定ファイルは上記のユーザー設定パスからのみ読み込みます。`.noulint.json`やリポジトリ内のファイルからプロバイダー定義や選択を読み込むことはありません。
+
+設定ファイルがある場合の環境変数の扱いは、次のとおりです。
+
+| 環境変数 | 扱い |
+| --- | --- |
+| `NOULINT_PROVIDER` | 設定内のprovider選択と異なる場合はエラーです。 |
+| `NOULINT_CLOUDFLARE_MODEL` | Cloudflareを選択した場合、設定内のmodelと一致させます。 |
+| `NOULINT_API_URL`、`NOULINT_API_KEY` | Cloudflareまたはカスタムproviderで、どちらかが設定されているとエラーです。空値も競合します。 |
+
+TypeSafeは既存の認証環境変数を使います。Cloudflareは`CLOUDFLARE_ACCOUNT_ID`と`CLOUDFLARE_API_TOKEN`を使います。選択していないproviderの認証情報は参照しません。
+
+カスタムプロバイダーは、組み込みと共通のSystem One request、admission、応答検証、再試行を使います。
+
+- 応答model: 既定では送信modelとの完全一致を要求します。`response_model`でexactまたはprefixを指定できます。監査内でmodel名が混在するとERRORです。
+- 成功条件: HTTP 200かつ妥当な応答だけが成功です。
+- 再試行: HTTP 200以外、内容不正、timeoutは最大4 attemptまで再試行します。待ち時間は指数backoffと有効な`Retry-After`値の大きい方を使い、最大1秒です。
+- 接続失敗: DNS解決失敗、到達不可、接続拒否では再試行しません。
+
+カスタムproviderの予算値はローカルの安全制限です。APIがその容量に対応する保証ではありません。`eligibility = "baseline"`を指定してもreadinessは`pending-evidence`のままです。baselineは`--experimental-provider`を省略できることだけを示します。`experimental-opt-in`のbindingでは`--experimental-provider`が必要です。
+
+`NOULINT_API_URL`と`NOULINT_API_KEY`はTypeSafe専用設定として現行の動作を維持し、将来削除する予定です。これらの値でproviderを自動選択することはありません。
+
+ユーザー設定ファイルまたは環境変数でTypeSafeを選択した場合、送信先は以下のHTTPS URLの条件とAPIプロトコルを満たす信頼できるエンドポイントに変更できます。TypeSafe互換の送信先に許可リストによる制限はありません。変更するには、次の2つのプロセス環境変数を両方とも明示的に設定してください。
 
 | 変数 | 内容 |
 | --- | --- |
-| `NOULINT_API_URL` | HTTPSのベースURLです。ポートやベースパスも指定できます。 |
-| `NOULINT_API_KEY` | 指定した送信先のAPIキーです。`NOULINT_API_URL`が設定されている場合、`TYPESAFE_API_KEY`で代用することはありません。 |
+| `NOULINT_API_URL` | TypeSafeのHTTPSベースURLです。ポートやベースパスも指定できます。 |
+| `NOULINT_API_KEY` | TypeSafeの送信先用APIキーです。`NOULINT_API_URL`が設定されている場合、`TYPESAFE_API_KEY`で代用することはありません。 |
 
 `NOULINT_API_URL`が未設定のまま、空でない`NOULINT_API_KEY`を設定するとエラーになります。URLに空文字列や無効な値を明示的に設定した場合もエラーです。キーの未設定や空白は、レビュー内容の送信が必要な場合にのみエラーになります。
 
@@ -156,7 +213,7 @@ APIキーとリポジトリのコードの両方を渡してよい、信頼で�
 
 ### Cloudflareの設定
 
-次のプロセス環境変数を設定すると、Clefを明示的に選べます。
+ユーザー設定ファイルがない場合、次のプロセス環境変数でClefを明示的に選べます。
 
 | 変数 | 内容 |
 | --- | --- |

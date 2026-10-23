@@ -70,7 +70,7 @@ const expectEvaluationSetFailures = (
 };
 
 type MeceCertificateBody = Omit<
-    ReturnType<typeof createMeceCertificate>,
+    Extract<ReturnType<typeof createMeceCertificate>, { version: 2 }>,
     "certificateHash"
 >;
 
@@ -587,6 +587,8 @@ test("certificate binds its aggregation and verifies tampering beyond the certif
         createResult(plan, request),
     );
     const certificate = createMeceCertificate(plan, evaluations);
+    if (certificate.version !== 2)
+        throw new Error("Expected a built-in version 2 certificate.");
 
     expect(verifyMeceCertificate(plan, certificate)).toBe(true);
     const { certificateHash: _certificateHash, ...body } = certificate;

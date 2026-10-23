@@ -1,5 +1,11 @@
-export type SystemOneProviderId = "typesafe" | "cloudflare";
-export type SystemOneModelId = "jev" | "clef" | "clef-flash";
+export type BuiltinSystemOneProviderId = "typesafe" | "cloudflare";
+export type BuiltinSystemOneModelId = "jev" | "clef" | "clef-flash";
+export type SystemOneProviderId =
+    | BuiltinSystemOneProviderId
+    | `custom-provider:${string}`;
+export type SystemOneModelId =
+    | BuiltinSystemOneModelId
+    | `custom-model:${string}`;
 export type SystemOneQuestionType = "noul" | "choice" | "score";
 export type SystemOneCapability =
     | "bounded-transport"
@@ -162,6 +168,18 @@ export type SystemOneResponseModelRule =
     /** Accepts any nonempty name after the prefix, e.g. versions behind a moving alias. */
     | { match: "prefix"; prefix: string };
 
+/** Public configuration evidence; header and credential values never enter an audit plan. */
+export type SystemOneProviderDefinitionEvidence = {
+    origin: "user-config";
+    baseUrl: string;
+    headerNames: {
+        http: readonly string[];
+        environment: readonly string[];
+    };
+    envKey?: string;
+    definitionHash: string;
+};
+
 export type SystemOneProviderModelBinding = {
     providerId: SystemOneProviderId;
     modelId: SystemOneModelId;
@@ -170,4 +188,5 @@ export type SystemOneProviderModelBinding = {
     catalogModel?: string;
     questionIdStrategy: "preserve" | "sequential";
     capabilities: ModelCapabilities;
+    definition?: SystemOneProviderDefinitionEvidence;
 };

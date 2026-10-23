@@ -18,6 +18,7 @@ import type {
     SystemOneProviderModelBinding,
     SystemOneUsageAttempt,
 } from "@/src/audit/system-one/model.ts";
+import { customSystemOneBindingFailure } from "@/src/audit/system-one/provider-definition.ts";
 import {
     checkSystemOneUsage,
     type summarizeSystemOneUsage,
@@ -60,8 +61,7 @@ export type MeceCertificateRequest = {
     usage: readonly SystemOneUsageAttempt[];
 };
 
-export type MeceCertificate = {
-    version: 2;
+type MeceCertificateBody = {
     planId: string;
     planHash: string;
     snapshotHash: string;
@@ -112,6 +112,13 @@ export type MeceCertificate = {
     };
     certificateHash: string;
 };
+
+export type MeceCertificate =
+    | (MeceCertificateBody & { version: 2 })
+    | (MeceCertificateBody & {
+          version: 3;
+          binding: SystemOneProviderModelBinding;
+      });
 
 const readinessFor = (binding: SystemOneProviderModelBinding) => ({
     ...structuredClone(binding.capabilities.readiness),
@@ -316,11 +323,25 @@ export const createMeceCertificate = (
     );
     const requestEvidence = requestEvidenceFor(plan, answeredEvaluations);
     const usage = usageEvidenceFor(requestEvidence);
-    const body = certificateBodyFor(plan, verifiedEvaluations, obligationIds, {
+    const evidence = {
         aggregation,
         requests: requestEvidence,
         usage,
-    });
+    };
+    const baseBody = certificateBodyFor(
+        plan,
+        verifiedEvaluations,
+        obligationIds,
+        evidence,
+    );
+    const body =
+        plan.binding.definition === undefined
+            ? baseBody
+            : {
+                  ...baseBody,
+                  version: 3 as const,
+                  binding: structuredClone(plan.binding),
+              };
     const certificate = deepFreeze({
         ...body,
         certificateHash: hashJson(body),
@@ -357,7 +378,16 @@ const identityMismatch = (
     certificate: MeceCertificate,
 ): CertificateCheck => {
     const { certificateHash, ...body } = certificate;
+    const bindingFailure = customSystemOneBindingFailure(plan.binding);
+    const versionMatches =
+        plan.binding.definition === undefined
+            ? certificate.version === 2 && !("binding" in certificate)
+            : certificate.version === 3 &&
+              Object.hasOwn(certificate, "binding") &&
+              bindingFailure === null &&
+              hashJson(certificate.binding) === hashJson(plan.binding);
     return hashJson(body) !== certificateHash ||
+        !versionMatches ||
         certificate.planId !== plan.id ||
         certificate.planHash !== plan.planHash ||
         certificate.snapshotHash !== plan.snapshotHash ||

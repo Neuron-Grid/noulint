@@ -1,0 +1,344 @@
+import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { replanCertificate } from "@/scripts/certificate-verification/replan.ts";
+import { verifyCertificateBundle } from "@/scripts/certificate-verification/verify.ts";
+import { createCustomSystemOneBinding } from "@/src/adapters/providers/custom/manifest.ts";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import { hashJson } from "@/src/audit/coverage.ts";
+import {
+    createFailedMeceEvaluations,
+    createMeceCertificate,
+    createMeceFailureReport,
+    createMecePlan,
+} from "@/src/audit/mece.ts";
+import type { SystemOneProviderModelBinding } from "@/src/audit/system-one/model.ts";
+import { hashCustomSystemOneDefinition } from "@/src/audit/system-one/provider-definition.ts";
+import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
+import {
+    binding as builtinBinding,
+    createInput,
+    customOptions,
+    customRule,
+} from "@/test/mece-test-helpers.ts";
+import { evaluateAll } from "@/test/partition-test-helpers.ts";
+
+const customBinding = (
+    baseUrl = "https://review.example.test",
+): SystemOneProviderModelBinding =>
+    createCustomSystemOneBinding({
+        id: "team-api",
+        model: "review-model",
+        definition: {
+            base_url: baseUrl,
+            model: "vendor-model-v1",
+            response_model: { match: "prefix", prefix: "vendor-model-" },
+            env_key: "TEAM_API_KEY",
+            http_headers: { "x-static": "secret-header-value" },
+            env_http_headers: { "x-team": "TEAM_HEADER_SECRET" },
+            readiness: { eligibility: "baseline" },
+            context_window_tokens: 64_000,
+            context_safety_margin_tokens: 16_000,
+            max_input_bytes: 48_000,
+            max_state_plus_longest_question_tokens: 32_000,
+            state_question_safety_margin_tokens: 8_000,
+            max_body_bytes: 1_048_576,
+            max_response_bytes: 1_048_576,
+            max_questions: null,
+            timeout_ms: 30_000,
+        },
+    });
+
+const fixture = (binding = customBinding()) => {
+    const input = createInput();
+    const plan = createMecePlan(input, binding, {
+        ...customOptions(customRule()),
+        experimentalOptIn: true,
+    });
+    return {
+        plan,
+        certificate: createMeceCertificate(plan, evaluateAll(plan)),
+        input,
+    };
+};
+
+const bundleOf = (certificate: unknown) => {
+    const body = {
+        version: 1,
+        kind: "noulint-mece-certificates",
+        certificates: [certificate],
+    };
+    return { ...body, bundleHash: hashJson(body) };
+};
+
+test("custom certificate v3 embeds a sanitized binding and verifies offline", () => {
+    const { certificate, input } = fixture();
+    const serialized = JSON.stringify(certificate);
+    expect(certificate.version).toBe(3);
+    expect("binding" in certificate && certificate.binding).toBeDefined();
+    expect(certificate.readiness.validation).toBe("pending-evidence");
+    expect(serialized).not.toContain("secret-api-key");
+    expect(serialized).not.toContain("secret-header-value");
+
+    const files = new Map(
+        input.sourceContext.map(({ path, content }) => [
+            path,
+            Buffer.from(content, "utf8"),
+        ]),
+    );
+    const result = verifyCertificateBundle(bundleOf(certificate), (path) => {
+        const bytes = files.get(path);
+        return bytes === undefined
+            ? { kind: "missing" }
+            : { kind: "file", bytes };
+    });
+    expect(result.status).toBe("verified");
+});
+
+test("custom definition hash is stable without credential values and changes with public definition", () => {
+    const first = customBinding();
+    const second = customBinding();
+    const changed = customBinding("https://other.example.test");
+    expect(first.definition?.definitionHash).toBe(
+        second.definition?.definitionHash,
+    );
+    expect(first.definition?.definitionHash).not.toBe(
+        changed.definition?.definitionHash,
+    );
+});
+
+test("custom failure evidence carries public binding provenance only", () => {
+    const { plan } = fixture();
+    const report = createMeceFailureReport(
+        plan,
+        plan.requests.flatMap((request) =>
+            createFailedMeceEvaluations(plan, request, {
+                reason: new Error("private provider detail"),
+            }),
+        ),
+    );
+    const serialized = JSON.stringify(report);
+    expect("binding" in report && report.binding).toBeDefined();
+    expect(serialized).toContain("https://review.example.test");
+    expect(serialized).toContain("x-static");
+    expect(serialized).not.toContain("private provider detail");
+    expect(serialized).not.toContain("secret-api-key");
+    expect(serialized).not.toContain("secret-header-value");
+});
+
+test("independent verifier rejects custom certificates without v3 evidence", () => {
+    const { certificate, input } = fixture();
+    if (certificate.version !== 3)
+        throw new Error("Expected custom v3 certificate.");
+    const { binding: _binding, certificateHash: _hash, ...body } = certificate;
+    const edited = {
+        ...body,
+        version: 2,
+        certificateHash: hashJson({ ...body, version: 2 }),
+    };
+    const files = new Map(
+        input.sourceContext.map(({ path, content }) => [
+            path,
+            Buffer.from(content, "utf8"),
+        ]),
+    );
+    const result = verifyCertificateBundle(bundleOf(edited), (path) => {
+        const bytes = files.get(path);
+        return bytes === undefined
+            ? { kind: "missing" }
+            : { kind: "file", bytes };
+    });
+    expect(result.status).toBe("failed");
+    expect(result.status === "failed" && result.issues).toContain(
+        "custom provider certificate evidence is missing",
+    );
+
+    const missingBindingBody = { ...body, version: 3 };
+    const missingBinding = {
+        ...missingBindingBody,
+        certificateHash: hashJson(missingBindingBody),
+    };
+    const missingBindingResult = verifyCertificateBundle(
+        bundleOf(missingBinding),
+        (path) => {
+            const bytes = files.get(path);
+            return bytes === undefined
+                ? { kind: "missing" }
+                : { kind: "file", bytes };
+        },
+    );
+    expect(missingBindingResult.status).toBe("failed");
+});
+
+test("independent verifier rejects a changed embedded custom binding", () => {
+    const { certificate, input } = fixture();
+    if (
+        certificate.version !== 3 ||
+        certificate.binding.definition === undefined
+    )
+        throw new Error("Expected custom v3 binding evidence.");
+    const changedBinding = {
+        ...certificate.binding,
+        definition: {
+            ...certificate.binding.definition,
+            baseUrl: "https://tampered.example.test",
+        },
+    };
+    const { certificateHash: _hash, ...body } = certificate;
+    const editedBody = { ...body, binding: changedBinding };
+    const edited = {
+        ...editedBody,
+        certificateHash: hashJson(editedBody),
+    };
+    const files = new Map(
+        input.sourceContext.map(({ path, content }) => [
+            path,
+            Buffer.from(content, "utf8"),
+        ]),
+    );
+    const result = verifyCertificateBundle(bundleOf(edited), (path) => {
+        const bytes = files.get(path);
+        return bytes === undefined
+            ? { kind: "missing" }
+            : { kind: "file", bytes };
+    });
+    expect(result.status).toBe("failed");
+    expect(result.status === "failed" && result.issues).toContain(
+        "custom provider definition hash differs",
+    );
+});
+
+test("independent verifier binds outer readiness to embedded custom capabilities", () => {
+    const { certificate, input } = fixture();
+    if (certificate.version !== 3)
+        throw new Error("Expected custom v3 certificate.");
+    const { certificateHash: _hash, ...body } = certificate;
+    const editedBody = {
+        ...body,
+        readiness: {
+            ...body.readiness,
+            eligibility: "experimental-opt-in" as const,
+            status: "experimental-opt-in" as const,
+        },
+    };
+    const edited = {
+        ...editedBody,
+        certificateHash: hashJson(editedBody),
+    };
+    const files = new Map(
+        input.sourceContext.map(({ path, content }) => [
+            path,
+            Buffer.from(content, "utf8"),
+        ]),
+    );
+    const result = verifyCertificateBundle(bundleOf(edited), (path) => {
+        const bytes = files.get(path);
+        return bytes === undefined
+            ? { kind: "missing" }
+            : { kind: "file", bytes };
+    });
+    expect(result.status).toBe("failed");
+    expect(result.status === "failed" && result.issues).toContain(
+        "custom provider readiness is invalid",
+    );
+});
+
+test("fixed custom retry limits cannot be raised by rehashing the certificate", () => {
+    const { certificate, input } = fixture();
+    if (
+        certificate.version !== 3 ||
+        certificate.binding.definition === undefined
+    )
+        throw new Error("Expected custom v3 certificate.");
+    const { definition, ...baseBinding } = certificate.binding;
+    const bindingWithoutDefinition = {
+        ...baseBinding,
+        capabilities: {
+            ...baseBinding.capabilities,
+            retry: {
+                ...baseBinding.capabilities.retry,
+                maxAttempts: 5,
+            },
+        },
+    };
+    const changedBinding = {
+        ...bindingWithoutDefinition,
+        definition: {
+            ...definition,
+            definitionHash: hashCustomSystemOneDefinition(
+                bindingWithoutDefinition,
+                {
+                    origin: definition.origin,
+                    baseUrl: definition.baseUrl,
+                    headerNames: definition.headerNames,
+                    ...(definition.envKey === undefined
+                        ? {}
+                        : { envKey: definition.envKey }),
+                },
+            ),
+        },
+    };
+    const { certificateHash: _hash, ...body } = certificate;
+    const editedBody = { ...body, binding: changedBinding };
+    const edited = {
+        ...editedBody,
+        certificateHash: hashJson(editedBody),
+    };
+    const files = new Map(
+        input.sourceContext.map(({ path, content }) => [
+            path,
+            Buffer.from(content, "utf8"),
+        ]),
+    );
+    const result = verifyCertificateBundle(bundleOf(edited), (path) => {
+        const bytes = files.get(path);
+        return bytes === undefined
+            ? { kind: "missing" }
+            : { kind: "file", bytes };
+    });
+    expect(result.status).toBe("failed");
+    expect(result.status === "failed" && result.issues).toContain(
+        "custom provider capabilities are invalid",
+    );
+});
+
+test("built-in certificates retain version 2", () => {
+    const input = createInput();
+    const plan = createMecePlan(input, builtinBinding, {
+        ...customOptions(customRule()),
+    });
+    const certificate = createMeceCertificate(plan, evaluateAll(plan));
+    expect(certificate.version).toBe(2);
+    expect("binding" in certificate).toBe(false);
+});
+
+test("custom re-plan uses the embedded binding and detects edited evidence", () => {
+    withTemporaryRepository((root) => {
+        writeFileSync(join(root, "tracked.ts"), "export const tracked = 1;\n");
+        const input = collectReviewInput(root, "project", {
+            completeContext: true,
+        });
+        const plan = createMecePlan(input, customBinding());
+        const certificate = createMeceCertificate(plan, evaluateAll(plan));
+        expect(replanCertificate(root, certificate).status).toBe("reproduced");
+
+        if (
+            certificate.version !== 3 ||
+            certificate.binding.definition === undefined
+        )
+            throw new Error("Expected custom v3 binding evidence.");
+        const changedBinding = {
+            ...certificate.binding,
+            definition: {
+                ...certificate.binding.definition,
+                baseUrl: "https://tampered.example.test",
+            },
+        };
+        expect(
+            replanCertificate(root, {
+                ...certificate,
+                binding: changedBinding,
+            }),
+        ).toEqual({ planId: certificate.planId, status: "not-reproduced" });
+    });
+});

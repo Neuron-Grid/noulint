@@ -347,7 +347,7 @@ for (const providerCase of providerCases) {
 
     test(`${providerCase.name} retains all four reported usages after exhaustion`, async () => {
         const errorBody =
-            providerCase.providerId === "typesafe"
+            providerCase.providerId !== "cloudflare"
                 ? JSON.stringify({
                       usage: { input_tokens: 3, output_tokens: 1 },
                   })

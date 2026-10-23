@@ -4,10 +4,11 @@ import { resolve } from "node:path";
 
 import packageMetadata from "@/package.json" with { type: "json" };
 import { HELP, parseCliOptions } from "@/src/cli/options.ts";
-import { resolveApiConfig } from "@/src/config/environment.ts";
+import type { UserConfiguration } from "@/src/config/user-config.ts";
 import type { ReviewOutput } from "@/src/reporting/model.ts";
 import type { ReviewOutcome } from "@/src/reporting/outcome.ts";
 import { writeToConsole } from "@/src/reporting/output.ts";
+import { resolveCliConnection } from "@/src/review/cli-configuration.ts";
 import { resolveGitRoot, runReview } from "@/src/review/review.ts";
 
 const VERSION = `noulint ${packageMetadata.version}`;
@@ -24,6 +25,7 @@ const cliError = (message: string): ReviewOutcome => ({
 type CliRuntime = Readonly<{
     environment: NodeJS.ProcessEnv;
     output?: ReviewOutput;
+    loadUserConfiguration?: () => Promise<UserConfiguration | undefined>;
 }>;
 
 /**
@@ -54,7 +56,10 @@ export const main = async (
     }
 
     try {
-        const connection = resolveApiConfig(environment);
+        const connection = await resolveCliConnection(
+            environment,
+            runtime.loadUserConfiguration,
+        );
         const requestedCwd = resolve(processCwd, parsed.options.cwd);
         const repositoryRoot = resolveGitRoot(requestedCwd);
 

@@ -9,6 +9,7 @@
 | TypeSafe / Jev `jev-latest` | 既定 | `baseline`。`self-audited`（certificate readiness `ready`）は2026-10-11の`jev-1.13.0`実行を記録する。当時はpartition-local評価であり、現在の組み込みruleに対するwhole-context保証を示さない。`jev-latest`は現在別のバージョンを指している可能性がある。Noulint coreの本番承認とは別。 |
 | Cloudflare / Clef | `NOULINT_PROVIDER=cloudflare` | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
 | Cloudflare / Clef-flash | Cloudflare model binding | `experimental-opt-in`。CLIでは`--experimental-provider`が必要。 |
+| User-defined System One | `~/.config/noulint/config.toml` | `baseline`または`experimental-opt-in`を宣言する。validationは`pending-evidence`で固定される。 |
 
 限定API conformanceではadapter応答を確認しました。2026-10-10のproduction CLI full self-auditは、Jevのローカルbyte予算超過でfail-closedしました。20 obligationがすべて`ERROR`となり、questionは送信されず、aggregationとcertificateも発行されていません。
 
@@ -17,6 +18,92 @@
 ## 現在の検証状況
 
 2026-10-12に記録したself-audit構造改善後の検証値は当時の履歴です。R01〜R04の現在の修正に対する回帰test、typecheck、Biome、buildおよび自己監査の結果は、完了後に研究記録へ追記します。過去の構造改善の判断は[研究記録](decision-provider-research.md#2026-10-12-jev-self-audit-structural-improvements)を参照してください。
+
+## ユーザー設定のカスタムprovider
+
+System One互換APIを試す場合は、`~/.config/noulint/config.toml`で選択と接続を定義します。CLIだけがこのファイルを読みます。libraryの`runReview`は、これまでどおり明示的な接続optionを使います。
+
+```toml
+version = 1
+model_provider = "team-api"
+model = "review-model"
+
+[model_providers.team-api]
+base_url = "https://system-one.example"
+model = "vendor-model-v1"
+env_key = "TEAM_SYSTEM_ONE_API_KEY"
+response_model = { match = "prefix", prefix = "vendor-model-" }
+
+[model_providers.team-api.http_headers]
+"X-Client" = "noulint"
+
+[model_providers.team-api.env_http_headers]
+"X-Tenant" = "TEAM_SYSTEM_ONE_TENANT"
+
+[model_providers.team-api.readiness]
+eligibility = "experimental-opt-in"
+```
+
+ルートの`model_provider`と`model`は、選択するprovider IDと論理model IDです。provider table内の`model`は送信するmodel名です。カスタムbindingではそれぞれ`custom-provider:<provider ID>`、`custom-model:<logical model ID>`というcanonical IDになります。IDは`[a-z][a-z0-9_-]{0,63}`に合う文字列です。`typesafe`と`cloudflare`は予約IDで、カスタム定義へ登録できません。組み込みは`typesafe`と`jev`、または`cloudflare`と`clef`／`clef-flash`の組み合わせで選びます。
+
+TOMLのrootでは`version = 1`、`model_provider`、`model`が必須です。`model_providers`は任意のtableです。rootと全nested tableで未知のkeyを拒否します。設定はこのユーザーパスだけから読みます。`.noulint.json`とrepository内の設定ファイルはprovider選択に使いません。設定ファイルが存在してroot項目が欠けている場合もエラーです。
+
+カスタムprovider tableは次のkeyを受け付けます。
+
+| Key | 型と条件 |
+| --- | --- |
+| `base_url` | 必須のHTTPS絶対URL。認証情報、query、fragment、空白、制御文字、backslash、不正なportを拒否し、末尾のslashを正規化する。 |
+| `model` | 必須の非空文字列。前後の空白と制御文字を含めない。requestのmodel名として送る。 |
+| `env_key` | 任意の環境変数名。省略時はAuthorizationを送らない。指定時は送信前に値を要求する。 |
+| `response_model` | 任意の`{ match = "exact", model = "..." }`または`{ match = "prefix", prefix = "..." }`。既定は送信modelとのexact一致。 |
+| `readiness` | 任意の`{ eligibility = "baseline" }`または`{ eligibility = "experimental-opt-in" }`。既定はexperimental。`validation`は指定できない。 |
+
+次のkeyも任意です。各tableはこれ以外のkeyを受け付けません。
+
+| Key | 型 |
+| --- | --- |
+| `http_headers` | header nameと静的文字列値のmap |
+| `env_http_headers` | header nameと環境変数名のmap |
+| budget fields | 下表の整数値 |
+| `max_questions` | 指定する場合は正の安全な整数。省略時は個別上限なし。 |
+
+`http_headers`は静的な文字列値のmap、`env_http_headers`は環境変数名のmapです。header nameはHTTP token構文、valueは前後空白のない表示可能ASCII文字列に限ります。重複名は大小文字を無視して拒否します。次のheader名は使用できません。
+
+| 拒否するheader | 名前 |
+| --- | --- |
+| 認証・形式 | `Authorization`, `Content-Type`, `Accept` |
+| 接続先・body | `Host`, `Content-Length`, `Content-Encoding`, `Transfer-Encoding` |
+| 接続制御 | `Connection`, `Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Expect` |
+| proxy | `Proxy-*` |
+
+カスタムのbudget keyは次のとおりです。いずれも省略できます。
+
+| Key | 既定値 |
+| --- | ---: |
+| `context_window_tokens` | 64,000 |
+| `context_safety_margin_tokens` | 16,000 |
+| `max_input_bytes` | 48,000 |
+| `max_state_plus_longest_question_tokens` | 32,000 |
+| `state_question_safety_margin_tokens` | 8,000 |
+
+| Key | 既定値 |
+| --- | ---: |
+| `max_body_bytes` | 1,048,576 |
+| `max_response_bytes` | 1,048,576 |
+| `max_questions` | 個別上限なし（`null`） |
+| `timeout_ms` | 30,000 |
+
+上限は正の安全な整数、safety marginは0以上かつ対応する上限未満です。`timeout_ms`の最大値は2,147,483,647です。`max_questions`は、指定する場合に正の安全な整数です。これらはローカルのadmission制限であり、provider側のcapacityを保証しません。
+
+カスタムbindingは`noul`、`choice`、`score` question typeとquestion IDのpreserveを使います。request bodyは`{ model, state, questions }`で、送信先は`<base_url>/v1/systemone`です。Cloudflare envelope解除やscore補正、TypeSafe固有の入力上限判定は適用しません。応答は共有のstrict System One validatorで検査します。
+
+カスタムbindingは`modelFamily = "system-one"`、`modelVersion = "unversioned"`、`providerVersion = "user-defined-v1"`、`capabilityVersion = "system-one-custom-capabilities-v1"`を使います。limitationsは、既定値と利用者宣言のbudgetがproviderで検証されていないこと、live conformanceが確立していないこと、reported usageがcontext coverageを証明しないことを記録します。live conformanceがなくても`eligibility = "baseline"`は宣言できますが、readinessは`pending-evidence`のままです。
+
+設定ファイルがある場合、`NOULINT_PROVIDER`が設定内の選択と異なるとエラーです。同じ選択は許可されます。Cloudflareの`NOULINT_CLOUDFLARE_MODEL`も、設定内のmodelと異なる場合はエラーです。Cloudflareまたはカスタムproviderでは、空値を含め`NOULINT_API_URL`か`NOULINT_API_KEY`が設定されているとエラーになります。TypeSafeでは既存の認証設定を使います。選択していないproviderのcredentialは参照しません。`NOULINT_API_URL`と`NOULINT_API_KEY`はTypeSafe専用で、将来削除予定です。
+
+既定budget、明示budgetともにlocal safety limitです。custom capabilitiesはlive provider limitを裏付けません。カスタムbindingのvalidationは常に`pending-evidence`で、`baseline`を宣言してもcertificate readinessは`ready`になりません。
+
+Custom certificateはversion 3で、bindingとuser-config provenance evidenceを含みます。built-in certificateはversion 2、certificate bundleはversion 1のままです。定義hashにはbinding、origin、base URL、header名、`env_key`に指定した環境変数名を含めます。API key、静的header値、環境変数から展開した値は、成功certificateと失敗証跡のどちらにも記録せず、hash化もしません。`--replan`はversion 3 certificate内のbindingを検証して使うため、現在のユーザー設定やcredentialを読みません。署名と、保存されたpayloadからplan全体を独立に再導出する検証は行いません。
 
 ## 正規のSystem One境界
 
@@ -54,7 +141,9 @@ filesystem
 
 通常経路と旧SDK evaluatorは、同じ登録bindingの`jev-latest` aliasを送信します。通常経路は応答の`model`が`jev-`で始まることを検証し、1回の監査で異なるモデル名が混在すればERRORにします。旧SDK evaluatorは空でない`model`だけを検証します。旧SDK evaluatorのretryとtimeoutは引き続きSDK既定値です。Cloudflare adapterはカタログ上のモデルbindingを選びます。自動provider fallbackはありません。CLIの認証情報もproviderを自動選択しません。
 
-## Provider/model追加手順
+## 組み込みbindingの実装手順
+
+標準System One APIを使うユーザー定義providerは、ユーザー設定だけで登録できます。adapter code、catalog、core selection logicは追加しません。Noulint独自のtransportやresponse contractを持つprovider/modelを組み込みとして保守する場合は、次の手順を使います。
 
 新しいbindingを追加するときは、次の境界に変更を閉じ込めます。
 
@@ -188,7 +277,7 @@ projectとsupplementary source contextでは、機密pathを従来どおりsourc
 
 収集処理中にsource inventoryを照合します。最初のprovider request前と、certificate公開前にも入力を再収集してsnapshotを照合します。file addition、deletion、rename、contentまたはmembershipの差異があればERRORです。filesystemとGitを同一時点に固定するtransactionではありません。ABA変更を含め、全ての同時変更を排除できるとは主張しません。
 
-成功certificate（version 2）にはsnapshot、rule/question、obligation、ContextPlan、partition plan、evaluation、request evidence、usage、aggregation、readinessを含め、hashを検証します。partition planには、各chunkのsource ID、path、byte範囲、行範囲、content hash、sourceごとの被覆、partitionのstate hashを記録します。request evidenceには`partitionId`と、検証済み回答の`responseHash`を記録します。source本文やcredentialは含めません。証明書のNode/process操作は`certificate/node-filesystem.ts`に分離しています。相対出力pathは明示されたcwd capabilityを基準に解決し、絶対pathの解決ではcwdを読みません。filesystemが返すcwd・repository・出力先parentは絶対pathであることを確認し、暗黙のprocess cwdへのfallbackを拒否します。CLIの`--certificate`はreal Git rootと出力先の既存parentのrealpathを使い、解決後の新しいpathがrepository外にあることを要求します。出力先が既存なら拒否し、同じparent内でstageしたfileをlinkして公開した直後にsnapshotを再検証します。再検証に失敗した場合はdestinationの`dev`と`ino`がstage済みfileと一致するときだけrollbackし、他者による置換先は削除しません。rollback errorは明示します。artifactが一時的に見えること、identity確認とunlinkの間の競合、rollback失敗後にartifactが残る可能性があり、強いatomicity保証はありません。公開後の一時directory cleanup失敗ではcertificateを残し、warningと`published-with-cleanup-failure`状態を返します。audit integrityがverifiedでもprovider readinessがpendingまたはexperimentalのことがあります。
+成功certificateにはsnapshot、rule/question、obligation、ContextPlan、partition plan、evaluation、request evidence、usage、aggregation、readinessを含め、hashを検証します。built-in providerのcertificateはversion 2です。custom providerのcertificateはversion 3で、bindingとuser-config provenance evidenceを含みます。partition planには、各chunkのsource ID、path、byte範囲、行範囲、content hash、sourceごとの被覆、partitionのstate hashを記録します。request evidenceには`partitionId`と、検証済み回答の`responseHash`を記録します。source本文やcredentialは含めません。certificate bundleはversion 1です。証明書のNode/process操作は`certificate/node-filesystem.ts`に分離しています。相対出力pathは明示されたcwd capabilityを基準に解決し、絶対pathの解決ではcwdを読みません。filesystemが返すcwd・repository・出力先parentは絶対pathであることを確認し、暗黙のprocess cwdへのfallbackを拒否します。CLIの`--certificate`はreal Git rootと出力先の既存parentのrealpathを使い、解決後の新しいpathがrepository外にあることを要求します。出力先が既存なら拒否し、同じparent内でstageしたfileをlinkして公開した直後にsnapshotを再検証します。再検証に失敗した場合はdestinationの`dev`と`ino`がstage済みfileと一致するときだけrollbackし、他者による置換先は削除しません。rollback errorは明示します。artifactが一時的に見えること、identity確認とunlinkの間の競合、rollback失敗後にartifactが残る可能性があり、強いatomicity保証はありません。公開後の一時directory cleanup失敗ではcertificateを残し、warningと`published-with-cleanup-failure`状態を返します。audit integrityがverifiedでもprovider readinessがpendingまたはexperimentalのことがあります。
 
 configured exclusionの詳細と設定snapshotもcertificateのローカルevidenceに含めます。独立certificate verifierは保存済みsource、coverage、evidence hashを検証し、設定を再読込して判定しません。requestとevaluationのusage一致、attempt ledgerの連結、数量と合計の安全な数値範囲を検査し、単位別・phase別・retry・失敗のusageと件数もcoreから独立して再計算します。project modeの`--replan`は設定を含めたplanを再構築します。
 

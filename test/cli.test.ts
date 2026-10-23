@@ -73,7 +73,10 @@ test("CLI selects diff, staged, project, and working-tree alias modes", async ()
                             receivedSources.push(options.source);
                             return { status: "PASS", exitCode: 0 };
                         },
-                        { environment: {} },
+                        {
+                            environment: {},
+                            loadUserConfiguration: async () => undefined,
+                        },
                     ),
             ),
         ),
@@ -140,7 +143,10 @@ test("CLI forwards details only when the option was supplied", async () => {
                         });
                         return { status: "PASS", exitCode: 0 };
                     },
-                    { environment: {} },
+                    {
+                        environment: {},
+                        loadUserConfiguration: async () => undefined,
+                    },
                 ),
             ),
         ),
@@ -210,7 +216,10 @@ test("CLI selects the key environment variable from the endpoint configuration",
                         });
                         return { status: "PASS", exitCode: 0 };
                     },
-                    { environment },
+                    {
+                        environment,
+                        loadUserConfiguration: async () => undefined,
+                    },
                 ),
             ),
         ),
@@ -257,7 +266,10 @@ test("CLI rejects orphan custom keys and invalid endpoint URLs safely", async ()
     const outcomes = await withTemporaryRepository((cwd) =>
         Promise.all(
             invalidConfigurations.map(({ environment }) =>
-                main(["--cwd", cwd], PROJECT_ROOT, review, { environment }),
+                main(["--cwd", cwd], PROJECT_ROOT, review, {
+                    environment,
+                    loadUserConfiguration: async () => undefined,
+                }),
             ),
         ),
     );

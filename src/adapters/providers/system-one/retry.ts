@@ -18,12 +18,12 @@ export const systemOneRetryDelayMs = (
         retryAfterSecondsHeader === null
             ? Number.NaN
             : Number(retryAfterSecondsHeader);
-    const advertised =
-        Number.isFinite(retryAfterMs) && retryAfterMs >= 0
-            ? retryAfterMs
-            : Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0
-              ? retryAfterSeconds * 1000
-              : 0;
+    const advertised = Math.max(
+        Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : 0,
+        Number.isFinite(retryAfterSeconds) && retryAfterSeconds >= 0
+            ? retryAfterSeconds * 1000
+            : 0,
+    );
     const exponential = policy.initialBackoffMs * 2 ** Math.max(0, attempt - 1);
     return Math.min(policy.maxBackoffMs, Math.max(advertised, exponential));
 };

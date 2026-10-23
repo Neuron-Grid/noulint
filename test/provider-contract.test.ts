@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import { SystemOneProviderError } from "@/src/audit/system-one/errors.ts";
-import type { SystemOneProviderModelBinding } from "@/src/audit/system-one/model.ts";
 import {
     answers,
     captureFetch,
@@ -30,7 +28,7 @@ for (const providerCase of providerCases) {
         expect(result.questionIds).toEqual(Object.keys(request.questions));
         expect(result.answers).toEqual(answers);
         expect(Object.keys(sentBody.questions)).toEqual(
-            providerCase.providerId === "typesafe"
+            providerCase.binding.questionIdStrategy === "preserve"
                 ? Object.keys(request.questions)
                 : ["q0", "q1", "q2"],
         );
@@ -47,16 +45,7 @@ for (const providerCase of providerCases) {
     });
 
     test(`${providerCase.name} adapter rejects missing answers and retains response usage`, async () => {
-        const binding = resolveSystemOneBinding(providerCase.modelId, {
-            providerId: providerCase.providerId,
-        });
-        const oneAttemptBinding: SystemOneProviderModelBinding = {
-            ...binding,
-            capabilities: {
-                ...binding.capabilities,
-                retry: { ...binding.capabilities.retry, maxAttempts: 1 },
-            },
-        };
+        const binding = providerCase.binding;
         const incomplete = JSON.stringify({
             model: providerCase.reportedModel,
             answers: {},
@@ -65,15 +54,17 @@ for (const providerCase of providerCases) {
         const body = wrapResponse(providerCase, incomplete);
         const transport = captureFetch(() => new Response(body));
         const provider = providerCase.createBoundProvider(
-            oneAttemptBinding,
+            binding,
             transport.fetch,
         );
-        const failure = await provider
-            .evaluate(request, contextFor(providerCase))
-            .then(
-                () => undefined,
-                (error: unknown) => error,
-            );
+        const context = {
+            ...contextFor(providerCase),
+            usagePhase: "conformance" as const,
+        };
+        const failure = await provider.evaluate(request, context).then(
+            () => undefined,
+            (error: unknown) => error,
+        );
 
         expect(failure).toBeInstanceOf(SystemOneProviderError);
         if (!(failure instanceof SystemOneProviderError))
@@ -82,7 +73,7 @@ for (const providerCase of providerCases) {
             );
         expect(failure.usage).toEqual([
             {
-                phase: "evaluation",
+                phase: "conformance",
                 attempt: 1,
                 retry: false,
                 outcome: "failed",

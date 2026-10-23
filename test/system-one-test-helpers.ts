@@ -1,19 +1,27 @@
 import { createCloudflareSystemOneProvider } from "@/src/adapters/providers/cloudflare-clef.ts";
+import {
+    createCustomSystemOneBinding,
+    createCustomSystemOneProvider,
+} from "@/src/adapters/providers/custom.ts";
 import type { Fetch } from "@/src/adapters/providers/options.ts";
 import { createSystemOneProvider } from "@/src/adapters/providers/registry.ts";
+import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import { createTypeSafeSystemOneProvider } from "@/src/adapters/providers/typesafe.ts";
 import type {
+    ModelCapabilities,
     SystemOneAnswer,
     SystemOneEvaluationContext,
     SystemOneModelId,
+    SystemOneProviderId,
     SystemOneProviderModelBinding,
     SystemOneRequest,
 } from "@/src/audit/system-one/model.ts";
+import { hashCustomSystemOneDefinition } from "@/src/audit/system-one/provider-definition.ts";
 import type { SystemOneProvider } from "@/src/engine/ports/system-one.ts";
 
 type ProviderCase = {
     name: string;
-    providerId: "typesafe" | "cloudflare";
+    providerId: SystemOneProviderId;
     modelId: SystemOneModelId;
     requestedModel: string;
     /** The model name a live response reports; a moving alias resolves to a concrete version. */
@@ -23,7 +31,39 @@ type ProviderCase = {
         binding: SystemOneProviderModelBinding,
         fetch: Fetch,
     ) => SystemOneProvider;
+    binding: SystemOneProviderModelBinding;
 };
+
+const customDefinition = {
+    base_url: "https://system-one.invalid",
+    model: "review-model-v1",
+    response_model: { match: "exact", model: "review-model-v1" },
+    http_headers: {},
+    env_http_headers: {},
+    readiness: { eligibility: "baseline" },
+    context_window_tokens: 64_000,
+    context_safety_margin_tokens: 16_000,
+    max_input_bytes: 48_000,
+    max_state_plus_longest_question_tokens: 32_000,
+    state_question_safety_margin_tokens: 8_000,
+    max_body_bytes: 1_048_576,
+    max_response_bytes: 1_048_576,
+    max_questions: null,
+    timeout_ms: 30_000,
+} as const;
+
+const customBinding = createCustomSystemOneBinding({
+    id: "fixture",
+    model: "review-model",
+    definition: customDefinition,
+});
+const jevBinding = resolveSystemOneBinding("jev", { providerId: "typesafe" });
+const clefBinding = resolveSystemOneBinding("clef", {
+    providerId: "cloudflare",
+});
+const clefFlashBinding = resolveSystemOneBinding("clef-flash", {
+    providerId: "cloudflare",
+});
 
 export const providerCases: readonly ProviderCase[] = [
     {
@@ -32,6 +72,7 @@ export const providerCases: readonly ProviderCase[] = [
         modelId: "jev",
         requestedModel: "jev-latest",
         reportedModel: "jev-1.13.0",
+        binding: jevBinding,
         createProvider: (fetch) =>
             createSystemOneProvider({
                 provider: { name: "typesafe", apiKey: "typesafe-test-key" },
@@ -50,6 +91,7 @@ export const providerCases: readonly ProviderCase[] = [
         modelId: "clef",
         requestedModel: "clef",
         reportedModel: "clef",
+        binding: clefBinding,
         createProvider: (fetch) =>
             createSystemOneProvider({
                 provider: {
@@ -75,6 +117,7 @@ export const providerCases: readonly ProviderCase[] = [
         modelId: "clef-flash",
         requestedModel: "clef-flash",
         reportedModel: "clef-flash",
+        binding: clefFlashBinding,
         createProvider: (fetch) =>
             createSystemOneProvider({
                 provider: {
@@ -91,6 +134,28 @@ export const providerCases: readonly ProviderCase[] = [
                 apiToken: "cloudflare-test-token",
                 model: "clef-flash",
                 binding,
+                fetch,
+            }),
+    },
+    {
+        name: "Custom",
+        providerId: customBinding.providerId,
+        modelId: customBinding.modelId,
+        requestedModel: customBinding.requestModel,
+        reportedModel: "review-model-v1",
+        binding: customBinding,
+        createProvider: (fetch) =>
+            createCustomSystemOneProvider({
+                binding: customBinding,
+                baseUrl: customDefinition.base_url,
+                headers: {},
+                fetch,
+            }),
+        createBoundProvider: (binding, fetch) =>
+            createCustomSystemOneProvider({
+                binding,
+                baseUrl: customDefinition.base_url,
+                headers: {},
                 fetch,
             }),
     },
@@ -121,6 +186,26 @@ export const request: SystemOneRequest = {
     },
 };
 
+export const bindingWithCapabilities = (
+    binding: SystemOneProviderModelBinding,
+    capabilities: ModelCapabilities,
+) => {
+    const { definition, ...bindingWithoutDefinition } = binding;
+    if (definition === undefined) return { ...binding, capabilities };
+    const { definitionHash: _definitionHash, ...publicDefinition } = definition;
+    return {
+        ...bindingWithoutDefinition,
+        capabilities,
+        definition: {
+            ...publicDefinition,
+            definitionHash: hashCustomSystemOneDefinition(
+                { ...bindingWithoutDefinition, capabilities },
+                publicDefinition,
+            ),
+        },
+    };
+};
+
 export const answers: Record<string, SystemOneAnswer> = {
     "rule:unicode-Δ": { type: "noul", noul: 0.91 },
     "choice:behavior": {
@@ -144,7 +229,10 @@ export const contextFor = (
 ): SystemOneEvaluationContext => ({
     evaluationId: "system-one-test-evaluation",
     modelId: providerCase.modelId,
-    ...(providerCase.providerId === "cloudflare" ? { experimentalOptIn } : {}),
+    ...(providerCase.binding.capabilities.readiness.eligibility ===
+    "experimental-opt-in"
+        ? { experimentalOptIn }
+        : {}),
     audit: {
         planId: "plan-17",
         snapshotHash: "snapshot-hash",
@@ -156,7 +244,7 @@ export const contextFor = (
 });
 
 export const answersForWire = (providerCase: ProviderCase) => {
-    if (providerCase.providerId === "typesafe") return answers;
+    if (providerCase.binding.questionIdStrategy === "preserve") return answers;
     const entries = new Map<string, SystemOneAnswer>();
     const answerValues = Object.values(answers);
     for (const [index, answer] of answerValues.entries())
@@ -172,7 +260,7 @@ export const makeRawResult = (
     `{"model":${JSON.stringify(model)},"answers":${rawAnswers},"usage":{"input_tokens":17,"output_tokens":5}}`;
 
 export const wrapResponse = (providerCase: ProviderCase, result: string) =>
-    providerCase.providerId === "typesafe"
+    providerCase.providerId !== "cloudflare"
         ? result
         : `{"success":true,"errors":[],"messages":[],"result":${result}}`;
 

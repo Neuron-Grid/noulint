@@ -1,9 +1,10 @@
 import { cloneAndFreezeSystemOneValue } from "@/src/audit/system-one/foundation.ts";
 import type {
+    BuiltinSystemOneModelId,
+    BuiltinSystemOneProviderId,
     ModelCapabilities,
     SystemOneCapability,
     SystemOneModelDefinition,
-    SystemOneModelId,
     SystemOneProviderId,
     SystemOneProviderModelBinding,
 } from "@/src/audit/system-one/model.ts";
@@ -29,7 +30,7 @@ export const SYSTEM_ONE_MODEL_DEFINITIONS = cloneAndFreezeSystemOneValue({
         modelFamily: "system-one",
         modelVersion: "unversioned",
     },
-} satisfies Record<SystemOneModelId, SystemOneModelDefinition>);
+} satisfies Record<BuiltinSystemOneModelId, SystemOneModelDefinition>);
 
 const sharedCapabilities = [
     "bounded-transport",
@@ -55,7 +56,7 @@ export const SYSTEM_ONE_PROVIDER_DEFINITIONS = cloneAndFreezeSystemOneValue({
         credential: "apiToken",
         supportedCapabilities: sharedCapabilities,
     },
-} satisfies Record<SystemOneProviderId, SystemOneProviderDefinition>);
+} satisfies Record<BuiltinSystemOneProviderId, SystemOneProviderDefinition>);
 
 const capabilities = {
     typesafeJev: {
@@ -257,8 +258,15 @@ export const resolveSystemOneBinding = (
     const binding = matches[0];
     if (binding === undefined)
         throw new Error("Unsupported System One provider/model binding.");
-    const provider = SYSTEM_ONE_PROVIDER_DEFINITIONS[binding.providerId];
-    const model = SYSTEM_ONE_MODEL_DEFINITIONS[binding.modelId];
+    const provider = Object.values(SYSTEM_ONE_PROVIDER_DEFINITIONS).find(
+        (definition) => definition.providerId === binding.providerId,
+    );
+    const model = Object.values(SYSTEM_ONE_MODEL_DEFINITIONS).find(
+        (definition) => definition.modelId === binding.modelId,
+    );
+    if (provider === undefined || model === undefined) {
+        throw new Error("Unsupported System One provider/model definition.");
+    }
     const capabilitiesMatchBinding =
         binding.capabilities.providerId === binding.providerId &&
         binding.capabilities.modelId === binding.modelId &&

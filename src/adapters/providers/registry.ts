@@ -1,4 +1,6 @@
 import { createCloudflareSystemOneProvider } from "@/src/adapters/providers/cloudflare-clef.ts";
+import { createCustomSystemOneBinding } from "@/src/adapters/providers/custom/manifest.ts";
+import { createCustomSystemOneProvider } from "@/src/adapters/providers/custom.ts";
 import type {
     Fetch,
     ReviewClientOptions,
@@ -12,6 +14,7 @@ import {
 } from "@/src/adapters/providers/system-one/catalog.ts";
 import { createTypeSafeSystemOneProvider } from "@/src/adapters/providers/typesafe.ts";
 import type {
+    BuiltinSystemOneProviderId,
     ModelCapabilities,
     SystemOneModelDefinition,
     SystemOneModelId,
@@ -45,13 +48,13 @@ export const resolveSystemOneModel = (modelId: string) => {
 };
 
 type CredentialedProvider = ReturnType<typeof requireProviderCredentials>;
-type CredentialedProviderOf<Id extends SystemOneProviderId> = Extract<
+type CredentialedProviderOf<Id extends BuiltinSystemOneProviderId> = Extract<
     CredentialedProvider,
     { name: Id }
 >;
 
 /** How one provider's credentialed options select a model and create its adapter. */
-type ProviderAdapter<Id extends SystemOneProviderId> = {
+type ProviderAdapter<Id extends BuiltinSystemOneProviderId> = {
     modelId: (resolved: CredentialedProviderOf<Id>) => SystemOneModelId;
     create: (
         resolved: CredentialedProviderOf<Id>,
@@ -62,7 +65,7 @@ type ProviderAdapter<Id extends SystemOneProviderId> = {
 
 /** Registered adapters; adding a provider adds one entry here, not a selection branch. */
 const PROVIDER_ADAPTERS: {
-    [Id in SystemOneProviderId]: ProviderAdapter<Id>;
+    [Id in BuiltinSystemOneProviderId]: ProviderAdapter<Id>;
 } = {
     typesafe: {
         modelId: () => "jev",
@@ -87,7 +90,7 @@ const PROVIDER_ADAPTERS: {
     },
 };
 
-const selectionWith = <Id extends SystemOneProviderId>(
+const selectionWith = <Id extends BuiltinSystemOneProviderId>(
     providerId: Id,
     resolved: CredentialedProviderOf<Id>,
     fetch: Fetch | undefined,
@@ -113,6 +116,29 @@ const selectionWith = <Id extends SystemOneProviderId>(
  */
 export const resolveSystemOneSelection = (options: ReviewClientOptions) => {
     const resolved = requireProviderCredentials(resolveReviewProvider(options));
+    if (resolved.name === "custom") {
+        const binding = createCustomSystemOneBinding(resolved);
+        const credentials = resolved.credentials();
+        return {
+            providerId: binding.providerId,
+            modelId: binding.modelId,
+            modelDefinition: {
+                modelId: binding.modelId,
+                modelFamily: binding.capabilities.modelFamily,
+                modelVersion: binding.capabilities.modelVersion,
+            },
+            binding,
+            capabilities: binding.capabilities,
+            provider: createCustomSystemOneProvider({
+                binding,
+                baseUrl: resolved.definition.base_url,
+                ...credentials,
+                ...(options.fetch === undefined
+                    ? {}
+                    : { fetch: options.fetch }),
+            }),
+        };
+    }
     return selectionWith(resolved.name, resolved, options.fetch);
 };
 

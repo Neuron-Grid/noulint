@@ -83,7 +83,7 @@ The pipeline does not sign, notarize, or staple macOS binaries. macOS Gatekeeper
 
 ## Configure the API endpoint and key
 
-`NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. The default binding is TypeSafe with the Jev `jev-latest` alias. Its `self-audited` binding readiness (certificate readiness `ready`) records the historical full-repository run against `jev-1.13.0`; that run used partition-local evaluation and does not establish the current built-in whole-context guarantee. `jev-latest` may now resolve to a different version. Noulint core production approval and model accuracy are separate. Cloudflare Clef and Clef-flash are experimental and require `--experimental-provider`. All selected providers use the same fail-closed audit checks. A complete audit certificate records audit integrity separately from provider readiness and model accuracy.
+If `~/.config/noulint/config.toml` exists, its `model_provider` and `model` select the provider and model. If it is absent, `NOULINT_PROVIDER` selects `typesafe` (the default) or `cloudflare`, preserving the existing environment-based behavior. Empty or unknown values are configuration errors. Credentials do not select a provider, and failures never forward content to another service. The default binding is TypeSafe with the Jev `jev-latest` alias. Its `self-audited` binding readiness (certificate readiness `ready`) records the historical full-repository run against `jev-1.13.0`; that run used partition-local evaluation and does not establish the current built-in whole-context guarantee. `jev-latest` may now resolve to a different version. Noulint core production approval and model accuracy are separate. Cloudflare Clef and Clef-flash are experimental and require `--experimental-provider`. All selected providers use the same fail-closed audit checks. A complete audit certificate records audit integrity separately from provider readiness and model accuracy.
 
 By default, Noulint sends reviews to `https://api.typesafe.ai` using `TYPESAFE_API_KEY` and the `jev-latest` model alias. Any reported `jev-*` model is accepted, but every response in one audit must report the same model. Keys are read only from process environment variables, never command-line arguments. The standalone build does not auto-load `.env` or `bunfig.toml`. The source commands use `bun --no-env-file`; putting credentials in `.env` alone does not configure the CLI.
 
@@ -97,12 +97,69 @@ export TYPESAFE_API_KEY
 
 For continued use, provide the key through an existing secret manager, CI/CD protected variable, or another environment-injection mechanism appropriate to your system. Do not commit the key or put it in command-line arguments.
 
-With `NOULINT_PROVIDER=typesafe` (or no provider setting), you can choose any trusted endpoint that meets the HTTPS URL requirements and API protocol below. There is no TypeSafe-compatible endpoint allowlist. Explicitly set both of these process environment variables:
+### Select a provider with a user configuration file
+
+Put the provider selection in `~/.config/noulint/config.toml`. The file is strictly validated against configuration schema version 1; unknown keys and invalid values fail before a request is sent. The root `model` is a logical model ID. A custom provider's `model` is the model name sent to its API.
+
+```toml
+version = 1
+model_provider = "team-api"
+model = "review-model"
+
+[model_providers.team-api]
+base_url = "https://system-one.example"
+model = "vendor-model-v1"
+env_key = "TEAM_SYSTEM_ONE_API_KEY"
+response_model = { match = "prefix", prefix = "vendor-model-" }
+
+[model_providers.team-api.http_headers]
+"X-Client" = "noulint"
+
+[model_providers.team-api.env_http_headers]
+"X-Tenant" = "TEAM_SYSTEM_ONE_TENANT"
+
+[model_providers.team-api.readiness]
+eligibility = "experimental-opt-in"
+```
+
+The example's API key and tenant value come from process environment variables. The config file stores only their variable names. `env_key` is optional; when omitted, Noulint sends no `Authorization` header. The endpoint must implement the standard System One request and response format at `<base_url>/v1/systemone`, over HTTPS. HTTP, URL credentials, query strings, and fragments are rejected. A trailing slash is removed.
+
+The root `model_provider` may select `typesafe`, `cloudflare`, or a custom ID. Select built-in bindings with these pairs:
+
+| `model_provider` | `model` |
+| --- | --- |
+| `typesafe` | `jev` |
+| `cloudflare` | `clef` or `clef-flash` |
+
+Custom provider and model IDs must start with a lowercase letter and contain only lowercase letters, digits, `_`, or `-`, up to 64 characters. The reserved IDs `typesafe` and `cloudflare` cannot be defined in `model_providers`. A user config is read only from the path above; project `.noulint.json` files and repository-local config files do not select providers.
+
+When the user config exists, environment variables follow these rules:
+
+| Variable | Handling |
+| --- | --- |
+| `NOULINT_PROVIDER` | Errors when it conflicts with the configured provider. |
+| `NOULINT_CLOUDFLARE_MODEL` | Must match the configured model when Cloudflare is selected. |
+| `NOULINT_API_URL`, `NOULINT_API_KEY` | Either variable causes an error for Cloudflare or a custom provider, even when empty. |
+
+TypeSafe keeps its existing credential variables. Cloudflare uses `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. Credentials for unselected providers are ignored.
+
+Custom providers use the shared System One request, admission, response validation, and retry contract.
+
+- Model response: the reported model must match the request model, unless `response_model` declares an exact or prefix rule. Every response in one audit must report the same model.
+- Success: only HTTP 200 with a valid response succeeds.
+- Retry: other HTTP statuses, invalid responses, and timeouts retry up to four attempts. The delay is the larger of exponential backoff and valid `Retry-After` hints, capped at one second.
+- Connection failure: DNS lookup failures, unreachable networks, and refused connections stop without retry.
+
+Custom budgets are local safety limits, not claims about the API's actual capacity. A custom binding remains `pending-evidence` even when `eligibility = "baseline"`; baseline only removes the CLI opt-in requirement. Experimental bindings require `--experimental-provider`.
+
+`NOULINT_API_URL` and `NOULINT_API_KEY` remain TypeSafe-only settings and are planned for removal in a future release. They do not select a provider.
+
+When TypeSafe is selected, including through the user config, you can choose any trusted endpoint that meets the HTTPS URL requirements and API protocol below. There is no TypeSafe-compatible endpoint allowlist. Explicitly set both of these process environment variables:
 
 | Variable | Meaning |
 | --- | --- |
-| `NOULINT_API_URL` | HTTPS base URL, optionally including a port and a base path. |
-| `NOULINT_API_KEY` | Key for that endpoint. `TYPESAFE_API_KEY` is never used as a fallback when `NOULINT_API_URL` is set. |
+| `NOULINT_API_URL` | TypeSafe HTTPS base URL, optionally including a port and a base path. |
+| `NOULINT_API_KEY` | TypeSafe key for that endpoint. `TYPESAFE_API_KEY` is never used as a fallback when `NOULINT_API_URL` is set. |
 
 A nonempty `NOULINT_API_KEY` without `NOULINT_API_URL` is a configuration error. An explicitly empty or invalid URL is also an error. A missing or blank key is an error only when content needs sending.
 
@@ -114,7 +171,7 @@ Trailing slashes on the base URL are removed. Endpoints implementing this protoc
 
 ### Cloudflare configuration
 
-Set these process environment variables to select Clef:
+When the user config is absent, set these process environment variables to select Clef:
 
 | Variable | Meaning |
 | --- | --- |

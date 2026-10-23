@@ -127,7 +127,11 @@ test("CLI defaults to TypeSafe despite unselected Cloudflare credentials", async
             ["--staged", "--cwd", cwd],
             PROJECT_ROOT,
             reviewThrough(http.fetch),
-            { environment, output: captureOutput().output },
+            {
+                environment,
+                output: captureOutput().output,
+                loadUserConfiguration: async () => undefined,
+            },
         );
     });
 
@@ -167,6 +171,7 @@ test("selected TypeSafe without a key ignores Cloudflare credentials and library
                     CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN,
                 },
                 output: captureOutput().output,
+                loadUserConfiguration: async () => undefined,
             },
         );
     });
@@ -200,6 +205,7 @@ test("selected Cloudflare does not fall back to an available TypeSafe key", asyn
                     TYPESAFE_API_KEY: typesafeKey,
                 },
                 output: captureOutput().output,
+                loadUserConfiguration: async () => undefined,
             },
         );
     });
@@ -231,6 +237,7 @@ test("selected Cloudflare reports a missing token when its account ID is valid",
                     TYPESAFE_API_KEY: TYPESAFE_KEY,
                 },
                 output: captureOutput().output,
+                loadUserConfiguration: async () => undefined,
             },
         );
     });
@@ -265,7 +272,11 @@ test("CLI requires experimental opt-in for Cloudflare and accepts its explicit f
             ["--staged", "--cwd", cwd],
             PROJECT_ROOT,
             reviewThrough(http.fetch),
-            { environment, output: warnings.output },
+            {
+                environment,
+                output: warnings.output,
+                loadUserConfiguration: async () => undefined,
+            },
         );
     });
     if (withoutOptIn.status !== "ERROR")
@@ -280,7 +291,11 @@ test("CLI requires experimental opt-in for Cloudflare and accepts its explicit f
             ["--experimental-provider", "--staged", "--cwd", cwd],
             PROJECT_ROOT,
             reviewThrough(http.fetch),
-            { environment, output: warnings.output },
+            {
+                environment,
+                output: warnings.output,
+                loadUserConfiguration: async () => undefined,
+            },
         );
     });
 
@@ -301,13 +316,21 @@ test("CLI help and version bypass invalid provider configuration without credent
         ["--help"],
         PROJECT_ROOT,
         reviewThrough(http.fetch),
-        { environment, output: output.output },
+        {
+            environment,
+            output: output.output,
+            loadUserConfiguration: async () => undefined,
+        },
     );
     const versionOutcome = await main(
         ["--version"],
         PROJECT_ROOT,
         reviewThrough(http.fetch),
-        { environment, output: output.output },
+        {
+            environment,
+            output: output.output,
+            loadUserConfiguration: async () => undefined,
+        },
     );
 
     expect(help.status).toBe(0);

@@ -58,6 +58,13 @@ test("System One retry delays respect exponential backoff and the configured cei
             policy,
         ),
     ).toBe(200);
+    expect(
+        systemOneRetryDelayMs(
+            new Headers({ "retry-after": "0.8", "retry-after-ms": "25" }),
+            1,
+            policy,
+        ),
+    ).toBe(800);
 });
 
 test("System One deadlines and retry waits ignore ambient timer replacement", () => {
