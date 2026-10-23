@@ -135,7 +135,9 @@ filesystem
 | `src/review/` | 設定、adapter、Engine、reportingを組み立てます。`prepare.ts`が公開前の監査を完了し、`request.ts`がsnapshot検証を待ち、証明書callback、通常出力の順に公開します。 |
 | `src/shared/` | `src/shared/async.ts`がengineとadaptersで使う、順序を保つ非同期処理と失敗を値として扱うhelperを提供します。 |
 
-`src/index.ts`がpackageの公開APIです。`src/type/`は既存の型を所有元からnamed re-exportする互換窓口で、`src/type/review.ts`はreview結果・usageの既存型exportを維持します。内部moduleは所有元を直接importします。依存の許可範囲は`.agent/domain-map.json`に定義し、`test/architecture.test.ts`で型だけのimportを含めた依存方向と循環を検査します。禁止module判定は`node:`などのprefix付きbuiltinとbare builtin名を扱い、global参照はproperty accessとelement accessの両方を検査します。
+`src/index.ts`がpackageの公開APIです。`src/type/`は既存の型を所有元からnamed re-exportする互換窓口で、`src/type/review.ts`はreview結果・usageの既存型exportを維持します。内部moduleは所有元を直接importします。依存の許可範囲は`.agent/domain-map.json`に定義し、`test/architecture.test.ts`で所有範囲と許可依存を固定した契約と照合します。AdaptersからEngineへの参照はportに限定します。
+
+依存先はプロジェクトの`tsconfig.json`を継承したTypeScriptのモジュール解決で判定します。通常のimport、型だけのimport、re-export、文字列リテラルのdynamic importとrequireを辺として記録し、ファイル単位とドメイン単位の循環を検査します。未解決の内部参照と、依存先を静的に決められないdynamic importやrequireは検査エラーにします。禁止module判定はprefix付きとbare builtin名を扱い、Audit CoreとEngineの外部I/O、時刻、乱数の直接参照も検査します。この二つのドメインでは、検証済みの`crypto`と`path/posix`以外の外部moduleも未検証として拒否します。`crypto`のruntime bindingは`createHash`の名前付きimport・re-exportに限定します。別名を介した任意の呼び出しや反射的なアクセス、`path/posix`のすべての呼び出しの純粋性まで証明する検査ではないため、意味的な責務はコードレビューで別途確認します。
 
 証明書の内容とbundle serialization/hash validationは`src/audit/mece/certificate.ts`が所有します。`src/adapters/certificate.ts`は出力pathを検証し、bytesをstageしてsnapshot検証後に新規fileとして公開します。公開失敗時のrollbackと既知の競合範囲は[証明書の説明](../README-ja.md#使い方)を参照してください。
 

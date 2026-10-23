@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { dirname, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { collectReviewInput } from "@/src/adapters/source.ts";
 import {
     parseSourceFacts,
@@ -10,6 +10,34 @@ import {
 
 type Domain = { id: string; owns: string[]; talksTo: string[] };
 type DomainMap = { version: 1; domains: Domain[] };
+const permittedDependencies: Record<string, string[]> = {
+    "public-api": ["audit", "config", "review"],
+    cli: ["audit", "config", "reporting", "review"],
+    config: [],
+    git: [],
+    audit: [],
+    engine: ["audit", "shared"],
+    adapters: ["audit", "config", "engine", "git", "shared"],
+    reporting: ["audit", "engine"],
+    review: ["adapters", "audit", "config", "engine", "reporting"],
+    type: [
+        "adapters",
+        "audit",
+        "cli",
+        "config",
+        "engine",
+        "git",
+        "reporting",
+        "review",
+    ],
+    shared: [],
+};
+const expectedOwnership = Object.fromEntries([
+    ["public-api", ["src/index.ts"]],
+    ...Object.keys(permittedDependencies)
+        .filter((domain) => domain !== "public-api")
+        .map((domain) => [domain, [`src/${domain}`]]),
+]);
 
 const root = resolve(import.meta.dir, "..");
 const nodeBuiltinModules = new Set(
@@ -78,22 +106,6 @@ const ownerFor = (file: string, domains: Domain[]) => {
     return owners.length === 1 ? owners[0] : undefined;
 };
 
-const resolveSource = (
-    from: string,
-    specifier: string,
-    allFiles: Set<string>,
-) => {
-    const base = specifier.startsWith("@/src/")
-        ? resolve(root, specifier.slice(2))
-        : specifier.startsWith(".")
-          ? resolve(dirname(from), specifier)
-          : undefined;
-    if (base === undefined) return undefined;
-    return [base, `${base}.ts`, resolve(base, "index.ts")].find((path) =>
-        allFiles.has(path),
-    );
-};
-
 const cyclesIn = (graph: Map<string, string[]>) => {
     const cycles: string[][] = [];
     const completed = new Set<string>();
@@ -141,39 +153,33 @@ const reportResolvedDependency = (
     return undefined;
 };
 
-const reportUnresolvedDependency = (file: string, specifier: string) =>
-    specifier.startsWith("@/src/")
-        ? `${relative(root, file)} cannot resolve ${specifier}`
-        : undefined;
-
-type InspectionContext = { domains: Domain[]; knownFiles: Set<string> };
-
-const inspectModuleSpecifier = (
-    file: string,
-    specifier: string,
-    owner: Domain,
-    context: InspectionContext,
-) => {
-    const target = resolveSource(file, specifier, context.knownFiles);
-    if (target === undefined) {
-        const error = reportUnresolvedDependency(file, specifier);
-        return { dependency: undefined, error };
-    }
-    return {
-        dependency: target,
-        error: reportResolvedDependency(file, target, owner, context.domains),
-    };
+const coreModuleFailure = ({
+    specifier,
+    target,
+}: SourceFacts["dependencies"][number]) => {
+    if (
+        ["node:crypto", "crypto", "node:path/posix", "path/posix"].includes(
+            specifier,
+        )
+    )
+        return undefined;
+    if (
+        target !== undefined &&
+        relative(root, target).replaceAll("\\", "/").startsWith("src/")
+    )
+        return undefined;
+    const builtin =
+        specifier.startsWith("bun:") ||
+        specifier.startsWith("node:") ||
+        nodeBuiltinModules.has(specifier);
+    return builtin
+        ? `imports forbidden I/O module ${specifier}`
+        : `has unverified external dependency ${specifier}`;
 };
-
-const isForbiddenIoModule = (specifier: string) =>
-    specifier.startsWith("bun:") ||
-    ((specifier.startsWith("node:") || nodeBuiltinModules.has(specifier)) &&
-        !["crypto", "path/posix"].includes(specifier.replace(/^node:/, "")));
 
 const inspectSourceFile = (
     file: string,
     domains: Domain[],
-    knownFiles: Set<string>,
     source: SourceFacts,
 ) => {
     const errors: string[] = [];
@@ -184,35 +190,62 @@ const inspectSourceFile = (
         return { dependencies, errors };
     }
 
-    const specifiers = source.modules;
-    const context = { domains, knownFiles };
-    for (const specifier of specifiers) {
-        const result = inspectModuleSpecifier(file, specifier, owner, context);
-        if (result.dependency !== undefined)
-            dependencies.push(result.dependency);
-        if (result.error !== undefined) errors.push(result.error);
-    }
+    const dependencyResult = inspectDependencies(file, owner, domains, source);
+    dependencies.push(...dependencyResult.dependencies);
+    errors.push(...dependencyResult.errors);
     errors.push(
         ...forbiddenGlobals(source, owner.id).map(
             (violation) =>
                 `${owner.id} uses forbidden global ${violation} (${relative(root, file)})`,
         ),
     );
+    return { dependencies, errors };
+};
+
+const inspectDependencies = (
+    file: string,
+    owner: Domain,
+    domains: Domain[],
+    source: SourceFacts,
+) => {
+    const dependencies: string[] = [];
+    const errors = source.unresolved.map(
+        (specifier) =>
+            `${relative(root, file)} cannot resolve internal dependency ${specifier}`,
+    );
+    errors.push(
+        ...source.dynamic.map(
+            (dependency) => `${relative(root, file)} has ${dependency}`,
+        ),
+    );
+    for (const { target } of source.dependencies) {
+        if (
+            target === undefined ||
+            !relative(root, target).replaceAll("\\", "/").startsWith("src/")
+        )
+            continue;
+        dependencies.push(target);
+        const error = reportResolvedDependency(file, target, owner, domains);
+        if (error !== undefined) errors.push(error);
+    }
     if (owner.id === "audit" || owner.id === "engine") {
         errors.push(
-            ...specifiers
-                .filter(isForbiddenIoModule)
-                .map(
-                    (specifier) =>
-                        `${owner.id} imports forbidden I/O module ${specifier} (${relative(root, file)})`,
-                ),
+            ...source.dependencies
+                .filter(
+                    ({ specifier }) => !source.unresolved.includes(specifier),
+                )
+                .flatMap((dependency) => {
+                    const failure = coreModuleFailure(dependency);
+                    return failure === undefined
+                        ? []
+                        : [`${owner.id} ${failure} (${relative(root, file)})`];
+                }),
         );
     }
     return { dependencies, errors };
 };
 
 const architectureErrors = (files: string[], domains: Domain[]) => {
-    const knownFiles = new Set(files);
     const graph = new Map<string, string[]>();
     const errors: string[] = [];
     const sources = parseSources(
@@ -220,16 +253,37 @@ const architectureErrors = (files: string[], domains: Domain[]) => {
     );
     for (const source of sources) {
         const { file } = source;
-        const result = inspectSourceFile(file, domains, knownFiles, source);
+        const result = inspectSourceFile(file, domains, source);
         graph.set(file, result.dependencies);
         errors.push(...result.errors);
     }
-    for (const cycle of cyclesIn(graph)) {
-        errors.push(
-            `source dependency cycle: ${cycle.map((file) => relative(root, file)).join(" -> ")}`,
-        );
-    }
+    errors.push(...dependencyCycleErrors(graph, domains));
     return errors;
+};
+
+const dependencyCycleErrors = (
+    graph: Map<string, string[]>,
+    domains: Domain[],
+) => {
+    const domainGraph = new Map(domains.map(({ id }) => [id, [] as string[]]));
+    for (const [file, targets] of graph) {
+        const owner = ownerFor(file, domains);
+        if (owner === undefined) continue;
+        for (const targetFile of targets) {
+            const target = ownerFor(targetFile, domains);
+            if (target !== undefined && target.id !== owner.id)
+                domainGraph.get(owner.id)?.push(target.id);
+        }
+    }
+    return [
+        ...cyclesIn(graph).map(
+            (cycle) =>
+                `source dependency cycle: ${cycle.map((file) => relative(root, file)).join(" -> ")}`,
+        ),
+        ...cyclesIn(domainGraph).map(
+            (cycle) => `domain dependency cycle: ${cycle.join(" -> ")}`,
+        ),
+    ];
 };
 
 const readDomainMap = (): DomainMap =>
@@ -289,6 +343,12 @@ test("domain map owns every source file and permits all direct dependencies", ()
         map.domains.length,
     );
     expect(
+        Object.fromEntries(map.domains.map(({ id, talksTo }) => [id, talksTo])),
+    ).toEqual(permittedDependencies);
+    expect(
+        Object.fromEntries(map.domains.map(({ id, owns }) => [id, owns])),
+    ).toEqual(expectedOwnership);
+    expect(
         architectureErrors(sourceFiles(resolve(root, "src")), map.domains),
     ).toEqual([]);
 });
@@ -315,7 +375,6 @@ test.each([
             inspectSourceFile(
                 file,
                 [{ id: "audit", owns: ["src/audit"], talksTo: [] }],
-                new Set([file]),
                 parseSource(text),
             ),
         ).toEqual({ dependencies: [], errors: [...errors] });
@@ -360,6 +419,197 @@ test("dependency inspection handles side-effect imports, re-exports, and ignores
         "./legacy.ts",
         "./model.ts",
         "./constructed.ts",
+    ]);
+});
+
+test("empty named imports retain their runtime module edge", () => {
+    const files = new Map([
+        [
+            resolve(root, "src/engine/entry.ts"),
+            'import {} from "../audit/value.ts"; export {} from "../audit/value.ts";',
+        ],
+        [resolve(root, "src/audit/value.ts"), "export const value = 1;"],
+    ]);
+    const entry = parseSources(files).find(({ file }) =>
+        file.endsWith("entry.ts"),
+    );
+    expect(
+        entry?.dependencies.map(({ kind, target }) => ({ kind, target })),
+    ).toEqual([
+        { kind: "runtime", target: resolve(root, "src/audit/value.ts") },
+        { kind: "runtime", target: resolve(root, "src/audit/value.ts") },
+    ]);
+});
+
+test("TypeScript resolution follows path aliases and retains type-only edges", () => {
+    const files = new Map([
+        [
+            resolve(root, "src/engine/entry.ts"),
+            [
+                'import type DefaultValue from "@/src/audit/value.ts";',
+                'import type * as ValueNamespace from "@/src/audit/value.ts";',
+                'import implementation = require("../audit/value.ts");',
+                'const runtime = require("../audit/value.ts");',
+                'const lazy = import("../audit/value.ts");',
+            ].join("\n"),
+        ],
+        [
+            resolve(root, "src/audit/value.ts"),
+            "export type Value = string; export default 1;",
+        ],
+    ]);
+    const entry = parseSources(files).find(({ file }) =>
+        file.endsWith("entry.ts"),
+    );
+    expect(entry?.dependencies).toEqual([
+        {
+            specifier: "@/src/audit/value.ts",
+            target: resolve(root, "src/audit/value.ts"),
+            kind: "type-only",
+        },
+        {
+            specifier: "@/src/audit/value.ts",
+            target: resolve(root, "src/audit/value.ts"),
+            kind: "type-only",
+        },
+        {
+            specifier: "../audit/value.ts",
+            target: resolve(root, "src/audit/value.ts"),
+            kind: "runtime",
+        },
+        {
+            specifier: "../audit/value.ts",
+            target: resolve(root, "src/audit/value.ts"),
+            kind: "runtime",
+        },
+        {
+            specifier: "../audit/value.ts",
+            target: resolve(root, "src/audit/value.ts"),
+            kind: "runtime",
+        },
+    ]);
+});
+
+test("type-only re-exports remain graph edges and expose cycles", () => {
+    const a = resolve(root, "src/audit/a.ts");
+    const b = resolve(root, "src/audit/b.ts");
+    const facts = parseSources(
+        new Map([
+            [a, 'export type { B } from "@/src/audit/b.ts";'],
+            [b, 'export type { A } from "@/src/audit/a.ts";'],
+        ]),
+    );
+    const graph = new Map(
+        facts.map(({ file, dependencies }) => [
+            file,
+            dependencies.flatMap(({ target }) =>
+                target === undefined ? [] : [target],
+            ),
+        ]),
+    );
+    expect(facts.map(({ dependencies }) => dependencies[0]?.kind)).toEqual([
+        "type-only",
+        "type-only",
+    ]);
+    expect(cyclesIn(graph)).toEqual([[a, b, a]]);
+});
+
+test("resolved runtime and type-only edges enforce domain boundaries", () => {
+    const sources = new Map([
+        [
+            "src/audit/boundary.ts",
+            'import type { Token } from "@/src/engine/boundary.ts";',
+        ],
+        [
+            "src/engine/boundary.ts",
+            'export type Token = string; import "@/src/adapters/boundary.ts";',
+        ],
+        [
+            "src/adapters/boundary.ts",
+            'import type { Token } from "@/src/engine/internal-boundary.ts";',
+        ],
+        ["src/engine/internal-boundary.ts", "export type Token = string;"],
+        [
+            "src/adapters/allowed-boundary.ts",
+            'import type { Token } from "@/src/engine/ports/boundary.ts";',
+        ],
+        ["src/engine/ports/boundary.ts", "export type Token = string;"],
+        ["src/audit/runtime-boundary.ts", 'import "@/src/engine/boundary.ts";'],
+        [
+            "src/adapters/index-boundary.ts",
+            'import type { Token } from "@/src/audit/index-boundary";',
+        ],
+        ["src/audit/index-boundary/index.ts", "export type Token = string;"],
+    ]);
+    const domains = readDomainMap().domains;
+    const facts = parseSources(
+        new Map(
+            [...sources].map(([file, text]) => [resolve(root, file), text]),
+        ),
+    );
+    expect(
+        facts.flatMap(
+            (source) => inspectSourceFile(source.file, domains, source).errors,
+        ),
+    ).toEqual([
+        "audit cannot depend on engine (src/audit/boundary.ts -> src/engine/boundary.ts)",
+        "engine cannot depend on adapters (src/engine/boundary.ts -> src/adapters/boundary.ts)",
+        "adapters may depend on engine only through ports (src/adapters/boundary.ts -> src/engine/internal-boundary.ts)",
+        "audit cannot depend on engine (src/audit/runtime-boundary.ts -> src/engine/boundary.ts)",
+    ]);
+    expect(
+        facts.find(({ file }) => file.endsWith("index-boundary.ts"))
+            ?.dependencies,
+    ).toEqual([
+        {
+            specifier: "@/src/audit/index-boundary",
+            target: resolve(root, "src/audit/index-boundary/index.ts"),
+            kind: "type-only",
+        },
+    ]);
+});
+
+test("domain cycles are rejected even when the file graph is acyclic", () => {
+    const graph = new Map([
+        [resolve(root, "src/shared/a.ts"), [resolve(root, "src/audit/b.ts")]],
+        [resolve(root, "src/audit/c.ts"), [resolve(root, "src/shared/d.ts")]],
+    ]);
+    expect(dependencyCycleErrors(graph, readDomainMap().domains)).toEqual([
+        "domain dependency cycle: audit -> shared -> audit",
+    ]);
+});
+
+test.each([
+    'import { createAgent } from "@typesafe-ai/sdk";',
+    'import type { Agent } from "@typesafe-ai/sdk";',
+])("core does not silently accept unverified provider packages: %s", (text) => {
+    expect(
+        inspectSourceFile(
+            resolve(root, "src/audit/external.ts"),
+            readDomainMap().domains,
+            parseSource(text),
+        ).errors,
+    ).toEqual([
+        "audit has unverified external dependency @typesafe-ai/sdk (src/audit/external.ts)",
+    ]);
+});
+
+test("internal unresolved and non-literal imports are reported as unverified", () => {
+    const source = parseSource(
+        'import "./missing.ts"; import(variable); require(name);',
+    );
+    expect(source.unresolved).toEqual(["./missing.ts"]);
+    expect(source.dynamic).toHaveLength(2);
+    expect(
+        inspectSourceFile(
+            resolve(root, "src/audit/inspection-fixture.ts"),
+            [{ id: "audit", owns: ["src/audit"], talksTo: [] }],
+            source,
+        ).errors,
+    ).toEqual([
+        "src/audit/inspection-fixture.ts cannot resolve internal dependency ./missing.ts",
+        "src/audit/inspection-fixture.ts has non-literal dependency at offset 23",
+        "src/audit/inspection-fixture.ts has non-literal dependency at offset 41",
     ]);
 });
 
@@ -446,6 +696,63 @@ test("core boundary detects forbidden globals accessed only by string-literal el
     ).toEqual(["console", "globalThis property access", "process.env"]);
 });
 
+test.each([
+    {
+        text: 'import { createHash as digest } from "node:crypto"; digest("sha256");',
+        globals: [],
+    },
+    { text: 'import type { Hash } from "node:crypto";', globals: [] },
+    {
+        text: 'import { randomUUID as id } from "node:crypto"; id();',
+        globals: ["unrestricted crypto binding"],
+    },
+    {
+        text: 'import * as crypto from "crypto";',
+        globals: ["unrestricted crypto binding"],
+    },
+    {
+        text: 'const crypto = require("crypto");',
+        globals: ["unrestricted crypto binding"],
+    },
+    {
+        text: 'const crypto = import("node:crypto");',
+        globals: ["unrestricted crypto binding"],
+    },
+    {
+        text: 'export * from "node:crypto";',
+        globals: ["unrestricted crypto binding"],
+    },
+])(
+    "crypto exception permits deterministic bindings only: %j",
+    ({ text, globals }) => {
+        expect(forbiddenGlobals(parseSource(text), "audit")).toEqual([
+            ...globals,
+        ]);
+    },
+);
+
+test("core boundary rejects additional runtime I/O, time, and random sources", () => {
+    const source = parseSource(
+        "Bun.file(path); Bun.write(path, data); Bun.spawn([]); Bun.nanoseconds(); Deno.readTextFile(path); Date.now(); new Date(); performance.now(); process.hrtime(); Math.random(); crypto.randomUUID();",
+    );
+    expect(
+        forbiddenGlobals(source, "engine").toSorted((a, b) =>
+            a.localeCompare(b),
+        ),
+    ).toEqual([
+        "Bun.file",
+        "Bun.nanoseconds",
+        "Bun.spawn",
+        "Bun.write",
+        "crypto.randomUUID",
+        "Date access",
+        "Deno.readTextFile",
+        "Math.random",
+        "performance.now",
+        "process.hrtime",
+    ]);
+});
+
 test("core boundary rejects bare Node builtins while preserving deterministic builtin exceptions", () => {
     const forbidden = parseSource(
         `import "fs"; import "fs/promises"; import "child_process";`,
@@ -455,7 +762,6 @@ test("core boundary rejects bare Node builtins while preserving deterministic bu
         inspectSourceFile(
             file,
             [{ id: "audit", owns: ["src/audit"], talksTo: [] }],
-            new Set([file]),
             forbidden,
         ).errors,
     ).toEqual([
@@ -469,7 +775,6 @@ test("core boundary rejects bare Node builtins while preserving deterministic bu
         inspectSourceFile(
             file,
             [{ id: "audit", owns: ["src/audit"], talksTo: [] }],
-            new Set([file]),
             permitted,
         ).errors,
     ).toEqual([]);
