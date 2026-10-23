@@ -41,6 +41,7 @@ pids
 *.pid.lock
 lib-cov
 coverage
+!src/audit/coverage/
 *.lcov
 .nyc_output
 .grunt

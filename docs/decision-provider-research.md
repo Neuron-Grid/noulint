@@ -5673,3 +5673,27 @@ production CLI経路を使って、このsnapshotのproject監査を実行した
 Noulint自身の全文は現在のJev binding予算に収まらず、自己監査の判定は`ERROR`である。これは必要なcontextを評価できない場合のfail-closed動作を確認した結果であり、監査成功や実API検証の代わりにはしない。budget、prompt、source除外は変更していない。Noulint coreのproduction readinessは未承認のままで、provider readinessも更新していない。
 
 検証log、隔離実行runner、自己監査の照合scriptは`/private/tmp/noulint-fixes-20261023/container-validation-agent/`に保存した。最終結果は`logs/full-final.log`、`logs/typecheck-final.log`、`logs/biome-final.log`、`logs/build-exec.log`、`logs/self-audit-verified.log`にある。
+
+## 2026-10-23 legacy質問criteriaの検証とsource収集の不足
+
+調査中にHEADが30ea328へ更新され、作業ツリーが差分なしになっていることを確認した。このコミットは組み込み20 ruleをwhole-context・definition version 2にしている。以後の検証はこの実装を基準とし、過去のpartition-localな3 PASSを現在の契約での達成数として扱わない。既存の変更は再適用していない。
+
+src/audit/coverage/plan.tsの公開legacy APIは、NoulQuestion.criteriaの値を実行時に検証せず、manifestをhashしていた。undefinedとnullはcanonicalJsonの既存仕様で同じ表現になるため、不正なcriteriaを持つ質問同士が同じmanifest hashへ正規化される。createAuditPlanがcriteria.trueにundefinedまたはnullを持つ質問を受理することを、2件の回帰テストで確認した。修正前は両方とも失敗した。
+
+MECEのrule manifestで使っていたisNoulQuestionを、型の所有元であるsrc/audit/questions.tsへ移した。MECEは同じ関数本体を同じ箇所で使い続け、legacy計画もhash前にこの検証を呼ぶ。不正なcriteriaはrule-manifest段階で拒否する。canonicalJsonの仕様、評価prompt、判定しきい値、20 rule、whole-contextの既定値は変更していない。正常な質問のmanifestを作る方法も維持した。
+
+修正後の関連テストは40成功。全体はbun --no-env-file test --parallel --concurrentで917成功・5 skip・0失敗、61ファイル、4,488 assertionだった。skipはWindowsとPowerShellを必要とする5件。型チェック、Biome ciの363ファイル、macOS arm64 buildも成功した。変更したcoverage/plan.tsは通常のBiome対象から外れているため、VCS ignoreを無効にした個別検査でも成功を確認した。整形とimport順序の修正は、このファイルと追加テストに限定した。
+
+source収集の不足は残っている。ファイルシステムから独立に列挙したproductionの180ソースと監査収集結果を比べると、src/audit/coverage/の5ファイルが欠けた。現在の収集全体は275 sourceで、5件はいずれもgitignore理由で除外されている。5ファイルはGit未追跡のため、今回のcoverage/plan.ts修正も通常のgit diffには現れない。修正済みの実体は外部証跡のignored-runtime-sourcesへ保存した。
+
+production sourceをすべて収集できることを検査する回帰テスト案は、既存architecture testのsource列挙を再利用して作った。現在の収集で不足5件を検出することを確認し、source-membership-regression.patchへ保存した。ignore設定の1行修正は許可待ちのため、回帰テスト案も本体へは適用していない。Gitのindexや履歴を変更する操作は行っていない。
+
+証跡は/private/tmp/noulint-source-coverage-evidence-20261022.BezN8KCW/に保存した。criteria-before.logとcriteria-after.logが修正前後、full-tests.log・typecheck.log・biome.log・biome-hidden-plan.log・build.logが検証を記録する。source-membership-before.jsonは現在の不足を記録し、prior-scope版はHEAD更新前の入力として分けた。現行whole-contextでの自己監査と完了条件の照合は、同じdirectoryのself-audit.log、self-audit-evidence.json、completion-audit.jsonへ別に保存する。
+
+追記（2026-10-23、適用承認後）。ユーザーの許可を受け、.gitignoreへ !src/audit/coverage/ を追加し、本番ソース5ファイルを監査対象へ戻した。独立に列挙したsrc以下の180ファイルすべてが、収集した280 sourceに含まれる。今後の収集漏れを検出する回帰テストも適用した。修正前は不足5件で失敗し、修正後は成功した。全体テストは918成功・5 skip・0失敗、4,489 assertion。型チェック、Biome ciの368ファイル、macOS arm64 build、git diff --checkも成功した。新たに検査対象となった2ソースの整形とimport順序を修正した。5ファイルはGit未追跡のまま保持している。
+
+同じsnapshotから、本番計画で最小の全文requestを選び、実際のJev APIへ送信した。全280 source、1,946,176 bytesを含むF02の単一質問で、wire bodyは2,062,144 bytes。通常モードとTypeSafe-Danger-Zone-Long-Context: true付きの2回とも、HTTP 400、detail.error_typeがmax_tokens_exceededとなった。本文のSHA-256は両方ともf8fbd51b3a47256dd2f920ab9cac192ebf468295b78a438fecf51c167d1dbd07で、送信前後のsnapshot一致も確認した。使用量は返されず不明。自動再試行は行わず、既定bindingの予算、評価prompt、rule、判定しきい値は変更していない。20問の監査結果や成功certificateは得られていない。
+
+[TypeSafeの公式モデル仕様](https://docs.typesafe.ai/models)では、長文脈ヘッダーでrequestとquestionの上限がともに262k tokensになる。[公式エラー仕様](https://docs.typesafe.ai/api/errors)のmax_tokens_exceededはcontext超過を示す。今回の応答には実token数とmodel versionがなく、それらは確定できない。ClefとClef-flashも既存bindingと公式仕様を再確認したが、長いstateを切り詰めるため、安全な全文評価の条件は確立していない。[Clef](https://developers.cloudflare.com/workers-ai/models/clef/)、[Clef-flash](https://developers.cloudflare.com/workers-ai/models/clef-flash/)。今回Cloudflareへの追加送信はしていない。
+
+この追記の証跡は/private/tmp/noulint-whole-context-probe-20261023.vGcOyrhS/へ保存した。probe-input.jsonとimmutable-input.jsonが入力、attempts.jsonと各response.txtが2回の実API結果、post-provider-snapshot.jsonが送信前後の一致を記録する。容量確認用の一時scriptからローカルadmissionの外で送信しており、本番CLIの完全性検証を成功した扱いにはしていない。現行のwhole-context契約による20/20 PASSは未達成である。

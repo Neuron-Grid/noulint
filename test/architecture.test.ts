@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, relative, resolve } from "node:path";
+import { collectReviewInput } from "@/src/adapters/source.ts";
 import {
     parseSourceFacts,
     type SourceFacts,
@@ -266,6 +267,20 @@ const parseDomainMap = (value: unknown): DomainMap => {
     }
     return { version: 1, domains: value.domains };
 };
+
+test("every production source is included in the repository self-audit", () => {
+    const input = collectReviewInput(root, "project", {
+        completeContext: true,
+    });
+    const included = new Set(
+        input.reviewablePaths.map((path) => resolve(root, path)),
+    );
+    expect(
+        sourceFiles(resolve(root, "src"))
+            .filter((path) => !included.has(path))
+            .map((path) => relative(root, path)),
+    ).toEqual([]);
+});
 
 test("domain map owns every source file and permits all direct dependencies", () => {
     const map = readDomainMap();

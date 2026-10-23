@@ -133,6 +133,21 @@ const aggregatedResultsFor = (ids: readonly string[]) =>
         status: "PASS" as const,
     })) satisfies AuditAggregatedResult[];
 
+test.each([undefined, null])(
+    "audit plans reject a malformed criterion before hashing: %j",
+    (criterion) => {
+        const questions = createQuestions();
+        const criteria = questionFor(questions, "F02").criteria;
+        if (criteria === undefined)
+            throw new Error("Expected question criteria.");
+        Reflect.set(criteria, "true", criterion);
+
+        expect(() => createAuditPlan(projectInput(), questions)).toThrow(
+            "Audit rule-manifest failed: a rule question is not a valid Noul question.",
+        );
+    },
+);
+
 test("deepFreeze reaches descendants of frozen parents and stops on cycles", () => {
     const child = { value: 1 };
     const frozenParent = Object.freeze({ child });
