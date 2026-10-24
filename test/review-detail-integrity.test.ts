@@ -19,6 +19,7 @@ import type {
 } from "@/src/audit/source-identity.ts";
 import { evaluateReviewDetails } from "@/src/engine/details.ts";
 import { createReviewRequestRecorder } from "@/src/engine/request-recorder.ts";
+import type { ReviewRequestRecord } from "@/src/engine/request-records.ts";
 import { selectDetailTargets } from "@/src/reporting/detail-selection.ts";
 import {
     createReviewRequest,
@@ -279,6 +280,48 @@ const evaluateWithCertificates = async (
         },
     );
     return { results, bundles };
+};
+
+const expectInvalidDetailRequestFailure = (
+    records: readonly ReviewRequestRecord[],
+) => {
+    expect(records.map(({ kind }) => kind)).toEqual(["failed", "failed"]);
+    const failed = records[0];
+    if (
+        failed?.kind !== "failed" ||
+        !(failed.error instanceof MeceExecutionError)
+    )
+        throw new Error("Expected the invalid detail request to fail.");
+    const attempt = (
+        outcome: "failed" | "succeeded",
+    ): [
+        number,
+        "failed" | "succeeded",
+        { unit: "tokens"; input: number; output: number },
+    ] => [200, outcome, { unit: "tokens", input: 7, output: 3 }];
+    expect(failed.error.attempts).toHaveLength(5);
+    expect(
+        failed.error.attempts.map(({ httpStatus, outcome, usage }) => [
+            httpStatus,
+            outcome,
+            usage,
+        ]),
+    ).toEqual([
+        attempt("succeeded"),
+        ...Array.from({ length: 4 }, () => attempt("failed")),
+    ]);
+    const unsent = records[1];
+    if (
+        unsent?.kind !== "failed" ||
+        !(unsent.error instanceof MeceExecutionError)
+    )
+        throw new Error(
+            "Expected the later detail batch to be recorded as unsent.",
+        );
+    expect(unsent.error.attempts).toEqual([]);
+    expect(unsent.error.report.errors.map(({ code }) => code)).toEqual([
+        "request-not-sent",
+    ]);
 };
 
 const invalidCertificateCases: Array<{ name: string; mutate: ResultMutation }> =
@@ -602,7 +645,7 @@ test("emits one canonical certificate bundle for complete full-context detail ba
     const certificates = bundles[0];
     if (certificates === undefined)
         throw new Error("Expected the complete certificate bundle.");
-    expect(transport.requests).toHaveLength(3);
+    expect(transport.requests).toHaveLength(4);
     expectFullContextCertificateBundle(
         certificates,
         largeInput.sourceContext,
@@ -626,7 +669,7 @@ for (const scenario of invalidCertificateCases) {
     });
 }
 
-test("an invalid HTTP 200 in a later detail batch retries four times and emits no certificate bundle", async () => {
+test("an invalid HTTP 200 in a later detail request retries four times and emits no certificate bundle", async () => {
     const scope = createScope(createProjectInput(17));
     const selection = selectDetailTargets([scope], "all");
     const transport = createDetailHttpTransport();
@@ -656,32 +699,9 @@ test("an invalid HTTP 200 in a later detail batch retries four times and emits n
     ).toBe(true);
     expect(
         results.map(({ status, locations }) => [status, locations.length]),
-    ).toEqual([["error", 16]]);
+    ).toEqual([["error", 0]]);
     expect(bundles).toEqual([]);
-    const records = recorder.records();
-    expect(records[0]?.kind).toBe("succeeded");
-    const failed = records[1];
-    if (
-        failed?.kind !== "failed" ||
-        !(failed.error instanceof MeceExecutionError)
-    )
-        throw new Error(
-            "Expected the exhausted detail batch to be recorded as failed.",
-        );
-    expect(failed.error.attempts).toHaveLength(4);
-    expect(
-        failed.error.attempts.map(({ httpStatus, outcome, usage }) => [
-            httpStatus,
-            outcome,
-            usage,
-        ]),
-    ).toEqual(
-        Array.from({ length: 4 }, () => [
-            200,
-            "failed",
-            { unit: "tokens", input: 7, output: 3 },
-        ]),
-    );
+    expectInvalidDetailRequestFailure(recorder.records());
 });
 
 test("a detail batch succeeds when an invalid HTTP 200 response is corrected on retry", async () => {

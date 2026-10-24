@@ -35,9 +35,12 @@ import type {
 } from "@/src/audit/mece/partition-model.ts";
 import {
     fitsWith,
+    fitsWithinSoftPartitionTarget,
     isPartitionable,
     type QuestionEntry,
     questionEntry,
+    requestFitsWithinSoftPartitionTarget,
+    SOFT_PARTITION_TARGET_REQUEST_BYTES,
     sizingQuestions,
 } from "@/src/audit/mece/partition-sizing.ts";
 import type { SourceManifest } from "@/src/audit/mece/source-manifest.ts";
@@ -165,6 +168,9 @@ const wholeContextPlan = (
         method: "whole-context",
         evaluationScope: "whole-context",
         contextPolicy: policy,
+        ...(policy === "source-partitions"
+            ? { targetRequestBytes: SOFT_PARTITION_TARGET_REQUEST_BYTES }
+            : {}),
         scopeId: first.scopeId,
         contextPlanIds,
         obligationIds,
@@ -200,11 +206,8 @@ const sourcePartitionPlan = (
     const { first, obligationIds, contextPlanIds } =
         contextPlanIdentity(contexts);
     const pinnedSourceIds = first.sourceIds.filter((id) => id === "diff");
-    // Packing order follows dependency groups; states use canonical source order.
     const partitions = packed.map(sortSlices);
-    const states = partitions.map((slices) =>
-        buildPartitionState(input, slices, detailFocusPolicy),
-    );
+    const states: SystemOneRequest["state"][] = [];
     const plannedPartitions = partitions.map((slices, index) => {
         const chunks = sortChunks([
             ...pinnedSourceIds.map((sourceId) =>
@@ -212,9 +215,8 @@ const sourcePartitionPlan = (
             ),
             ...slices.map(chunkFromSlice),
         ]);
-        const state = states[index];
-        if (state === undefined)
-            throw new Error("Context partition state is missing.");
+        const state = buildPartitionState(input, slices, detailFocusPolicy);
+        states.push(state);
         const stateHash = stateHashFor(state, binding);
         return {
             id: partitionIdFor(obligationIds, index, chunks, stateHash),
@@ -231,6 +233,7 @@ const sourcePartitionPlan = (
         method: "source-unit-packing",
         evaluationScope: "partition-local",
         contextPolicy: "source-partitions",
+        targetRequestBytes: SOFT_PARTITION_TARGET_REQUEST_BYTES,
         scopeId: first.scopeId,
         contextPlanIds,
         obligationIds,
@@ -259,10 +262,14 @@ const deliveryGroups = (
     const groups = new Map<string, ContextPlan[]>();
     for (const contextPlan of contextPlans) {
         const policy = policyFor(planning, contextPlan.ruleId);
-        const delivery = contextPlan.capability.admitted
-            ? { kind: "admitted" }
-            : isPartitionable(contextPlan, policy)
-              ? { kind: "partitionable" }
+        const delivery = isPartitionable(
+            contextPlan,
+            policy,
+            SOFT_PARTITION_TARGET_REQUEST_BYTES,
+        )
+            ? { kind: "partitionable" }
+            : contextPlan.capability.admitted
+              ? { kind: "admitted" }
               : {
                     kind: "inadmissible",
                     reasons: contextPlan.capability.reasons,
@@ -300,50 +307,127 @@ const wholeGroupPlan = (
     reasons: readonly string[],
 ) => wholeContextPlan(contexts, planning, { policy, reasons });
 
-/**
- * Packs the sources of contexts that fit an empty partition into line-aligned
- * partitions sized by their largest questions. A unit that cannot fit any
- * partition leaves the group as one inadmissible whole context.
- */
-const packedGroupPlan = (
-    group: readonly ContextPlan[],
-    packing: {
-        readonly feasible: readonly ContextPlan[];
-        readonly planning: PartitionPlanning;
-        readonly policy: AuditContextPolicy;
-        readonly partitionedSources: readonly PartitionSource[];
-        readonly baseState: SystemOneRequest["state"];
-    },
+const targetQuestionsForGroup = (
+    contexts: readonly ContextPlan[],
+    baseState: SystemOneRequest["state"],
+    binding: SystemOneProviderModelBinding,
 ) => {
+    const sizing = sizingQuestions(contexts, baseState, binding);
+    const allQuestions = contexts.map(questionEntry);
+    const allQuestionsFitTarget = requestFitsWithinSoftPartitionTarget(
+        baseState,
+        allQuestions,
+        binding,
+        SOFT_PARTITION_TARGET_REQUEST_BYTES,
+    );
+    return {
+        sizing,
+        targetQuestions: allQuestionsFitTarget ? allQuestions : sizing,
+        softTargetFits: allQuestionsFitTarget
+            ? requestFitsWithinSoftPartitionTarget
+            : fitsWithinSoftPartitionTarget,
+    };
+};
+
+const wholeFallbackPlans = (
+    contexts: readonly ContextPlan[],
+    planning: PartitionPlanning,
+    policy: AuditContextPolicy,
+    failureReason?: string,
+) => {
+    const admitted = contexts.filter(({ capability }) => capability.admitted);
+    const notAdmitted = contexts.filter(
+        ({ capability }) => !capability.admitted,
+    );
+    return [
+        ...(admitted.length > 0
+            ? [
+                  wholeGroupPlan(
+                      admitted,
+                      planning,
+                      policy,
+                      groupReasons(admitted, []),
+                  ),
+              ]
+            : []),
+        ...(notAdmitted.length > 0
+            ? [
+                  wholeGroupPlan(
+                      notAdmitted,
+                      planning,
+                      policy,
+                      groupReasons(
+                          notAdmitted,
+                          failureReason === undefined ? [] : [failureReason],
+                      ),
+                  ),
+              ]
+            : []),
+    ];
+};
+
+/**
+ * Packs the sources of contexts that fit an empty hard-budget partition into
+ * line-aligned partitions near the soft target. A unit that cannot fit any
+ * hard-budget partition leaves the group as one inadmissible whole context.
+ */
+const packedGroupPlan = (packing: {
+    readonly feasible: readonly ContextPlan[];
+    readonly planning: PartitionPlanning;
+    readonly policy: AuditContextPolicy;
+    readonly partitionedSources: readonly PartitionSource[];
+    readonly baseState: SystemOneRequest["state"];
+}) => {
     const { feasible, planning, policy, partitionedSources, baseState } =
         packing;
     const { first } = contextPlanIdentity(feasible);
-    const sizing = sizingQuestions(feasible, baseState, planning.binding);
+    const { sizing, targetQuestions, softTargetFits } = targetQuestionsForGroup(
+        feasible,
+        baseState,
+        planning.binding,
+    );
     const related = dependenciesWithin(planning.dependencies, first.sourceIds);
     const result = packSourcePartitions(
         partitionedSources,
-        (slices) =>
-            fitsWith(
-                buildPartitionState(
-                    planning.input,
-                    slices,
-                    planning.detailFocusPolicy,
-                ),
-                sizing,
+        (slices) => {
+            const state = buildPartitionState(
+                planning.input,
+                slices,
+                planning.detailFocusPolicy,
+            );
+            const singleLine =
+                slices.length === 1 &&
+                slices[0]?.startLine === slices[0]?.endLine;
+            const withinSoftTarget = softTargetFits(
+                state,
+                targetQuestions,
                 planning.binding,
-            ),
+                SOFT_PARTITION_TARGET_REQUEST_BYTES,
+            );
+            return (
+                fitsWith(state, sizing, planning.binding) &&
+                (singleLine || withinSoftTarget)
+            );
+        },
         related.map(({ from, to }) => [`file:${from}`, `file:${to}`]),
     );
     return result.status === "packed"
-        ? sourcePartitionPlan(feasible, sizing, result.partitions, {
-              ...planning,
-              dependencies: related,
-          })
-        : wholeGroupPlan(
+        ? [
+              sourcePartitionPlan(
+                  feasible,
+                  targetQuestions,
+                  result.partitions,
+                  {
+                      ...planning,
+                      dependencies: related,
+                  },
+              ),
+          ]
+        : wholeFallbackPlans(
               feasible,
               planning,
               policy,
-              groupReasons(group, [PARTITION_FAILURE_REASONS.unit]),
+              PARTITION_FAILURE_REASONS.unit,
           );
 };
 
@@ -377,54 +461,52 @@ const planDeliveryGroup = (
         ];
     }
     const partitionedSources = partitionedSourcesFor(first, planning);
+    if (partitionedSources.length === 0) {
+        return wholeFallbackPlans(group, planning, policy);
+    }
     const baseState = buildPartitionState(
         planning.input,
         [],
         planning.detailFocusPolicy,
     );
-    const feasible = group.filter(
-        (contextPlan) =>
-            partitionedSources.length > 0 &&
-            fitsWith(baseState, [questionEntry(contextPlan)], planning.binding),
+    const feasible = group.filter((contextPlan) =>
+        fitsWith(baseState, [questionEntry(contextPlan)], planning.binding),
     );
     const infeasible = group.filter(
         (contextPlan) => !feasible.includes(contextPlan),
     );
     return [
         ...(infeasible.length > 0
-            ? [
-                  wholeGroupPlan(
-                      infeasible,
-                      planning,
-                      policy,
-                      groupReasons(group, [PARTITION_FAILURE_REASONS.base]),
-                  ),
-              ]
+            ? wholeFallbackPlans(
+                  infeasible,
+                  planning,
+                  policy,
+                  PARTITION_FAILURE_REASONS.base,
+              )
             : []),
         ...(feasible.length > 0
-            ? [
-                  packedGroupPlan(group, {
-                      feasible,
-                      planning,
-                      policy,
-                      partitionedSources,
-                      baseState,
-                  }),
-              ]
+            ? packedGroupPlan({
+                  feasible,
+                  planning,
+                  policy,
+                  partitionedSources,
+                  baseState,
+              })
             : []),
     ];
 };
 
 /**
- * Plans the provider-neutral delivery of every ContextPlan. Contexts that fit
- * are sent whole and unchanged. A `source-partitions` context that fails only on
- * budget is packed into line-aligned partitions sized by the binding's
- * capability manifest. Anything else stays whole and fails admission explicitly.
+ * Plans the provider-neutral delivery of every ContextPlan. Contexts under the
+ * soft target are sent whole and unchanged. A `source-partitions` context that
+ * exceeds the soft target or fails only on admission budgets is packed into
+ * line-aligned partitions. Anything else stays whole and fails admission
+ * explicitly.
  * @param input Immutable review input that supplies source bytes.
  * @param contextPlans Original full-context plans, one per obligation.
  * @param ruleFor Resolves each rule's context policy and anchors.
  * @param sourceManifest Snapshot identities used as the coverage universe.
- * @param binding Selected provider/model binding whose limits size partitions.
+ * @param binding Selected provider/model binding whose hard admission limits apply.
  * @param options Detail policy carried into every partition state.
  */
 export const planContextPartitions = (

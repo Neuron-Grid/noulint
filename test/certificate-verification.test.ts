@@ -412,9 +412,9 @@ test("an untouched checkout verifies independently of the audit core", () => {
                 snapshotHash: certificate.snapshotHash,
                 sources: 5,
                 obligations: 20,
-                partitions: 3,
-                requests: 3,
-                evaluations: 60,
+                partitions: 8,
+                requests: 8,
+                evaluations: 160,
                 readiness: "ready",
             }),
         ],
@@ -1570,7 +1570,7 @@ test("unanchored assignments cannot omit blocking evaluations after all evidence
         verifyCertificateBundle(bundleOf([certificate]), readerFor(files)),
     ).toMatchObject({ status: "verified" });
     const forged = forgeFirstPartitionAssignment(certificate);
-    expect(forged.evaluations).toHaveLength(certificate.evaluations.length - 2);
+    expect(forged.evaluations).toHaveLength(153);
     expect(forged.aggregation.results[0]?.status).toBe("PASS");
     expect(
         verifyCertificateBundle(bundleOf([forged]), readerFor(files)),
@@ -2544,13 +2544,13 @@ test("fractional and unknown usage independently re-derive across retries", () =
     ] satisfies SystemOneUsageAttempt[];
     const { certificate, files } = fixture(usage);
     expect(certificate.usage.summary).toMatchObject({
-        evaluationAttempts: 6,
-        retryAttempts: 3,
-        failedAttempts: 3,
-        unknownUsageAttempts: 3,
-        totalsByUnit: { credits: { input: 3.75, output: 1.5 } },
+        evaluationAttempts: 16,
+        retryAttempts: 8,
+        failedAttempts: 8,
+        unknownUsageAttempts: 8,
+        totalsByUnit: { credits: { input: 10, output: 4 } },
         failedUsageByUnit: {},
-        retryUsageByUnit: { credits: { input: 3.75, output: 1.5 } },
+        retryUsageByUnit: { credits: { input: 10, output: 4 } },
     });
     expect(
         verifyCertificateBundle(bundleOf([certificate]), readerFor(files)),

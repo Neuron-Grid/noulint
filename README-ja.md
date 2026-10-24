@@ -108,7 +108,7 @@ Windowsで手動インストールする場合は、`$env:LOCALAPPDATA\Noulint\b
 
 ## API の送信先とキーを設定する
 
-`~/.config/noulint/config.toml`がある場合は、そこに書いた`model_provider`と`model`でプロバイダーとモデルを選びます。ファイルがない場合は、従来どおり`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。既定のbindingはTypeSafeのJev `jev-latest`エイリアスです。binding readinessの`self-audited`（certificate readiness `ready`）は、`jev-1.13.0`で実行した当時のfull-repository self-auditを記録しています。その実行はpartition-local評価を使っており、現在の組み込みruleに対するwhole-context保証を示しません。`jev-latest`は現在別のバージョンを指している可能性があります。Cloudflare ClefとClef-flashはexperimentalで、利用には`--experimental-provider`が必要です。選択したプロバイダーは共通のfail-closed監査検証を通ります。certificateでは監査の完全性、プロバイダーのreadiness、モデルの判定精度を分けて記録します。
+`~/.config/noulint/config.toml`がある場合は、そこに書いた`model_provider`と`model`でプロバイダーとモデルを選びます。ファイルがない場合は、従来どおり`NOULINT_PROVIDER`で`typesafe`（既定）または`cloudflare`を選びます。空値や未知の値は設定エラーです。認証情報の有無では自動選択せず、障害時も別サービスへ転送しません。既定のbindingはTypeSafeのJev `jev-latest`エイリアスです。binding readinessの`self-audited`（certificate readiness `ready`）は、`jev-1.13.0`で実行した当時のfull-repository self-auditを記録しています。その実行はpartition-local評価を使っており、現在のsource snapshotやmodelの判定精度を保証しません。`jev-latest`は現在別のバージョンを指している可能性があります。Cloudflare ClefとClef-flashはexperimentalで、利用には`--experimental-provider`が必要です。選択したプロバイダーは共通のfail-closed監査検証を通ります。certificateでは監査の完全性、プロバイダーのreadiness、モデルの判定精度を分けて記録します。
 
 既定では、`TYPESAFE_API_KEY`を使い、`https://api.typesafe.ai`にレビュー内容を送信します。モデルには`jev-latest`エイリアスを指定します。応答の`model`は`jev-`で始まる名前なら受け付けますが、1回の監査ではすべての応答が同じモデルを返す必要があります。APIキーはプロセス環境変数からのみ読み取り、コマンドライン引数では受け付けません。単体実行ファイルは`.env`や`bunfig.toml`を自動で読み込みません。ソースからの実行にも`bun --no-env-file`を使います。`.env`に保存するだけでは、CLIに認証情報は渡りません。
 
@@ -235,7 +235,7 @@ NOULINT_PROVIDER=cloudflare NOULINT_CLOUDFLARE_MODEL=clef-flash noulint --projec
 
 すべてのプロバイダーで、評価前にsource snapshot、rule・question manifest、監査義務、context planを固定します。要求と回答のID、ローカルでのbyte coverage、評価、集約、certificateを検証します。欠落、重複、未知、未対応、予算超過があれば`ERROR`にし、監査未完了の通常判定を表示しません。対象なしなら認証・HTTPなしで成功します。
 
-通常レビューは計画した評価requestだけを送信し、校正probeを追加送信しません。上限内の再試行も個別attemptとして記録します。`--details`は追加評価となり、費用や処理時間が増える場合があります。登録済みのrequest・context予算はアプリケーション側の安全制限で、サービスの保証ではありません。provider usageは入力byte coverageや請求額を証明しません。現在の境界とreadinessは[プロバイダーの境界と対応状況](docs/decision-providers.md)を参照してください。
+通常レビューは計画した評価requestだけを送信し、校正probeを追加送信しません。上限内の再試行も個別attemptとして記録します。`--details`は追加評価となり、費用や処理時間が増える場合があります。登録済みのrequest・context予算はアプリケーション側の安全制限で、サービスの保証ではありません。TypeSafe/Jevにはrequestサイズのローカルadmission上限を設けません。Provider側の入力上限エラーでは、引き続きERRORとして完全なcertificateを発行しません。responseサイズ、timeout、retry、厳密な回答検証は維持します。provider usageは入力byte coverageや請求額を証明しません。現在の境界とreadinessは[プロバイダーの境界と対応状況](docs/decision-providers.md)を参照してください。
 
 実装では監査の意味論と整合性を`src/audit/`、Providerに依存しない実行を`src/engine/`、外部I/Oを`src/adapters/`と`src/git/`、表示を`src/reporting/`に分けています。`src/review/`が公開APIの背後でこれらを組み立てます。
 
@@ -283,11 +283,11 @@ noulint --project
 
 機密情報を含むと判断されるパス、生成物、依存パッケージ、シンボリックリンク、バイナリファイルは、プロジェクトのソースコードの送信対象から除外します。
 
-Noulintはsource本文を切り詰めたり、黙って省略したりしません。ruleの全文contextが選択したbindingの登録予算に収まる場合は、従来どおり1つのcontextとしてそのまま送ります。question batchを分けても、各batchはその全文contextを保持します。
+Noulintはsource本文を切り詰めたり、黙って省略したりしません。組み込みruleのversion 3は、標準で`source-partitions`を使います。大きい入力は、serialized requestの24,000 bytesを目安に、file、block、行の境界で分割します。小さい入力は全文のまま送り、同じcontextを使うquestionは目安に収まる範囲でまとめます。この値は分割計画の目安であり、送信を拒否するローカル上限ではありません。分割できない1行やquestionが目安を超えても、bindingが許可すれば送信します。
 
-組み込みruleは`whole-context`を要求します。ruleに必要なsourceはすべて、同じprovider requestに含めます。全文contextが選択したbindingの現在の予算に収まらない場合、providerへは何も送らず、すべてのobligationを`ERROR`にして、成功certificateを発行しません。別々に評価した結果から、ファイル間の関係を評価したとは判断しません。
+各sourceの全byteをpartition全体で被覆し、ruleごとに割り当てたpartitionの違反確率の最大値を結果にします。表示とcertificateには、評価範囲が`partition-local`であることを記録します。別々のpartitionにあるコード間の意味的な関係を評価した証拠にはなりません。検出した静的依存の分断が0件でも、この制約は変わりません。custom ruleは`whole-context`を明示でき、relation ruleも全文contextを維持します。
 
-決定論的な行境界のsource partitioningは、`contextPolicy: "source-partitions"`を明示したcustom ruleだけが使えます。certificateが示すのはpartition内の評価であり、partitionをまたぐ関係の評価ではありません。1行または質問だけの空partitionが予算を超える場合も、監査をfail-closedにします。組み込みruleから派生した`--details`のrequestも、レビュー対象全体のcontextを使い、候補位置は質問文に含めます。通常評価では、HTTP失敗、timeout、不正なHTTP 200応答、再試行対象の例外に対し、同じrequestを最大4回送ります。DNS解決失敗、ネットワーク到達不可、接続拒否では直ちに停止します。requestの失敗が確定した後は、後続requestと詳細監査のbatchを送りません。未送信分は「生成済み・未送信」として記録し、不正応答を含む全attemptとusageも保持します。
+組み込みruleから派生した`--details`も分割方針を継承し、候補位置をanchorとして該当するsource partitionへ質問を割り当てます。候補位置と本文は質問にも含めます。変更の監査ではdiff全文を各requestに含め、周辺のsource contextを分割します。bindingの有限予算を超える場合、sourceの欠落、不正な回答、評価の未完了は引き続きfail-closedにします。通常評価では、HTTP失敗、timeout、不正なHTTP 200応答、再試行対象の例外に対し、同じrequestを最大4回送ります。DNS解決失敗、ネットワーク到達不可、接続拒否では直ちに停止します。requestの失敗が確定した後は、後続requestと詳細監査のbatchを送りません。未送信分は「生成済み・未送信」として記録し、不正応答を含む全attemptとusageも保持します。
 
 ステージ済みの変更は、`--staged`でレビューします。無視対象のパスを除いた`git diff --cached`を使います。
 
@@ -466,11 +466,11 @@ NoulintはAPIキーやprovider response本文を表示しません。provider er
 
 | プロバイダーとモデル | 現在のreadiness |
 | --- | --- |
-| TypeSafe / Jev `jev-latest` | 既定のbaseline bindingです。`self-audited`（certificate readinessは`ready`）は、2026-10-11の`jev-1.13.0`実行を記録しています。当時はpartition-local評価であり、現在の組み込みruleに対するwhole-context保証を示しません。`jev-latest`は現在別のバージョンを指している可能性があります。Noulint coreの本番承認は別に判断します。 |
+| TypeSafe / Jev `jev-latest` | 既定のbaseline bindingです。`self-audited`（certificate readinessは`ready`）は、2026-10-11の`jev-1.13.0`実行を記録しています。当時はpartition-local評価であり、現在のsource snapshotやmodelの判定精度を保証しません。`jev-latest`は現在別のバージョンを指している可能性があります。Noulint coreの本番承認は別に判断します。 |
 | Cloudflare / Clef | experimentalです。利用には`--experimental-provider`が必要です。Hosted入力coverageは証明されていません。 |
 | Cloudflare / Clef-flash | experimentalです。利用には`--experimental-provider`が必要です。Hosted入力coverageは証明されていません。 |
 
-provider registryでは、プロバイダー、モデル、provider/model bindingを別のIDで管理します。各bindingに質問・request・入力・timeout・retry・usage・readinessのcapabilityを記録します。byte予算には保守的なmarginを含みます。これはアプリケーション側のadmission制限で、プロバイダーの保証ではありません。通常レビューで校正probeは送りません。provider usageだけでは入力全体が届いたことを証明できません。
+provider registryでは、プロバイダー、モデル、provider/model bindingを別のIDで管理します。各bindingに質問・request・入力・timeout・retry・usage・readinessのcapabilityを記録します。有限のbyte予算は保守的なmarginを含む場合があります。request上限の`null`はローカルadmission制限なしを意味し、プロバイダー容量の保証ではありません。Cloudflareとユーザー定義Providerの予算は有限のままです。通常レビューで校正probeは送りません。provider usageだけでは入力全体が届いたことを証明できません。
 
 production adapterを使った限定API conformance確認を[証跡](docs/decision-provider-research.md#2026-10-10-production-adapter-api-verification)に記録しました。retryなしの7 POSTで、usage既知はinput 1,391・output 71 tokens、2 requestはusage不明、診断1 requestはusage未記録です。この確認で`verified-adapter`となりました。その後の`self-audited`記録は、当時のpartition-local契約のもとでの実行結果です。
 
@@ -483,7 +483,7 @@ production adapterを使った限定API conformance確認を[証跡](docs/decisi
 - partition単位のevaluation 2,060件（20 obligation × 103 partition）はすべて回答済みでした。
 - verifiedなversion 2 certificateをrepository外へ公開しました。モデルの判定はPASS 9、UNCERTAIN 11、BLOCK 0でした。
 
-このcertificateの被覆、chunk hash、request対応、集約は、別の検証scriptでsource fileと照合して確認しました。この履歴上のcertificateが証明するのは当時のpartition-local契約だけで、現在の組み込みruleに必要な`whole-context`保証ではありません。Jevのreadiness昇格と上記の数値も当時の実行記録です。Noulint coreの本番承認は別に判断し、Cloudflare両modelはexperimentalのままです。詳細は[2026-10-11記録](docs/decision-provider-research.md#2026-10-11-production-cli-self-audit)を参照してください。
+このcertificateの被覆、chunk hash、request対応、集約は、別の検証scriptでsource fileと照合して確認しました。この履歴上のcertificateが証明するのは当時のpartition-local契約だけで、現在のsource snapshotやmodelの判定精度を保証するものではありません。Jevのreadiness昇格と上記の数値も当時の実行記録です。Noulint coreの本番承認は別に判断し、Cloudflare両modelはexperimentalのままです。詳細は[2026-10-11記録](docs/decision-provider-research.md#2026-10-11-production-cli-self-audit)を参照してください。
 
 回帰testは469 passed、platform依存の5件をskip、0 failed（42 files、計474 tests）でした。typecheckとdarwin-arm64 buildは成功し、binaryは`noulint 0.1.0`を表示しました。`src`、`scripts`、`test`のBiome lintは0 errorsです。warningとinfoは、この変更で触れていないfileのものです。過去のHosted測定は今回のAPI runと分けて扱ってください。現在の契約は[保守担当者向け文書](docs/decision-providers.md)を参照してください。
 

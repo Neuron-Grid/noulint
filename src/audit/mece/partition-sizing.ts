@@ -15,6 +15,9 @@ export const PARTITIONABLE_BUDGET_REASONS: readonly string[] = [
     "state-plus-longest-question-budget",
 ];
 
+/** A packing target for a serialized request, not an admission limit. */
+export const SOFT_PARTITION_TARGET_REQUEST_BYTES = 24_000;
+
 export type QuestionEntry = readonly [string, SystemOneQuestion];
 
 export const questionEntry = (contextPlan: ContextPlan): QuestionEntry => {
@@ -36,6 +39,35 @@ export const fitsWith = (
                 binding,
             ).admitted,
     );
+
+/** Checks a soft serialized request target while retaining hard admission checks. */
+export const fitsWithinSoftPartitionTarget = (
+    state: SystemOneRequest["state"],
+    questions: readonly QuestionEntry[],
+    binding: SystemOneProviderModelBinding,
+    targetRequestBytes = SOFT_PARTITION_TARGET_REQUEST_BYTES,
+) =>
+    questions.every(([id, question]) => {
+        const budget = assessSystemOneRequestBudget(
+            { state, questions: { [id]: question } },
+            binding,
+        );
+        return budget.admitted && budget.requestBytes <= targetRequestBytes;
+    });
+
+/** Checks all questions together against one soft target-sized request. */
+export const requestFitsWithinSoftPartitionTarget = (
+    state: SystemOneRequest["state"],
+    questions: readonly QuestionEntry[],
+    binding: SystemOneProviderModelBinding,
+    targetRequestBytes = SOFT_PARTITION_TARGET_REQUEST_BYTES,
+) => {
+    const budget = assessSystemOneRequestBudget(
+        { state, questions: Object.fromEntries(questions) },
+        binding,
+    );
+    return budget.admitted && budget.requestBytes <= targetRequestBytes;
+};
 
 /**
  * Selects the questions with the largest per-question budget contribution.
@@ -81,13 +113,29 @@ export const sizingQuestions = (
 export const isPartitionable = (
     contextPlan: ContextPlan,
     policy: AuditContextPolicy,
-) =>
-    policy === "source-partitions" &&
-    !contextPlan.capability.admitted &&
-    contextPlan.missingSources.length === 0 &&
-    contextPlan.dependencyRelations.length === 0 &&
-    contextPlan.byteCoverage.complete &&
-    contextPlan.capability.reasons.length > 0 &&
-    contextPlan.capability.reasons.every((reason) =>
-        PARTITIONABLE_BUDGET_REASONS.includes(reason),
+    targetRequestBytes = SOFT_PARTITION_TARGET_REQUEST_BYTES,
+) => {
+    const completeContext =
+        contextPlan.missingSources.length === 0 &&
+        contextPlan.dependencyRelations.length === 0 &&
+        contextPlan.byteCoverage.complete;
+    if (
+        policy !== "source-partitions" ||
+        !completeContext ||
+        targetRequestBytes <= 0
+    ) {
+        return false;
+    }
+    if (contextPlan.capability.admitted) {
+        return (
+            contextPlan.capability.reasons.length === 0 &&
+            contextPlan.budget.requestBytes > targetRequestBytes
+        );
+    }
+    return (
+        contextPlan.capability.reasons.length > 0 &&
+        contextPlan.capability.reasons.every((reason) =>
+            PARTITIONABLE_BUDGET_REASONS.includes(reason),
+        )
     );
+};

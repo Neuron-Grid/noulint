@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
+import { createTypeSafeSystemOneProvider } from "@/src/adapters/providers/typesafe.ts";
 import type { ReviewInput } from "@/src/adapters/source.ts";
+import { createAuditRequest } from "@/src/engine/request.ts";
 import type { ReviewOutput } from "@/src/reporting/model.ts";
-import {
-    createReviewRequest,
-    MeceFinalizationError,
-} from "@/src/review/client.ts";
+import { MeceFinalizationError } from "@/src/review/client.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
+import { binding } from "@/test/mece-test-helpers.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 /** Collects every report line a run writes through its output. */
@@ -141,7 +141,8 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
 
 test("post-evaluation certificate failure retains every provider attempt", async () => {
     const sentBodies: string[] = [];
-    const request = createReviewRequest({
+    const provider = createTypeSafeSystemOneProvider({
+        binding,
         apiKey: "test-api-key",
         fetch: async (_url, init) => {
             sentBodies.push(String(init?.body));
@@ -162,6 +163,7 @@ test("post-evaluation certificate failure retains every provider attempt", async
             });
         },
     });
+    const request = createAuditRequest({ binding, provider });
     const questions = Object.fromEntries(
         Array.from({ length: 30 }, (_, index) => [
             `q${index}`,

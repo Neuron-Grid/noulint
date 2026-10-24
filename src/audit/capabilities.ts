@@ -76,7 +76,7 @@ const measureSystemOneRequest = (
 const requestBudgetReasons = (
     request: SystemOneRequest,
     capabilities: RequestBudgetBinding["capabilities"],
-    inputByteLimit: number,
+    inputByteLimit: number | null,
     measurement: Extract<
         ReturnType<typeof measureSystemOneRequest>,
         { kind: "measured" }
@@ -98,11 +98,19 @@ const requestBudgetReasons = (
                     ),
             ),
         ],
-        ["input-byte-budget", measurement.inputBytes > inputByteLimit],
-        ["body-limit", measurement.requestBytes > capabilities.maxBodyBytes],
+        [
+            "input-byte-budget",
+            inputByteLimit !== null && measurement.inputBytes > inputByteLimit,
+        ],
+        [
+            "body-limit",
+            capabilities.maxBodyBytes !== null &&
+                measurement.requestBytes > capabilities.maxBodyBytes,
+        ],
         [
             "state-plus-longest-question-budget",
             capabilities.maxStatePlusLongestQuestionTokens !== undefined &&
+                capabilities.maxStatePlusLongestQuestionTokens !== null &&
                 measurement.statePlusLongestQuestionBytes >
                     capabilities.maxStatePlusLongestQuestionTokens -
                         (capabilities.stateQuestionSafetyMarginTokens ?? 0),
@@ -134,11 +142,15 @@ export const assessSystemOneRequestBudget = (
     }
     const { requestBytes, inputBytes, statePlusLongestQuestionBytes } =
         measurement;
-    const inputByteLimit = Math.min(
+    const inputLimits = [
         capabilities.maxInputBytes,
-        capabilities.contextWindowTokens -
-            capabilities.contextSafetyMarginTokens,
-    );
+        capabilities.contextWindowTokens === null
+            ? null
+            : capabilities.contextWindowTokens -
+              capabilities.contextSafetyMarginTokens,
+    ].filter((limit): limit is number => limit !== null);
+    const inputByteLimit =
+        inputLimits.length === 0 ? null : Math.min(...inputLimits);
     const reasons = requestBudgetReasons(
         request,
         capabilities,

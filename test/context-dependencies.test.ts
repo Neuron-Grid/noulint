@@ -344,7 +344,9 @@ test("partition plans record which detected dependencies are split", () => {
         content: `${name === "a" ? 'import { e } from "./e.ts";\n' : ""}${name === "b" ? 'import { c } from "./c.ts";\nimport { d } from "./d.ts";\n' : ""}${sourceText(name, 32)}`,
     }));
     const input = projectInput(files);
-    const plan = createMecePlan(input, binding, { rules: partitionedRules });
+    const plan = createMecePlan(input, binding, {
+        rules: partitionedRules.slice(0, 1),
+    });
     const partitionPlan = plan.partitionPlans[0];
     if (partitionPlan === undefined) throw new Error("Expected a plan.");
     const holding = (path: string) =>

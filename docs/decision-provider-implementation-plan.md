@@ -2,9 +2,9 @@
 
 コードの現在の配置と依存境界は[provider設計](decision-providers.md)を参照してください。日付付きの記録にある`src/review/`の内部パスは、その測定時点の配置です。監査ロジックは`src/audit/`、実行は`src/engine/`、外部I/Oは`src/adapters/`と`src/git/`、表示は`src/reporting/`が所有します。
 
-この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-23。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。built-in ruleのcontext policyは`whole-context`です。必要な全文が選択bindingの予算を超える場合、全provider送信を止め、全obligationを`ERROR`にしてcertificateを発行しません。`source-partitions`は明示的に選んだcustom ruleに限ります。旧partition self-auditのcertificateは、当時のpartition-local契約だけを証明し、現行のwhole-context保証には使えません。2026-10-10・11の実行結果は日付付きの履歴です。
+この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-24。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。built-in ruleはdefinition version 3で`source-partitions`を使います。各partition内で評価した結果の最大値をobligationの結果にします。certificateと表示には`partition-local`の評価範囲を記録し、partitionをまたぐ関係を評価した証明にはしません。Jevのrequest capsは`null`で、24,000 bytesはpartition配送の目安であり、Jevのadmission上限ではありません。旧partition self-auditのcertificateは当時の契約に対する履歴で、現行仕様の証明には使えません。2026-10-10・11の実行結果は日付付きの履歴です。
 
-現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。built-in 20 ruleのdefinition versionは2で、question IDとquestion definition version 1、instructions、criteriaは変更していません。partition-localの証明がないため、built-in ruleは`whole-context`を要求します。`source-partitions`の分割と最大値集約は明示的に選んだcustom ruleだけに適用します。provider送信とregression検証の実行結果は、確認後に研究記録へ追記します。
+現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。built-in 20 ruleのdefinition versionは3で、`source-partitions`を標準とします。各partitionの最大値を集約し、評価範囲は`partition-local`と明示します。partitionをまたぐ意味的な関係は保証しません。派生detail questionは親ruleのpolicyを継承し、質問anchorを使う場合はそのanchorも継承・検証します。Jevのrequest capsは`null`のままです。24,000 bytesはpartition配送の目安で、admission reject capではありません。provider送信とregression検証の実行結果は、確認後に研究記録へ追記します。
 
 下の初期工程と日付別記録は、その時点の計画・実装・実測を保存した履歴です。古い`jev-latest`、partition、Clef calibration、実API結果の記述を現行仕様へ適用しないでください。現行のpending項目は本書末尾を参照してください。
 
@@ -12,10 +12,10 @@
 
 | ID | 工程 | 依存 | 現在の状態 |
 | --- | --- | --- | --- |
-| P0 | Capabilityとadmission予算 | なし | Catalogのローカル上限を実装。限定adapter API evidenceを記録。Hosted service limitの保証はない |
+| P0 | Capabilityとadmission予算 | なし | Clef系のローカルadmission上限とJevのresponse上限を実装。Jevのrequest capsは`null`。24,000 bytesはpartition配送の目安で、admission reject capではない。限定adapter API evidenceを記録。Hosted service limitの保証はない |
 | P1 | Canonical System One境界 | なし | provider、model、binding、strict response validationを実装。current regression suiteは435 passed、5 skipped、0 failed |
 | P2 | Provider adapter | P0、P1 | Jev `1.13.0`とClef/Clef-flash bindingを実装。Clefはopt-in。通常経路に校正probeなし。限定API conformanceを記録。full audit evidenceはpending |
-| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。built-in ruleは全contextを要求し、予算超過時は全送信を止めてERRORにする。明示的なcustom `source-partitions` policyだけがpartitionを使う |
+| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。built-in ruleはdefinition version 3の`source-partitions`を使い、partitionごとの最大値を集約する。certificateと表示に`partition-local`範囲を示し、partitionをまたぐ関係は保証しない。派生detailは親policyとquestion anchorsを継承する |
 | P4 | 検証と文書 | P3 | R01〜R04の修正を反映。対象回帰、型互換、Biome/CI、self-auditの検証結果は未記録であり、完了後に本書末尾へ追加する |
 
 ```mermaid

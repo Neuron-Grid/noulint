@@ -47,6 +47,8 @@ export type ContextPartitionPlan = {
     method: "whole-context" | "source-unit-packing";
     evaluationScope: "whole-context" | "partition-local";
     contextPolicy: AuditContextPolicy;
+    /** Soft packing target for the request bundle used to size partitions, when configured. */
+    targetRequestBytes?: number;
     scopeId: string;
     contextPlanIds: readonly string[];
     obligationIds: readonly string[];

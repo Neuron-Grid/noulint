@@ -14,7 +14,10 @@ import {
     createInput,
     binding as fixtureBinding,
 } from "@/test/mece-test-helpers.ts";
-import { multiFileProject } from "@/test/partition-test-helpers.ts";
+import {
+    bindingWithStateBudget,
+    multiFileProject,
+} from "@/test/partition-test-helpers.ts";
 
 const reportedModelFor = (binding: SystemOneProviderModelBinding) =>
     binding.responseModel.match === "exact"
@@ -80,9 +83,9 @@ test("engine completes and certifies an audit with only the canonical provider p
     expect(result.usage).toEqual({ input_tokens: 20, output_tokens: 2 });
 });
 
-test("an oversized default audit fails closed without sending partial context", async () => {
+test("an oversized finite-budget audit fails closed without sending partial context", async () => {
     const binding: SystemOneProviderModelBinding =
-        structuredClone(fixtureBinding);
+        bindingWithStateBudget(1_000);
     let calls = 0;
     const provider = providerFor(binding, async () => {
         calls += 1;

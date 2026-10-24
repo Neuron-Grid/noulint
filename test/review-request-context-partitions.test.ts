@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import { collectReviewInput, resolveGitRoot } from "@/src/adapters/source.ts";
 import type { ReviewInput } from "@/src/audit/input.ts";
 import { createMecePlan, type MeceCertificate } from "@/src/audit/mece.ts";
@@ -9,7 +10,6 @@ import {
     hashSnapshotValue,
 } from "@/src/audit/snapshot.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
-import { binding } from "@/test/mece-test-helpers.ts";
 import {
     multiFileProject,
     projectInput,
@@ -22,7 +22,8 @@ type RequestPayload = {
     state: {
         review_scope?: string;
         review_paths: string[];
-        project_source?: { path: string }[];
+        project_source?: { path: string; content: string }[];
+        git_diff?: string;
     };
     questions: Record<string, { instructions: string }>;
 };
@@ -110,7 +111,82 @@ const run = async (
     return { outcome, requests, published, lines: recorded.report.all };
 };
 
-test("an oversized default project fails closed before provider evaluation", async () => {
+const expectCompletePartitionCoverage = (
+    partitionPlan: MeceCertificate["partitionPlans"][number],
+    sourceIds: readonly string[],
+) => {
+    expect(partitionPlan.coverage.map(({ sourceId }) => sourceId)).toEqual([
+        ...sourceIds,
+    ]);
+    for (const source of partitionPlan.coverage) {
+        const chunks = partitionPlan.partitions
+            .flatMap(({ chunks: partitionChunks }) =>
+                partitionChunks.filter(
+                    ({ sourceId }) => sourceId === source.sourceId,
+                ),
+            )
+            .toSorted((left, right) => left.startByte - right.startByte);
+        let endByte = 0;
+        for (const chunk of chunks) {
+            expect(chunk.startByte).toBe(endByte);
+            endByte = chunk.endByte;
+        }
+        expect(endByte).toBe(source.byteLength);
+    }
+};
+
+const expectPartitionedCertificate = (
+    certificate: MeceCertificate,
+    requestCount: number,
+    sourcePaths: readonly string[],
+) => {
+    expect(certificate.integrity.status).toBe("verified");
+    expect(certificate.requests).toHaveLength(requestCount);
+    const partitionCount = certificate.partitionPlans.reduce(
+        (total, { partitions }) => total + partitions.length,
+        0,
+    );
+    expect(certificate.evaluations).toHaveLength(
+        certificate.obligations.length * partitionCount,
+    );
+    const sourceIds = sourcePaths.map((path) => `file:${path}`);
+    for (const partitionPlan of certificate.partitionPlans) {
+        expect(partitionPlan).toMatchObject({
+            method: "source-unit-packing",
+            evaluationScope: "partition-local",
+            targetRequestBytes: 24_000,
+            admitted: true,
+        });
+        expectCompletePartitionCoverage(partitionPlan, sourceIds);
+    }
+    expect(
+        certificate.aggregation.results.every(
+            ({ partitionCount: resultPartitionCount }) =>
+                resultPartitionCount === partitionCount,
+        ),
+    ).toBe(true);
+};
+
+const expectPartitionedDetailCertificates = (
+    certificates: readonly MeceCertificate[],
+    sourcePaths: readonly string[],
+) => {
+    expect(certificates.length).toBeGreaterThan(0);
+    for (const certificate of certificates) {
+        expect(certificate.integrity.status).toBe("verified");
+        for (const partitionPlan of certificate.partitionPlans) {
+            expect(partitionPlan).toMatchObject({
+                method: "source-unit-packing",
+                evaluationScope: "partition-local",
+                targetRequestBytes: 24_000,
+                admitted: true,
+            });
+            expectCompletePartitionCoverage(partitionPlan, sourcePaths);
+        }
+    }
+};
+
+test("a large default project is partitioned and its whole source coverage is certified", async () => {
     const result = await run(multiFileProject(), (body) =>
         respond(body, (id) =>
             id === "F01_SHARED_MUTABLE_STATE" &&
@@ -120,26 +196,121 @@ test("an oversized default project fails closed before provider evaluation", asy
         ),
     );
 
-    expect(result.outcome.status).toBe("ERROR");
-    expect(result.outcome.exitCode).toBe(2);
-    expect(result.requests).toEqual([]);
-    expect(result.published).toEqual([]);
-    expect(result.lines.join("\n")).not.toContain("Audit integrity: verified");
-    if (result.outcome.status !== "ERROR")
-        throw new Error("Expected an incomplete oversized audit.");
-    const report = result.outcome.auditFailure;
-    if (report === undefined) throw new Error("Expected a failure report.");
-    expect(report.lifecycle).toHaveLength(20);
+    expect(result.outcome.status).toBe("BLOCK");
+    expect(result.requests.length).toBeGreaterThan(1);
+    const allPaths = [
+        "src/a.ts",
+        "src/b.ts",
+        "src/c.ts",
+        "src/d.ts",
+        "src/e.ts",
+    ];
     expect(
-        report.lifecycle.every(
-            ({ questionState }) => questionState === "generated-not-sent",
+        result.requests.some(
+            ({ state }) => state.review_paths.length < allPaths.length,
         ),
     ).toBe(true);
-    expect(report.errors.map(({ code }) => code)).toEqual(
-        Array(20).fill("request-not-admitted"),
+    expect(result.published).toHaveLength(1);
+    const certificate = result.published[0]?.[0];
+    if (certificate === undefined) throw new Error("Expected a certificate.");
+    expectPartitionedCertificate(certificate, result.requests.length, allPaths);
+    expect(
+        certificate.aggregation.results.find(
+            ({ obligationId }) =>
+                obligationId === "project:F01_SHARED_MUTABLE_STATE",
+        ),
+    ).toMatchObject({ probability: 0.95, status: "BLOCK" });
+    expect(certificate.integrity.status).toBe("verified");
+    expect(
+        result.lines.some((line) =>
+            line.startsWith("Audit integrity: verified;"),
+        ),
+    ).toBe(true);
+    expect(result.lines).toContain(
+        "Evaluation scope: partition-local. Results aggregate the supplied parts; cross-partition semantic completeness is not proven, including relationships outside the detected module dependencies.",
     );
-    expect(report.aggregation).toBe("not-issued");
-    expect(report.certificate).toBe("not-issued");
+    expect(
+        result.lines.some(
+            (line) =>
+                line.startsWith("Context partitioning: ") &&
+                line.includes("cover all 5 source(s) byte-for-byte"),
+        ),
+    ).toBe(true);
+});
+
+test("an indivisible source above the soft target is sent and certified", async () => {
+    const content = "x".repeat(30_000);
+    const result = await run(
+        projectInput([{ path: "src/giant.ts", content }]),
+        (body) => respond(body, () => 0.1),
+    );
+
+    expect(result.outcome).toEqual({ status: "PASS", exitCode: 0 });
+    expect(result.requests.length).toBeGreaterThan(0);
+    expect(
+        result.requests.every(
+            ({ state }) =>
+                state.review_paths.length === 1 &&
+                state.review_paths[0] === "src/giant.ts" &&
+                state.project_source?.some(
+                    ({ path, content: sentContent }) =>
+                        path === "src/giant.ts" && sentContent === content,
+                ),
+        ),
+    ).toBe(true);
+    expect(result.published).toHaveLength(1);
+    const certificate = result.published[0]?.[0];
+    if (certificate === undefined) throw new Error("Expected a certificate.");
+    expectPartitionedCertificate(certificate, result.requests.length, [
+        "src/giant.ts",
+    ]);
+    expect(certificate.partitionPlans).toHaveLength(1);
+    expect(certificate.partitionPlans[0]?.partitions).toHaveLength(1);
+    expect(certificate.partitionPlans[0]?.coverage).toContainEqual(
+        expect.objectContaining({
+            sourceId: "file:src/giant.ts",
+            byteLength: 30_000,
+        }),
+    );
+});
+
+test("a large diff-only context remains whole and is sent beyond the soft target", async () => {
+    const diff = `diff --git a/src/large.ts b/src/large.ts\n@@ -0,0 +1 @@\n+${"x".repeat(30_000)}\n`;
+    const baseInput = projectInput([]);
+    const input: ReviewInput = {
+        ...baseInput,
+        source: "diff",
+        labels: { ...baseInput.labels, change: "diff" },
+        diff,
+    };
+    const result = await run(input, (body) => respond(body, () => 0.1));
+
+    expect(result.outcome).toEqual({ status: "PASS", exitCode: 0 });
+    expect(result.requests.length).toBeGreaterThan(0);
+    expect(
+        result.requests.every(
+            ({ state }) =>
+                state.review_scope === undefined && state.git_diff === diff,
+        ),
+    ).toBe(true);
+    const certificate = result.published[0]?.[0];
+    if (certificate === undefined) throw new Error("Expected a certificate.");
+    expect(certificate.integrity.status).toBe("verified");
+    expect(certificate.evaluations).toHaveLength(20);
+    expect(certificate.partitionPlans).toHaveLength(1);
+    expect(certificate.partitionPlans[0]).toMatchObject({
+        method: "whole-context",
+        evaluationScope: "whole-context",
+        targetRequestBytes: 24_000,
+        admitted: true,
+    });
+    expect(certificate.partitionPlans[0]?.partitions).toHaveLength(1);
+    expect(certificate.partitionPlans[0]?.coverage).toContainEqual(
+        expect.objectContaining({
+            sourceId: "diff",
+            byteLength: Buffer.byteLength(diff, "utf8"),
+        }),
+    );
 });
 
 test("an admitted default project is evaluated and certified with its whole context", async () => {
@@ -191,6 +362,15 @@ test("an admitted default project is evaluated and certified with its whole cont
 });
 
 for (const failureCase of [
+    {
+        name: "HTTP 400 max_tokens_exceeded",
+        attempts: 4,
+        fail: () =>
+            Response.json(
+                { detail: { error_type: "max_tokens_exceeded" } },
+                { status: 400 },
+            ),
+    },
     {
         name: "exhausted HTTP 500",
         attempts: 4,
@@ -262,9 +442,9 @@ const smallProject = () =>
         ),
     );
 
-test("details preserve candidate locations and reuse the complete parent context", async () => {
+test("details preserve candidate locations and certify their partition-local context", async () => {
     const result = await run(
-        withSnapshot(smallProject()),
+        withSnapshot(multiFileProject()),
         (body) => respond(body, (id) => partitionScore(body, id)),
         1,
     );
@@ -275,18 +455,9 @@ test("details preserve candidate locations and reuse the complete parent context
     expect(result.outcome).toEqual({ status: "BLOCK", exitCode: 1 });
     expect(detailRequests.length).toBeGreaterThan(0);
     for (const request of detailRequests) {
-        const supplied = (request.state.project_source ?? []).map(
-            ({ path }) => path,
-        );
-        expect(supplied.toSorted()).toEqual(
-            [
-                "src/a.ts",
-                "src/b.ts",
-                "src/c.ts",
-                "src/d.ts",
-                "src/e.ts",
-            ].toSorted(),
-        );
+        const supplied = request.state.review_paths;
+        expect(supplied.length).toBeGreaterThan(0);
+        expect(supplied.length).toBeLessThan(5);
         for (const question of Object.values(request.questions)) {
             const path = candidatePath(question.instructions);
             expect(path).toBeDefined();
@@ -300,17 +471,18 @@ test("details preserve candidate locations and reuse the complete parent context
     const certificates = result.published[0] ?? [];
     expect(certificates.length).toBeGreaterThan(1);
     const detailCertificates = certificates.slice(1);
-    expect(
-        detailCertificates.every((certificate) =>
-            certificate.partitionPlans.every(
-                ({ method }) => method === "whole-context",
-            ),
-        ),
-    ).toBe(true);
+    const sourceIds = [
+        "file:src/a.ts",
+        "file:src/b.ts",
+        "file:src/c.ts",
+        "file:src/d.ts",
+        "file:src/e.ts",
+    ];
+    expectPartitionedDetailCertificates(detailCertificates, sourceIds);
     const partitionCounts = detailCertificates.flatMap(({ aggregation }) =>
         aggregation.results.map(({ partitionCount }) => partitionCount),
     );
-    expect(partitionCounts.every((count) => count === 1)).toBe(true);
+    expect(partitionCounts.every((count) => count > 0)).toBe(true);
     expect(
         result.lines.some((line) =>
             line.startsWith('Related candidate: "src/c.ts"'),
@@ -318,19 +490,26 @@ test("details preserve candidate locations and reuse the complete parent context
     ).toBe(true);
 });
 
-// This integration case collects and validates the complete repository under parallel load.
-test("noulint's own oversized default context is rejected at production scale", () => {
+// This integration case collects and plans the complete repository under parallel load.
+test("noulint's own context is partitioned within the soft target at production scale", () => {
     const input = collectReviewInput(
         resolveGitRoot(join(import.meta.dir, "..")),
         "project",
         { completeContext: true },
     );
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, resolveSystemOneBinding("jev"));
     expect(input.skippedUnsupported).toEqual([]);
     expect(plan.obligations).toHaveLength(20);
-    expect(
-        plan.partitionPlans.every(({ method }) => method === "whole-context"),
-    ).toBe(true);
+    expect(plan.partitionPlans).toHaveLength(1);
+    expect(plan.partitionPlans[0]).toMatchObject({
+        method: "source-unit-packing",
+        evaluationScope: "partition-local",
+        contextPolicy: "source-partitions",
+        targetRequestBytes: 24_000,
+        admitted: true,
+    });
+    expect(plan.partitionPlans[0]?.coverage.length).toBeGreaterThan(0);
+    expect(plan.partitionPlans[0]?.partitions.length).toBeGreaterThan(1);
     expect(plan.requests.length).toBeGreaterThan(0);
-    expect(plan.requests.every(({ admitted }) => !admitted)).toBe(true);
+    expect(plan.requests.every(({ admitted }) => admitted)).toBe(true);
 }, 15_000);

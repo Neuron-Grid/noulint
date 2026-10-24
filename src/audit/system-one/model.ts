@@ -120,6 +120,7 @@ export type SystemOneResult = {
     context: SystemOneEvaluationContext;
 };
 
+/** Null request-size caps disable local admission limits; they do not establish upstream capacity. */
 export type ModelCapabilities = {
     capabilityVersion: string;
     providerId: SystemOneProviderId;
@@ -130,12 +131,12 @@ export type ModelCapabilities = {
     supportedQuestionTypes: readonly SystemOneQuestionType[];
     requiredCapabilities: readonly SystemOneCapability[];
     maxQuestions: number | null;
-    maxBodyBytes: number;
+    maxBodyBytes: number | null;
     maxResponseBytes: number;
-    maxInputBytes: number;
-    contextWindowTokens: number;
+    maxInputBytes: number | null;
+    contextWindowTokens: number | null;
     contextSafetyMarginTokens: number;
-    maxStatePlusLongestQuestionTokens?: number;
+    maxStatePlusLongestQuestionTokens?: number | null;
     stateQuestionSafetyMarginTokens?: number;
     modalities: readonly "text"[];
     inputFormats: readonly ("text" | "json")[];

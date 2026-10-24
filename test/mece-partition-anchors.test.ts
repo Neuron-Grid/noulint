@@ -146,7 +146,7 @@ test("questions without a built-in parent keep the whole-context contract", () =
     expect(plan.requests.every(({ admitted }) => !admitted)).toBe(true);
 });
 
-test("built-in detail questions inherit whole-context version 2 without anchors", () => {
+test("built-in detail questions inherit source partitions and their candidate anchors", () => {
     const plan = createMecePlan(multiFileProject(), binding, {
         questions: { "F01_SHARED_MUTABLE_STATE:c1": question() },
         questionAnchors: {
@@ -159,14 +159,39 @@ test("built-in detail questions inherit whole-context version 2 without anchors"
     expect(plan.ruleManifest.rules).toEqual([
         expect.objectContaining({
             id: "F01_SHARED_MUTABLE_STATE:c1",
-            version: 2,
+            version: 3,
             origin: "derived",
-            contextPolicy: "whole-context",
+            contextPolicy: "source-partitions",
+            contextAnchors: [{ path: "src/a.ts", startLine: 1, endLine: 2 }],
         }),
     ]);
-    expect(plan.ruleManifest.rules[0]).not.toHaveProperty("contextAnchors");
-    expect(plan.partitionPlans[0]?.method).toBe("whole-context");
-    expect(plan.partitionPlans[0]?.admitted).toBe(false);
+    const partitionPlan = plan.partitionPlans[0];
+    if (partitionPlan === undefined) throw new Error("Expected a plan.");
+    expect(partitionPlan).toMatchObject({
+        method: "source-unit-packing",
+        evaluationScope: "partition-local",
+        targetRequestBytes: 24_000,
+        admitted: true,
+    });
+    const assignment = partitionPlan.assignments.find(
+        ({ obligationId }) =>
+            obligationId === "project:F01_SHARED_MUTABLE_STATE:c1",
+    );
+    if (assignment === undefined)
+        throw new Error("Expected the anchored obligation assignment.");
+    expect(assignment.partitionIds).toHaveLength(1);
+    const assignedPartition = partitionPlan.partitions.find(
+        ({ id }) => id === assignment.partitionIds[0],
+    );
+    expect(
+        assignedPartition?.chunks.some(
+            ({ path, startLine, endLine }) =>
+                path === "src/a.ts" && startLine <= 2 && endLine >= 1,
+        ),
+    ).toBe(true);
+    expect(plan.requests.map(({ partitionId }) => partitionId)).toEqual([
+        ...assignment.partitionIds,
+    ]);
 });
 
 test("context anchors must be valid and name supplied derived questions", () => {

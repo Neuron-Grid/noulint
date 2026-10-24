@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { replanCertificate } from "@/scripts/certificate-verification/replan.ts";
 import { verifyCertificateBundle } from "@/scripts/certificate-verification/verify.ts";
 import { createCustomSystemOneBinding } from "@/src/adapters/providers/custom/manifest.ts";
+import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import { collectReviewInput } from "@/src/adapters/source.ts";
 import { hashJson } from "@/src/audit/coverage.ts";
 import {
@@ -16,7 +17,6 @@ import type { SystemOneProviderModelBinding } from "@/src/audit/system-one/model
 import { hashCustomSystemOneDefinition } from "@/src/audit/system-one/provider-definition.ts";
 import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import {
-    binding as builtinBinding,
     createInput,
     customOptions,
     customRule,
@@ -302,14 +302,25 @@ test("fixed custom retry limits cannot be raised by rehashing the certificate", 
     );
 });
 
-test("built-in certificates retain version 2", () => {
+test("built-in certificates with unbounded local request budgets retain version 2 and verify independently", () => {
     const input = createInput();
-    const plan = createMecePlan(input, builtinBinding, {
+    const plan = createMecePlan(input, resolveSystemOneBinding("jev"), {
         ...customOptions(customRule()),
     });
     const certificate = createMeceCertificate(plan, evaluateAll(plan));
     expect(certificate.version).toBe(2);
     expect("binding" in certificate).toBe(false);
+    expect(certificate.contextPlans[0]?.budget.maxInputBytes).toBeNull();
+    expect(certificate.contextPlans[0]?.budget.maxBodyBytes).toBeNull();
+    const verified = verifyCertificateBundle(bundleOf(certificate), (path) => {
+        const source = input.sourceContext.find(
+            (source) => source.path === path,
+        );
+        return source === undefined
+            ? { kind: "missing" }
+            : { kind: "file", bytes: Buffer.from(source.content, "utf8") };
+    });
+    expect(verified.status).toBe("verified");
 });
 
 test("custom re-plan uses the embedded binding and detects edited evidence", () => {

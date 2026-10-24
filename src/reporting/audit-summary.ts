@@ -19,6 +19,7 @@ const partitioningLine = (certificate: MeceCertificate) => {
     );
     const split = dependencies.filter(({ colocated }) => !colocated).length;
     return [
+        "Evaluation scope: partition-local. Results aggregate the supplied parts; cross-partition semantic completeness is not proven, including relationships outside the detected module dependencies.",
         `Context partitioning: ${partitionCount(partitionLocal)} partition(s) cover all ${sources.size} source(s) byte-for-byte; each obligation takes its maximum partition result. ${split} of ${dependencies.length} detected module dependencies span partitions and are not evaluated together; the certificate lists them.`,
     ];
 };

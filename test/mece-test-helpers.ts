@@ -9,7 +9,21 @@ import type { NoulQuestion } from "@/src/audit/questions.ts";
 import type { SystemOneResult } from "@/src/audit/system-one/model.ts";
 import { reportedModelFor } from "@/test/system-one-model-helpers.ts";
 
-export const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
+const registeredBinding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
+
+/** Finite local budgets keep partition and budget-integrity fixtures independent of the Jev default. */
+export const binding = {
+    ...registeredBinding,
+    capabilities: {
+        ...registeredBinding.capabilities,
+        maxBodyBytes: 1024 * 1024,
+        maxInputBytes: 48_000,
+        contextWindowTokens: 64_000,
+        contextSafetyMarginTokens: 16_000,
+        maxStatePlusLongestQuestionTokens: 32_000,
+        stateQuestionSafetyMarginTokens: 8_000,
+    },
+};
 
 export const createInput = (
     sourceContext: ReviewFileContext[] = [

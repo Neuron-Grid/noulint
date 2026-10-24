@@ -233,15 +233,19 @@ const validCapabilityBudget = (binding: SystemOneProviderModelBinding) => {
     const stateQuestionMargin = capabilities.stateQuestionSafetyMarginTokens;
     return (
         maxQuestionsValid &&
+        capabilities.maxBodyBytes !== null &&
         validPositiveInteger(capabilities.maxBodyBytes) &&
         validPositiveInteger(capabilities.maxResponseBytes) &&
+        capabilities.maxInputBytes !== null &&
         validPositiveInteger(capabilities.maxInputBytes) &&
+        capabilities.contextWindowTokens !== null &&
         validPositiveInteger(capabilities.contextWindowTokens) &&
         Number.isSafeInteger(capabilities.contextSafetyMarginTokens) &&
         capabilities.contextSafetyMarginTokens >= 0 &&
         capabilities.contextSafetyMarginTokens <
             capabilities.contextWindowTokens &&
         stateQuestionLimit !== undefined &&
+        stateQuestionLimit !== null &&
         validPositiveInteger(stateQuestionLimit) &&
         stateQuestionMargin !== undefined &&
         Number.isSafeInteger(stateQuestionMargin) &&

@@ -27,6 +27,8 @@ type Partition = ContextPartitionPlan["partitions"][number];
 type UsageAttempt = MeceCertificate["usage"]["attempts"][number];
 type CertificateBinding = Extract<MeceCertificate, { version: 3 }>["binding"];
 
+const EXPECTED_SOFT_PARTITION_TARGET_REQUEST_BYTES = 24_000;
+
 export type CertificateSummary = {
     planId: string;
     planHash: string;
@@ -643,7 +645,41 @@ const wholeDeliveryMatches = (
     );
 };
 
-/** Packing may resolve only the context budget failures declared by the canonical contract. */
+const partitionableBudgetFailure = (context: ContextRecord) =>
+    context.capability.admitted === false &&
+    context.capability.reasons.length > 0 &&
+    context.capability.reasons.every((reason) =>
+        [
+            "body-limit",
+            "input-byte-budget",
+            "state-plus-longest-question-budget",
+        ].includes(reason),
+    ) &&
+    context.missingSources.length === 0 &&
+    context.dependencyRelations.length === 0 &&
+    context.byteCoverage.complete === true;
+
+const partitionableSoftTargetExceeded = (
+    context: ContextRecord,
+    targetRequestBytes: number,
+) =>
+    context.capability.admitted === true &&
+    context.capability.reasons.length === 0 &&
+    context.budget.admitted === true &&
+    context.budget.reasons.length === 0 &&
+    Number.isSafeInteger(context.budget.requestBytes) &&
+    context.budget.requestBytes > targetRequestBytes &&
+    context.missingSources.length === 0 &&
+    context.dependencyRelations.length === 0 &&
+    context.byteCoverage.complete === true;
+
+const validSoftTarget = (plan: ContextPartitionPlan) =>
+    plan.targetRequestBytes === undefined ||
+    (plan.contextPolicy === "source-partitions" &&
+        plan.targetRequestBytes ===
+            EXPECTED_SOFT_PARTITION_TARGET_REQUEST_BYTES);
+
+/** Packing needs either a legacy hard-budget failure or a verified soft-target overage. */
 const packedDeliveryMatches = (
     plan: ContextPartitionPlan,
     contexts: readonly ContextRecord[],
@@ -657,18 +693,14 @@ const packedDeliveryMatches = (
         plan.sizingQuestionIds.every((id) => questions.has(id)) &&
         contexts.every(
             (context) =>
-                context.capability.admitted === false &&
-                context.capability.reasons.length > 0 &&
-                context.capability.reasons.every((reason) =>
-                    [
-                        "body-limit",
-                        "input-byte-budget",
-                        "state-plus-longest-question-budget",
-                    ].includes(reason),
-                ) &&
-                context.missingSources.length === 0 &&
-                context.dependencyRelations.length === 0 &&
-                context.byteCoverage.complete === true,
+                (plan.targetRequestBytes === undefined &&
+                    partitionableBudgetFailure(context)) ||
+                (plan.targetRequestBytes !== undefined &&
+                    (partitionableBudgetFailure(context) ||
+                        partitionableSoftTargetExceeded(
+                            context,
+                            plan.targetRequestBytes,
+                        ))),
         )
     );
 };
@@ -704,7 +736,8 @@ const partitionDeliveryIssues = (
             ? wholeDeliveryMatches(plan, contexts)
             : plan.method === "source-unit-packing" &&
               packedDeliveryMatches(plan, contexts);
-    return sharedContext &&
+    return validSoftTarget(plan) &&
+        sharedContext &&
         methodMatches &&
         plan.admitted === true &&
         plan.reasons.length === 0
@@ -1187,12 +1220,15 @@ const validCertificateBudget = (binding: CertificateBinding) => {
         (capabilities.maxQuestions === null ||
             (Number.isSafeInteger(capabilities.maxQuestions) &&
                 capabilities.maxQuestions > 0)) &&
+        capabilities.maxBodyBytes !== null &&
         Number.isSafeInteger(capabilities.maxBodyBytes) &&
         capabilities.maxBodyBytes > 0 &&
         Number.isSafeInteger(capabilities.maxResponseBytes) &&
         capabilities.maxResponseBytes > 0 &&
+        capabilities.maxInputBytes !== null &&
         Number.isSafeInteger(capabilities.maxInputBytes) &&
         capabilities.maxInputBytes > 0 &&
+        capabilities.contextWindowTokens !== null &&
         Number.isSafeInteger(capabilities.contextWindowTokens) &&
         capabilities.contextWindowTokens > 0 &&
         Number.isSafeInteger(capabilities.contextSafetyMarginTokens) &&
@@ -1200,6 +1236,7 @@ const validCertificateBudget = (binding: CertificateBinding) => {
         capabilities.contextSafetyMarginTokens <
             capabilities.contextWindowTokens &&
         capabilities.maxStatePlusLongestQuestionTokens !== undefined &&
+        capabilities.maxStatePlusLongestQuestionTokens !== null &&
         Number.isSafeInteger(capabilities.maxStatePlusLongestQuestionTokens) &&
         capabilities.maxStatePlusLongestQuestionTokens > 0 &&
         capabilities.stateQuestionSafetyMarginTokens !== undefined &&

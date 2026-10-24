@@ -60,7 +60,7 @@ export const SYSTEM_ONE_PROVIDER_DEFINITIONS = cloneAndFreezeSystemOneValue({
 
 const capabilities = {
     typesafeJev: {
-        capabilityVersion: "system-one-capabilities-v1",
+        capabilityVersion: "system-one-capabilities-v2",
         providerId: "typesafe",
         modelId: "jev",
         modelFamily: SYSTEM_ONE_MODEL_DEFINITIONS.jev.modelFamily,
@@ -70,13 +70,13 @@ const capabilities = {
         supportedQuestionTypes: ["noul", "choice", "score"],
         requiredCapabilities: sharedCapabilities,
         maxQuestions: null,
-        maxBodyBytes: 1024 * 1024,
+        maxBodyBytes: null,
         maxResponseBytes: 1024 * 1024,
-        maxInputBytes: 48_000,
-        contextWindowTokens: 64_000,
-        contextSafetyMarginTokens: 16_000,
-        maxStatePlusLongestQuestionTokens: 32_000,
-        stateQuestionSafetyMarginTokens: 8_000,
+        maxInputBytes: null,
+        contextWindowTokens: null,
+        contextSafetyMarginTokens: 0,
+        maxStatePlusLongestQuestionTokens: null,
+        stateQuestionSafetyMarginTokens: 0,
         modalities: ["text"],
         inputFormats: ["text", "json"],
         timeoutMs: 30_000,
@@ -96,8 +96,7 @@ const capabilities = {
         conformance: { mode: "none", inputCoverage: "not-proven" },
         limitations: [
             "The request uses the upstream jev-latest alias, which can move; any reported jev-* model is accepted, and one audit must report a single model.",
-            "The 1 MiB request/response caps and timeout are local safeguards, not TypeSafe service limits.",
-            "UTF-8 byte budgets conservatively bound the documented token limits with a 25% margin.",
+            "The response cap and timeout are local safeguards. No local request body, input, context window, or state-plus-question admission limit is configured; this does not establish provider capacity.",
             "The provider-reported usage counter does not prove source coverage.",
             "Small-input live conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded against jev-1.13.0, not against later versions behind jev-latest; readiness does not certify model judgment accuracy.",
         ],

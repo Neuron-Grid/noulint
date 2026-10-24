@@ -10,7 +10,7 @@ export type AuditDependencyRelation = {
 /**
  * `whole-context` requires one request to carry every required source byte.
  * `source-partitions` permits deterministic line-aligned context partitions when
- * that context exceeds the selected binding's budget; each partition is evaluated
+ * that context exceeds the delivery target or binding's budget; each partition is evaluated
  * locally and the obligation takes the maximum partition probability.
  */
 export type AuditContextPolicy = "whole-context" | "source-partitions";
@@ -52,7 +52,7 @@ export const DEFAULT_AUDIT_RULES = DEFAULT_AUDIT_RULE_IDS.map(
     (id) =>
         ({
             id,
-            version: 2,
+            version: 3,
             questionId: id,
             parentRuleId: id,
             scope: "global",
@@ -60,6 +60,6 @@ export const DEFAULT_AUDIT_RULES = DEFAULT_AUDIT_RULE_IDS.map(
             dependencyRelations: [],
             enabled: true,
             origin: "builtin",
-            contextPolicy: "whole-context",
+            contextPolicy: "source-partitions",
         }) as const satisfies AuditRuleDefinition,
 );

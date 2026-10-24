@@ -184,13 +184,14 @@ const requestForContexts = (
 
 /**
  * Groups contexts, in order, into the fewest consecutive batches whose requests
- * fit the binding's question limit and request budget. A context that fits no
- * batch alone still gets its own batch and is rejected later by admission.
+ * fit the binding's question limit, request budget, and optional delivery target.
+ * A single question may exceed the soft target; only admission can reject it.
  */
 const batchContexts = (
     state: SystemOneRequest["state"],
     contexts: readonly ContextPlan[],
     binding: SystemOneProviderModelBinding,
+    targetRequestBytes: number | undefined,
 ) => {
     const maxQuestions =
         binding.capabilities.maxQuestions ?? Number.MAX_SAFE_INTEGER;
@@ -198,12 +199,18 @@ const batchContexts = (
         Number.isSafeInteger(maxQuestions) && maxQuestions > 0
             ? maxQuestions
             : 1;
-    const fits = (candidate: readonly ContextPlan[]) =>
-        candidate.length <= batchSize &&
-        assessSystemOneRequestBudget(
+    const fits = (candidate: readonly ContextPlan[]) => {
+        const budget = assessSystemOneRequestBudget(
             requestForContexts(state, candidate),
             binding,
-        ).admitted;
+        );
+        return (
+            candidate.length <= batchSize &&
+            budget.admitted &&
+            (targetRequestBytes === undefined ||
+                budget.requestBytes <= targetRequestBytes)
+        );
+    };
     /** The end of the batch starting at `start`: the first context that no longer fits with it. */
     const batchEnd = (start: number) => {
         const overflow = contexts.findIndex(
@@ -286,7 +293,12 @@ const partitionRequestsFor = (
                 partition.id,
             ),
         );
-    return batchContexts(state, asked, binding).map((batch) =>
+    return batchContexts(
+        state,
+        asked,
+        binding,
+        partitionPlan.targetRequestBytes,
+    ).map((batch) =>
         plannedRequestFor(planId, {
             partitionPlan,
             partition,

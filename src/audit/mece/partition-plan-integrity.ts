@@ -15,6 +15,7 @@ import {
     pathOf,
     sortChunks,
 } from "@/src/audit/mece/partition-plan.ts";
+import { SOFT_PARTITION_TARGET_REQUEST_BYTES } from "@/src/audit/mece/partition-sizing.ts";
 import type { MecePlan } from "@/src/audit/mece/plan.ts";
 import { verifyPartitionCoverage } from "@/src/audit/partition.ts";
 
@@ -45,6 +46,25 @@ const isBudgetOnlyFailure = (contextPlan: ContextPlan) =>
     contextPlan.missingSources.length === 0 &&
     contextPlan.dependencyRelations.length === 0 &&
     contextPlan.byteCoverage.complete;
+
+const isAdmittedTargetExceeded = (
+    contextPlan: ContextPlan,
+    targetRequestBytes: number,
+) =>
+    contextPlan.capability.admitted &&
+    contextPlan.capability.reasons.length === 0 &&
+    contextPlan.budget.admitted &&
+    contextPlan.budget.reasons.length === 0 &&
+    contextPlan.budget.requestBytes > targetRequestBytes &&
+    contextPlan.missingSources.length === 0 &&
+    contextPlan.dependencyRelations.length === 0 &&
+    contextPlan.byteCoverage.complete;
+
+const validTargetRequestBytes = (partitionPlan: ContextPartitionPlan) =>
+    partitionPlan.targetRequestBytes === undefined ||
+    (partitionPlan.contextPolicy === "source-partitions" &&
+        partitionPlan.targetRequestBytes ===
+            SOFT_PARTITION_TARGET_REQUEST_BYTES);
 
 const assertPartitionShape = (
     partitionPlan: ContextPartitionPlan,
@@ -139,7 +159,15 @@ const assertPackedDelivery = (
         !partitionPlan.sizingQuestionIds.every((id) =>
             questionIds.includes(id),
         ) ||
-        !contexts.every(isBudgetOnlyFailure)
+        !contexts.every((contextPlan) =>
+            partitionPlan.targetRequestBytes === undefined
+                ? isBudgetOnlyFailure(contextPlan)
+                : isBudgetOnlyFailure(contextPlan) ||
+                  isAdmittedTargetExceeded(
+                      contextPlan,
+                      partitionPlan.targetRequestBytes,
+                  ),
+        )
     ) {
         throw new Error(
             "MECE source partition plan is not justified by its ContextPlans.",
@@ -249,6 +277,11 @@ const assertPartitionPlan = (
     ruleById: ReadonlyMap<string, MecePlan["ruleManifest"]["rules"][number]>,
 ) => {
     const { id, ...body } = partitionPlan;
+    if (!validTargetRequestBytes(partitionPlan)) {
+        throw new Error(
+            "MECE partition plan has an invalid soft request target.",
+        );
+    }
     if (id !== `partition-plan:${hashJson(body)}`) {
         throw new Error("MECE partition plan ID does not bind its contents.");
     }

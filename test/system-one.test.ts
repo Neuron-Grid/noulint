@@ -87,6 +87,69 @@ assert.equal(replacementFetchCalls, 0);
     expect(result.stderr).toBe("");
 });
 
+test("Jev sends the complete multi-megabyte state through the injected HTTP transport", async () => {
+    const providerCase = providerCases.find(
+        ({ providerId, modelId }) =>
+            providerId === "typesafe" && modelId === "jev",
+    );
+    if (providerCase === undefined)
+        throw new Error("Missing Jev provider fixture.");
+
+    const fullState = `source-start\n${"x".repeat(2 * 1024 * 1024)}\nsource-end`;
+    const transport = captureFetch(() => successResponse(providerCase));
+    const provider = providerCase.createProvider(transport.fetch);
+    const result = await provider.evaluate(
+        { ...request, state: fullState },
+        contextFor(providerCase),
+    );
+
+    expect(result.providerId).toBe("typesafe");
+    expect(transport.requests).toHaveLength(1);
+    const body = transport.requests[0]?.init?.body;
+    if (typeof body !== "string")
+        throw new Error("Jev transport did not receive a serialized body.");
+    expect(body.length).toBeGreaterThan(1_048_576);
+    expect(JSON.parse(body).state).toBe(fullState);
+});
+
+test("Jev provider-side input-limit rejection remains an error with its attempt recorded", async () => {
+    const providerCase = providerCases.find(
+        ({ providerId, modelId }) =>
+            providerId === "typesafe" && modelId === "jev",
+    );
+    if (providerCase === undefined)
+        throw new Error("Missing Jev provider fixture.");
+    const transport = captureFetch(
+        () =>
+            new Response(
+                JSON.stringify({
+                    detail: { error_type: "max_tokens_exceeded" },
+                }),
+                { status: 400 },
+            ),
+    );
+    const provider = createNoWaitProvider(providerCase, transport.fetch);
+
+    await expect(
+        provider.evaluate(request, {
+            ...contextFor(providerCase),
+            usagePhase: "conformance",
+        }),
+    ).rejects.toMatchObject({
+        name: "SystemOneInputLimitError",
+        usage: [
+            {
+                phase: "conformance",
+                attempt: 1,
+                retry: false,
+                outcome: "failed",
+                httpStatus: 400,
+            },
+        ],
+    });
+    expect(transport.requests).toHaveLength(1);
+});
+
 const scoreRoundingResponse = (
     providerCase: (typeof providerCases)[number],
     reportedScore: number,
@@ -313,7 +376,9 @@ for (const providerCase of providerCases) {
         expect(result.capabilityVersion).toBe(
             providerCase.providerId === "custom-provider:fixture"
                 ? "system-one-custom-capabilities-v1"
-                : "system-one-capabilities-v1",
+                : providerCase.providerId === "typesafe"
+                  ? "system-one-capabilities-v2"
+                  : "system-one-capabilities-v1",
         );
         expect(result.answers).toEqual(answers);
         expect(result.context.audit?.contextPlanIds).toEqual([

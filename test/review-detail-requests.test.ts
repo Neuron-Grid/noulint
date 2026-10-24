@@ -366,7 +366,7 @@ test("detail answers map by question ID and keep original review status separate
     expect(result.target).toBe(target);
 });
 
-test("keeps planned 16-question batches, retries the same failed batch, and stops later batches", async () => {
+test("keeps logical 16-question batches, retries the failed wire batch, and stops later batches", async () => {
     const content = Array.from(
         { length: 785 },
         (_, index) => `line ${index + 1}\n`,
@@ -404,18 +404,18 @@ test("keeps planned 16-question batches, retries the same failed batch, and stop
         "F03_EFFECT_SEPARATION",
     ]);
     expect(requests).toHaveLength(5);
-    expect(Object.keys(requests[0]?.questions ?? {})).toHaveLength(16);
+    expect(Object.keys(requests[0]?.questions ?? {})).toHaveLength(6);
     expect(requests.slice(2)).toEqual(Array(3).fill(requests[1]));
     for (const payload of requests.slice(0, 2)) {
         expect(payload.state.project_source).toEqual(input.sourceContext);
         expect(payload.state.project_source?.[0]?.content).toBe(content);
         expect(payload.state.evaluation_policy).toContain(DETAIL_FOCUS_POLICY);
     }
-    expect(Object.keys(requests[1]?.questions ?? {})).toHaveLength(16);
+    expect(Object.keys(requests[1]?.questions ?? {})).toHaveLength(6);
     expect(
         results.map(({ status, locations }) => [status, locations.length]),
     ).toEqual([
-        ["error", 16],
+        ["error", 0],
         ["error", 0],
         ["error", 0],
     ]);
