@@ -383,6 +383,87 @@ const packStep = (
     };
 };
 
+type AffinityNeighbor = { whole: boolean; partitions: readonly number[] };
+
+const moveWholeSource = (
+    partitions: readonly (readonly SourceSlice[])[],
+    slice: SourceSlice,
+    neighbors: readonly AffinityNeighbor[],
+    fits: (slices: readonly SourceSlice[]) => boolean,
+) => {
+    const from = partitions.findIndex((part) => part.includes(slice));
+    const donor = partitions[from];
+    if (donor === undefined || donor.length <= 1) return partitions;
+    for (const [to, target] of partitions.entries()) {
+        const gain = (wholeOnly: boolean) =>
+            neighbors.reduce(
+                (total, neighbor) =>
+                    wholeOnly && !neighbor.whole
+                        ? total
+                        : total +
+                          Number(neighbor.partitions.includes(to)) -
+                          Number(neighbor.partitions.includes(from)),
+                0,
+            );
+        if (gain(false) <= 0 || gain(true) <= 0) continue;
+        const nextDonor = donor.filter((item) => item !== slice);
+        const nextTarget = [...target, slice];
+        if (!fits(nextDonor) || !fits(nextTarget)) continue;
+        return partitions.map((part, index) =>
+            index === from ? nextDonor : index === to ? nextTarget : part,
+        );
+    }
+    return partitions;
+};
+
+/** Moves whole sources only when more related whole sources can share context. */
+const improveAffinity = (
+    indexed: readonly IndexedSource[],
+    affinity: readonly (readonly [string, string])[],
+    fits: (slices: readonly SourceSlice[]) => boolean,
+    partitions: readonly (readonly SourceSlice[])[],
+) => {
+    const slices = partitions.flat();
+    const wholeSources = new Map(
+        indexed.flatMap(({ source }, index) => {
+            const found = slices.filter(
+                (slice) => slice.sourceId === source.id,
+            );
+            const [slice] = found;
+            return found.length === 1 &&
+                slice !== undefined &&
+                slice.startByte === 0 &&
+                slice.endByte === slice.sourceByteLength
+                ? [[index, slice] as const]
+                : [];
+        }),
+    );
+    const pairs = relatedPairs(
+        indexed,
+        affinity,
+        indexed.map(() => true),
+    );
+    let current = partitions;
+    for (const [sourceIndex, slice] of wholeSources) {
+        const neighbors = pairs
+            .flatMap(([a, b]) =>
+                a === sourceIndex ? [b] : b === sourceIndex ? [a] : [],
+            )
+            .map((index) => ({
+                whole: wholeSources.has(index),
+                partitions: current.flatMap((part, position) =>
+                    part.some(
+                        (item) => item.sourceId === indexed[index]?.source.id,
+                    )
+                        ? [position]
+                        : [],
+                ),
+            }));
+        current = moveWholeSource(current, slice, neighbors, fits);
+    }
+    return current;
+};
+
 /**
  * Deterministically packs sources into partitions accepted by `fits`.
  * Related sources (`affinity`) are first grouped while the group still fits one
@@ -391,6 +472,8 @@ const packStep = (
  * new partition when the current one is full. A larger unit is split into
  * sources, top-level blocks, then physical lines, using the same rule. Bytes are
  * never split inside a line, and an unfittable single line is an explicit failure.
+ * A final pass moves whole sources between nonempty partitions only when both
+ * still fit and the number of co-located source pairs and whole-source pairs increases.
  * @param sources Sources to cover; their identifiers must be unique.
  * @param fits Capacity predicate for one candidate partition's slices.
  * @param affinity Source-identifier pairs that should share a partition.
@@ -421,7 +504,17 @@ export const packSourcePartitions = (
         partitions: [],
     };
     while (state.kind === "packing") state = packStep(indexed, fits, state);
-    return state.packing;
+    return state.packing.status !== "packed" || affinity.length === 0
+        ? state.packing
+        : {
+              status: "packed" as const,
+              partitions: improveAffinity(
+                  indexed,
+                  affinity,
+                  fits,
+                  state.packing.partitions,
+              ),
+          };
 };
 
 export {

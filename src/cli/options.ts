@@ -47,11 +47,12 @@ Cloudflare uses CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and optional
 NOULINT_CLOUDFLARE_MODEL=clef|clef-flash (default clef). Do not combine it with
 NOULINT_API_URL or NOULINT_API_KEY. Clef requires --experimental-provider.
 All providers use the same snapshot, rule/question, obligation, context, evaluation,
-aggregation, and certificate checks. Built-in rules and their --details questions
-require the whole context in each evaluation. If it exceeds the selected binding's
-budget, the audit returns ERROR before HTTP and issues no success certificate.
-Only custom rules explicitly allowing source-partitions can use line-aligned
-partitioning; their certificates describe partition-local evaluation.
+aggregation, and certificate checks.
+Built-in rules and their --details questions permit line-aligned partitions.
+Each obligation takes its maximum partition result when partition-local evaluation
+is used; cross-partition semantic completeness is not proven.
+Custom rules default to whole-context unless they opt into source-partitions.
+Budget admission or incomplete evaluation failures yield ERROR and no success certificate.
 Sources are never truncated. Usage counters never prove input coverage.
 Certificates separate model accuracy, audit completeness, and provider readiness.
 Only ~/.config/noulint/config.toml defines user providers. Unknown config keys fail.

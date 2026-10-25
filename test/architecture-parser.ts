@@ -16,7 +16,12 @@ export type SourceFacts = {
     dynamic: string[];
     globals: string[];
 };
-const root = resolve(import.meta.dir, "..");
+type ArchitectureProjectSnapshot = Readonly<{
+    root: string;
+    caseSensitiveFileNames: boolean;
+    tsconfigText: string;
+    packageJsonText: string;
+}>;
 
 const isSourceFacts = (value: unknown): value is SourceFacts =>
     typeof value === "object" &&
@@ -56,7 +61,12 @@ export const parseSourceFacts = (text: string) => {
     return value;
 };
 
-const parseSources = async (files: Map<string, string>) => {
+/** Resolves supplied sources against explicit project configuration without re-reading it. */
+export const parseSources = async (
+    files: Map<string, string>,
+    project: ArchitectureProjectSnapshot,
+) => {
+    const { root, caseSensitiveFileNames } = project;
     const config = resolve(root, "architecture-tsconfig.json").replaceAll(
         "\\",
         "/",
@@ -68,17 +78,19 @@ const parseSources = async (files: Map<string, string>) => {
     }));
     const knownFiles = new Map(
         sources.map(({ path }) => [
-            process.platform === "linux" ? path : path.toLowerCase(),
+            caseSensitiveFileNames ? path : path.toLowerCase(),
             path,
         ]),
     );
-    const fs = createArchitectureFileSystem(config, sources);
-    let api = createParserApi(fs);
+    const fs = createArchitectureFileSystem(config, sources, project);
+    let api = createParserApi(fs, root);
     try {
         const result = await resolveArchitectureFacts(api, fs, {
             config,
+            root,
             sources,
             knownFiles,
+            caseSensitiveFileNames,
         });
         api = result.api;
         return result.facts;
@@ -92,14 +104,16 @@ const resolveArchitectureFacts = async (
     fs: ReturnType<typeof createVirtualFileSystem>,
     options: {
         config: string;
+        root: string;
         sources: { file: string; text: string; path: string }[];
         knownFiles: Map<string, string>;
+        caseSensitiveFileNames: boolean;
     },
 ) => {
     let activeApi = api;
     let transferApiOwnership = false;
     try {
-        const { config, sources, knownFiles } = options;
+        const { config, sources, knownFiles, caseSensitiveFileNames } = options;
         const project = await openArchitectureProject(api, config);
         if ((await project.program.getSyntacticDiagnostics()).length > 0) {
             throw new Error("Architecture source has syntax errors");
@@ -124,7 +138,7 @@ const resolveArchitectureFacts = async (
         if (hasProbes) {
             // Recreate the API because its source cache predates the injected imports.
             await api.close();
-            activeApi = createParserApi(fs);
+            activeApi = createParserApi(fs, options.root);
             resolvedProject = await openArchitectureProject(activeApi, config);
         }
         const resolved = await parseProgramFiles(
@@ -137,6 +151,7 @@ const resolveArchitectureFacts = async (
                     sources,
                     project: resolvedProject,
                     knownFiles,
+                    caseSensitiveFileNames,
                 }),
             ),
         );
@@ -150,13 +165,15 @@ const resolveArchitectureFacts = async (
 const createArchitectureFileSystem = (
     config: string,
     sources: { file: string; text: string; path: string }[],
+    project: ArchitectureProjectSnapshot,
 ) => {
+    const { root, tsconfigText, packageJsonText } = project;
     const tsconfig = resolve(root, "tsconfig.json").replaceAll("\\", "/");
     const packageJson = resolve(root, "package.json").replaceAll("\\", "/");
     return createVirtualFileSystem({
         ...Object.fromEntries(sources.map(({ path, text }) => [path, text])),
-        [tsconfig]: readFileSync(tsconfig, "utf8"),
-        [packageJson]: readFileSync(packageJson, "utf8"),
+        [tsconfig]: tsconfigText,
+        [packageJson]: packageJsonText,
         [config]: JSON.stringify({
             extends: "./tsconfig.json",
             compilerOptions: { noLib: true, types: [], noEmit: true },
@@ -174,7 +191,10 @@ const openArchitectureProject = async (api: API, config: string) => {
     return project;
 };
 
-const createParserApi = (fs: ReturnType<typeof createVirtualFileSystem>) =>
+const createParserApi = (
+    fs: ReturnType<typeof createVirtualFileSystem>,
+    root: string,
+) =>
     new API({
         cwd: root,
         fs: {
@@ -211,6 +231,7 @@ const resolveSourceFacts = async (
         sources: { file: string; path: string; text: string }[];
         project: Project;
         knownFiles: Map<string, string>;
+        caseSensitiveFileNames: boolean;
     },
 ) => {
     const originalSource = context.sources.find(
@@ -253,7 +274,11 @@ const referencesForSource = (source: ts.SourceFile, originalLength: number) => {
 const resolveDependencies = async (
     references: ReturnType<typeof moduleReferences>,
     probes: Map<string, ts.StringLiteral>,
-    context: { project: Project; knownFiles: Map<string, string> },
+    context: {
+        project: Project;
+        knownFiles: Map<string, string>;
+        caseSensitiveFileNames: boolean;
+    },
 ) => {
     const symbols = await Promise.all(
         references.map(({ specifier }) =>
@@ -265,7 +290,7 @@ const resolveDependencies = async (
     const dependencies = references.map(({ specifier, kind }, index) => {
         const target = symbols[index]?.declarations[0]?.path;
         const key =
-            target === undefined || process.platform === "linux"
+            target === undefined || context.caseSensitiveFileNames
                 ? target
                 : target.toLowerCase();
         return {
@@ -533,5 +558,21 @@ if (import.meta.main) {
     ) {
         throw new Error("Architecture parser requires file/text pairs");
     }
-    console.log(JSON.stringify(await parseSources(new Map(value))));
+    const root = resolve(import.meta.dir, "..");
+    console.log(
+        JSON.stringify(
+            await parseSources(new Map(value), {
+                root,
+                caseSensitiveFileNames: process.platform === "linux",
+                tsconfigText: readFileSync(
+                    resolve(root, "tsconfig.json"),
+                    "utf8",
+                ),
+                packageJsonText: readFileSync(
+                    resolve(root, "package.json"),
+                    "utf8",
+                ),
+            }),
+        ),
+    );
 }

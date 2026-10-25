@@ -50,7 +50,7 @@ const usageOfFailure = (
 const evaluatePlannedRequest = async (
     plan: MecePlan,
     planned: MecePlannedRequest,
-    provider: SystemOneProvider,
+    provider: Pick<SystemOneProvider, "evaluate">,
     validation: {
         previous: readonly PlannedRequestDisposition[];
         validateResult: ReviewRequestModifiers["validateResult"];
@@ -104,7 +104,7 @@ const evaluatePlannedRequest = async (
  */
 const sendPlannedRequests = (
     plan: MecePlan,
-    provider: SystemOneProvider,
+    provider: Pick<SystemOneProvider, "evaluate">,
     modifiers: ReviewRequestModifiers | undefined,
 ) => {
     const blocked = plan.requests.some(({ admitted }) => !admitted);
@@ -172,7 +172,7 @@ const evaluationsFor = (
  */
 export const executePlan = async (
     plan: MecePlan,
-    provider: SystemOneProvider,
+    provider: Pick<SystemOneProvider, "evaluate"> & Partial<SystemOneProvider>,
     modifiers?: ReviewRequestModifiers,
 ) => {
     const dispositions = await sendPlannedRequests(plan, provider, modifiers);

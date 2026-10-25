@@ -32,7 +32,7 @@ const planOptionsFor = (
 /** Creates an audit request from an explicit canonical provider and immutable binding. */
 export const createAuditRequest = (selection: {
     binding: SystemOneProviderModelBinding;
-    provider: SystemOneProvider;
+    provider: Pick<SystemOneProvider, "evaluate"> & Partial<SystemOneProvider>;
     experimentalOptIn?: boolean;
 }) => {
     const binding = cloneAndFreezeSystemOneValue(selection.binding);

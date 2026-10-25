@@ -34,7 +34,8 @@ const absoluteFilesystemPath = (path: string) => {
 export const resolveCertificatePath = (
     root: string,
     path: string,
-    filesystem: CertificateFilesystem = nodeCertificateFilesystem,
+    filesystem: Pick<CertificateFilesystem, "cwd" | "realpath"> &
+        Partial<CertificateFilesystem> = nodeCertificateFilesystem,
 ) => {
     const repository = absoluteFilesystemPath(filesystem.realpath(root));
     const target = isAbsolute(path)
@@ -67,7 +68,7 @@ export const resolveCertificatePath = (
  * the destination could not be rolled back.
  */
 const rollbackLinkedCertificate = (
-    filesystem: CertificateFilesystem,
+    filesystem: Pick<CertificateFilesystem, "identity" | "unlink">,
     staged: string,
     destination: string,
     cause: unknown,
@@ -101,7 +102,10 @@ const rollbackLinkedCertificate = (
 
 type Publication = { published: true } | { published: false; error: unknown };
 type StagedCertificatePublication = Readonly<{
-    filesystem: CertificateFilesystem;
+    filesystem: Pick<
+        CertificateFilesystem,
+        "writeNewSyncedFile" | "identity" | "link" | "unlink"
+    >;
     destination: string;
     stagingDirectory: string;
     bytes: string;
@@ -150,7 +154,8 @@ export const publishCertificates = (
     path: string,
     certificates: readonly MeceCertificate[],
     beforePublish: () => void,
-    filesystem: CertificateFilesystem = nodeCertificateFilesystem,
+    filesystem: Omit<CertificateFilesystem, "cwd" | "realpath"> &
+        Partial<CertificateFilesystem> = nodeCertificateFilesystem,
 ) => {
     const bytes = certificateBundleBytes(certificates);
     const stagingDirectory = filesystem.makeTemporaryDirectory(

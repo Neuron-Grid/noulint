@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/adapters/providers/system-one/catalog.ts";
+import { createMecePlan } from "@/src/audit/mece.ts";
 import { SystemOneProviderError } from "@/src/audit/system-one/errors.ts";
 import type {
     SystemOneProviderModelBinding,
@@ -8,6 +9,7 @@ import type {
 } from "@/src/audit/system-one/model.ts";
 import { hashSystemOneRequest } from "@/src/audit/system-one-request.ts";
 import { MeceExecutionError } from "@/src/engine/errors.ts";
+import { executePlan } from "@/src/engine/execute.ts";
 import type { SystemOneProvider } from "@/src/engine/ports/system-one.ts";
 import { createAuditRequest } from "@/src/engine/request.ts";
 import {
@@ -65,7 +67,14 @@ test("engine completes and certifies an audit with only the canonical provider p
     const binding: SystemOneProviderModelBinding =
         structuredClone(fixtureBinding);
     const provider = providerFor(binding);
-    const auditRequest = createAuditRequest({ binding, provider });
+    const auditRequest = createAuditRequest({
+        binding,
+        provider: {
+            providerId: provider.providerId,
+            getCapabilities: provider.getCapabilities,
+            evaluate: provider.evaluate,
+        },
+    });
 
     binding.capabilities.maxQuestions = 0;
     const result = await auditRequest(createInput(), { partitioned: false });
@@ -83,6 +92,28 @@ test("engine completes and certifies an audit with only the canonical provider p
     expect(result.usage).toEqual({ input_tokens: 20, output_tokens: 2 });
 });
 
+test("engine accepts evaluation-only providers and complete provider literals", async () => {
+    const { evaluate, providerId, getCapabilities } =
+        providerFor(fixtureBinding);
+    const request = createAuditRequest({
+        binding: fixtureBinding,
+        provider: { evaluate },
+    });
+    const result = await request(createInput(), { partitioned: false });
+    expect(result.certificate?.integrity.status).toBe("verified");
+
+    const execution = await executePlan(
+        createMecePlan(createInput(), fixtureBinding),
+        { providerId, getCapabilities, evaluate },
+    );
+    expect(execution.evaluations).toHaveLength(20);
+    expect(
+        execution.evaluations.every(
+            ({ questionState }) => questionState === "answered",
+        ),
+    ).toBe(true);
+});
+
 test("an oversized finite-budget audit fails closed without sending partial context", async () => {
     const binding: SystemOneProviderModelBinding =
         bindingWithStateBudget(1_000);
@@ -91,7 +122,10 @@ test("an oversized finite-budget audit fails closed without sending partial cont
         calls += 1;
         throw new Error("Provider must not receive incomplete context.");
     });
-    const auditRequest = createAuditRequest({ binding, provider });
+    const auditRequest = createAuditRequest({
+        binding,
+        provider: { evaluate: provider.evaluate },
+    });
     const failure = await auditRequest(multiFileProject(), {
         partitioned: false,
     }).then(

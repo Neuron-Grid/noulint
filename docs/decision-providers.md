@@ -155,11 +155,13 @@ filesystem
 4. `test/system-one-test-helpers.ts`の`providerCases`へ追加し、`test/system-one.test.ts`と`test/provider-contract.test.ts`の共有adapter contract testsを通します。attempt/retryは`test/system-one-transport.test.ts`、binding/capabilityは`test/system-one-capabilities.test.ts`、bounded HTTPは`test/system-one-http.test.ts`で確認します。設定選択、CLI設定、監査フローはそれぞれ`test/provider-selection.test.ts`、`test/provider-cli-config.test.ts`、`test/provider-audit-flow.test.ts`で確認します。
 5. `scripts/verify-system-one.ts`で承認された実API conformanceを確認し、実結果を研究記録とreadinessへ反映します。診断用の回答集計とサイズ制限付きJSON読取は`scripts/system-one-verification/diagnostics.ts`が担当します。offline fixtureはHosted evidenceの代わりになりません。adapter検証だけでfull self-auditやproduction readinessを宣言しません。
 
+通常のconformance検証では、設定済みのローカルbyte上限を超える要求がHTTP送信前に拒否されることを確認します。上限が未設定のbindingは`local-byte-budget-not-configured`と報告し、小入力のAPI検証へ進みます。この報告は上限拒否の検証成功やprovider容量の証明を意味しません。
+
 provider固有の分岐をaudit coreへ広げず、監査義務、aggregation、certificateの意味を変更しません。
 
 ## AuditObligationとContextPlan
 
-既定の20 ruleは`global` scopeで、`@target` source全体を必要とし、`whole-context`を要求します。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。組み込みrule definitionはversion 2です。instructions、criteria、20個のquestion IDとquestion definition version 1は変えていません。組み込み質問は生成時に深くfreezeし、呼出側の変更で後続監査の意味が変わることを防ぎます。入力snapshot・custom rule・question・dependency relationは独立したcopyをplanへ固定し、呼出側の値をfreezeしません。不変化はproviderに依存しない`src/audit/immutable.ts`へ集約し、浅いfreezeと循環参照も扱います。
+既定の20 ruleはversion 3の`global` scopeで、`@target` source全体を必要とし、配送には標準で`source-partitions`を使います。project監査ではruleごとに1つ、change監査ではdiffごとに1つのobligationを決定的に作ります。rule・questionのID、version、definition hash、question hashを評価前に固定します。instructions、criteria、20個のquestion IDとquestion definition version 1は変えていません。組み込み質問は生成時に深くfreezeし、呼出側の変更で後続監査の意味が変わることを防ぎます。入力snapshot・custom rule・question・dependency relationは独立したcopyをplanへ固定し、呼出側の値をfreezeしません。不変化はproviderに依存しない`src/audit/immutable.ts`へ集約し、浅いfreezeと循環参照も扱います。
 
 必要に応じてcustom ruleは`file`または`relation` scopeを指定できます。その場合は対象fileまたは依存relationごとにobligationを作ります。関係するsource pathとdependency relationはContextPlanへ記録します。fileごとの評価を複数回行っただけでは、file間の関係を評価した証拠になりません。
 
@@ -184,7 +186,9 @@ ContextPlanは常に元のrequired contextを表し、各sourceを1つのfull-fi
 
 `ContextPartitionPlan.targetRequestBytes`には、serialized requestの分割目安24,000 bytesを記録し、plan IDとhashへ結び付けます。これはProvider capabilityや送信拒否の上限ではありません。Jevのrequest上限は`null`のままです。目安を超える分割不能な1行やquestionでも、bindingのadmissionが許せば送信します。有限のbinding予算は別に検証し、超過したrequestを送信しません。
 
-partitionの計画は2層に分けます。`src/audit/partition.ts`はprovider非依存のpure moduleです。sourceをpath順に並べ、file、top-level block（空行の後のインデントなし行）、物理行の順に分割単位を細かくします。依存するsourceは、同じpartitionに収まる範囲でまとめます。`src/audit/mece/partition-plan.ts`は、送信時のadmissionと分割目安を別々に判定する`fits`を作ります。questionをまとめたrequestも分割目安に合わせ、単一questionが目安を超えるだけでは拒否しません。provider固有の分岐はありません。change監査ではdiff全文を全partitionへ含め、周辺のcontext fileを分割します。
+partitionの計画は2層に分けます。`src/audit/partition.ts`はprovider非依存のpure moduleです。sourceをpath順に並べ、file、top-level block（空行の後のインデントなし行）、物理行の順に分割単位を細かくします。依存するsourceは、同じpartitionに収まる範囲でまとめます。`src/audit/mece/partition-plan.ts`は、送信時のadmissionと分割目安を別々に判定する`fits`を作ります。まず各予算への寄与が最大のquestionを個別に含めてsource contextを決め、後段でquestionを分割目安に収まるbatchへまとめます。questionの一括送信だけを理由に、個別なら収まるfileを分割しません。contextを大きく保つと、request件数や送信する本文の合計は増える場合があります。単一questionが目安を超えるだけでは拒否しません。provider固有の分岐はありません。change監査ではdiff全文を全partitionへ含め、周辺のcontext fileを分割します。
+
+初期配置の後、分割されていないfileをsource ID順に一度ずつ見直します。移動元を空にせず、移動後の両partitionが`fits`を満たす場合だけfileを移動します。共置される静的依存の対の総数と、その両端が全文である対の数が、ともに増えることも条件です。最適配置や全依存の同時評価は保証しません。
 
 被覆は次のように検証します。
 
@@ -193,11 +197,11 @@ partitionの計画は2層に分けます。`src/audit/partition.ts`はprovider�
 - `assertPartitionPlansIntegrity`: source本文なしで、partition planと各partitionのID binding、被覆記録、適用条件、rule policyを再検証します。各partitionが、割り当てられたobligationを1回ずつ質問することも確認します。
 - `scripts/verify-certificate.ts`: 公開済みbundleを、監査coreを呼ばない独立実装で検証します。bundleのversion 1と既知kind、question definitionのversion 1を要求します。hash、source fileの再読込、chunk hash、被覆、request/partitionの対応、evaluationの組、集約を確認します。questionの親rule IDとversionを対応するenabled ruleへ照合し、partition IDもobligation集合・index・chunks・state hashから独立に再導出します。derived questionの親rule自体がmanifestに存在することは要求しません。`--replan`では現在のtreeからplanを作り直し、plan hashの一致も確認します。
 
-明示的にpartitionを許可したcustom ruleで計画できない場合は、元のcontextを1 partitionとする`whole-context` planのまま不許可にします。理由は`context-partition-unit-exceeds-budget`（1行が入らない）または`context-partition-base-exceeds-budget`（空partitionでもquestionが入らない）です。そのobligationのquestionは`generated-not-sent`になります。builtinのwhole contextが予算を超えた場合も同様にfail-closedし、1件でも未許可requestがあれば全requestを送信しません。
+`source-partitions`で分割するときに、1行を含むrequestや空partitionのrequestが有限予算に収まらない場合は、元のcontextを1 partitionとする`whole-context` planへ戻します。元のcontextがbindingのadmissionを満たす場合は全文を送信でき、満たさない場合は不許可にします。不許可のcontextには`context-partition-unit-exceeds-budget`（1行が入らない）または`context-partition-base-exceeds-budget`（空partitionでもquestionが入らない）を追加で記録し、そのquestionは`generated-not-sent`になります。`whole-context`を要求するruleは分割せず、予算を超えれば不許可にします。1件でも未許可requestがあれば全requestを送信しません。
 
 evaluationは(obligation, partition)ごとに1件です。集約方法`max-over-partitions`は、各obligationについて全partitionの`answered` evaluationが1件ずつ揃ったときだけ、確率の最大値を結果にします。多数決はしません。最大値を出した`decisivePartitionIds`と、partition別結果の`partitionResultsHash`を残します。ERROR、未回答、欠落、重複、未知のpartition evaluationが1件でもあれば集約もcertificateも作りません。最大値を使うため、どこか1つのpartitionのBLOCKやUNCERTAINは、より低い値で上書きされません。
 
-partition-localな評価では、異なるpartitionにあるコード同士の関係をまとめて評価しません。これは明示的にその範囲を選んだcustom ruleに限る契約です。certificateの`evaluationScope: "partition-local"`がその範囲を示します。ファイル間の関係を全体として評価する必要があるruleは`whole-context`を要求し、予算を超えると成功扱いしません。
+partition-localな評価では、異なるpartitionにあるコード同士の関係をまとめて評価しません。これは組み込みruleと、明示的に`source-partitions`を選んだcustom ruleで使う契約です。certificateの`evaluationScope: "partition-local"`がその範囲を示します。ファイル間の関係を全体として評価する必要があるruleは`whole-context`を要求し、予算を超えると成功扱いしません。
 
 現行の`--details`はbuilt-in `DEFAULT` ruleから派生し、親ruleの`source-partitions`方針を継承します。候補位置を`contextAnchors`へ記録して該当partitionへ割り当て、候補位置と本文は質問にも含めます。detailのcertificateも評価範囲を`partition-local`として記録します。別途、明示的に`source-partitions`を選んだcustom ruleは、rule自身の`contextAnchors`を宣言できます。anchorは検証され、該当行を含むpartitionへのassignmentに使われます。この仕組みはcustom ruleを`--details`の派生ruleの親として扱うものではありません。旧certificateは当時記録したpartition-local契約に対する証跡であり、現在のsource snapshotやmodelの判定精度を保証しません。[S10の再現と現在のfail-closed動作](decision-provider-research.md#2026-10-22-s10の文脈分割と未許可要求の影響)を参照してください。
 

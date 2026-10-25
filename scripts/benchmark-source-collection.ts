@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ReviewInputCollectionOptions } from "@/src/adapters/source/options.ts";
 import type { ReviewInput, ReviewSourceName } from "@/src/audit/input.ts";
+import { settle } from "@/src/shared/async.ts";
 
 const RUNS = 5;
 const SOURCES = ["project", "working-tree", "staged"] as const;
@@ -35,9 +36,31 @@ const fail = (message: string) => {
     throw new Error(message);
 };
 
+const failureMessage = (error: unknown) =>
+    error instanceof Error ? error.message : String(error);
+
+const runWithCleanup = async <T>(
+    operation: () => T | Promise<T>,
+    cleanup: () => void,
+) => {
+    const result = await settle(operation);
+    const cleaned = await settle(cleanup);
+    if (!result.ok) {
+        if (!cleaned.ok)
+            throw new AggregateError(
+                [result.error, cleaned.error],
+                `${failureMessage(result.error)}; cleanup failed: ${failureMessage(cleaned.error)}`,
+                { cause: result.error },
+            );
+        throw result.error;
+    }
+    if (!cleaned.ok) throw cleaned.error;
+    return result.value;
+};
+
 const addArgument = (
     values: Map<string, string>,
-    args: string[],
+    args: readonly string[],
     position: number,
 ) => {
     const argument = args[position];
@@ -55,9 +78,8 @@ const addArgument = (
     return 1;
 };
 
-const argumentsOf = () => {
+export const argumentsOf = (args: readonly string[]) => {
     const values = new Map<string, string>();
-    const args = Bun.argv.slice(2);
     for (let position = 0; position < args.length; position += 1)
         position += addArgument(values, args, position);
     return values;
@@ -83,19 +105,50 @@ const positiveInteger = (value: string, name: string) => {
     return parsed;
 };
 
-const cleanEnvironment = () => {
+export const cleanEnvironment = (source: Readonly<NodeJS.ProcessEnv>) => {
     const environment: Record<string, string> = {};
-    for (const [name, value] of Object.entries(process.env)) {
-        if (value !== undefined && !name.startsWith("GIT_"))
+    for (const [name, value] of Object.entries(source)) {
+        if (value !== undefined && !name.toUpperCase().startsWith("GIT_"))
             environment[name] = value;
     }
     return environment;
 };
 
-const git = (cwd: string, args: string[]) => {
+const isolatedGitEnvironment = () => {
+    const root = mkdtempSync(join(tmpdir(), "noulint-source-bench-git-"));
+    try {
+        const xdgConfigHome = join(root, "xdg");
+        const globalConfig = join(root, "global.gitconfig");
+        mkdirSync(xdgConfigHome);
+        writeFileSync(globalConfig, "");
+        return {
+            environment: {
+                ...cleanEnvironment(process.env),
+                GIT_ATTR_NOSYSTEM: "1",
+                GIT_CONFIG_GLOBAL: globalConfig,
+                GIT_CONFIG_NOSYSTEM: "1",
+                XDG_CONFIG_HOME: xdgConfigHome,
+            },
+            cleanup: () => rmSync(root, { recursive: true, force: true }),
+        };
+    } catch (error) {
+        try {
+            rmSync(root, { recursive: true, force: true });
+        } catch {
+            // Preserve the setup error.
+        }
+        throw error;
+    }
+};
+
+const git = (
+    cwd: string,
+    args: string[],
+    environment: Record<string, string>,
+) => {
     const result = Bun.spawnSync(["git", ...args], {
         cwd,
-        env: cleanEnvironment(),
+        env: environment,
         stdout: "pipe",
         stderr: "pipe",
     });
@@ -128,27 +181,41 @@ const writeRevision = (
 const createRepository = (
     workload: (typeof WORKLOADS)[number],
     source: Exclude<ReviewSourceName, "diff">,
+    environment: Record<string, string>,
 ) => {
     const root = mkdtempSync(join(tmpdir(), "noulint-source-bench-"));
-    git(root, ["init", "--quiet"]);
-    writeRevision(root, workload, "base");
-    git(root, ["add", "."]);
-    git(root, [
-        "-c",
-        "user.name=Noulint Benchmark",
-        "-c",
-        "user.email=benchmark@example.invalid",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "--quiet",
-        "-m",
-        "base",
-    ]);
-    writeRevision(root, workload, "staged");
-    if (source === "staged") git(root, ["add", "."]);
-    writeRevision(root, workload, "working");
-    return root;
+    try {
+        git(root, ["init", "--quiet"], environment);
+        writeRevision(root, workload, "base");
+        git(root, ["add", "."], environment);
+        git(
+            root,
+            [
+                "-c",
+                "user.name=Noulint Benchmark",
+                "-c",
+                "user.email=benchmark@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "base",
+            ],
+            environment,
+        );
+        writeRevision(root, workload, "staged");
+        if (source === "staged") git(root, ["add", "."], environment);
+        writeRevision(root, workload, "working");
+        return root;
+    } catch (error) {
+        try {
+            rmSync(root, { recursive: true, force: true });
+        } catch {
+            // Preserve the fixture setup error.
+        }
+        throw error;
+    }
 };
 
 const resolveCollector = async (modulePath: string, name: string) => {
@@ -284,6 +351,7 @@ const measure = (sample: {
     collector: "sync" | "async";
     modulePath: string;
     cpus: number;
+    environment: Record<string, string>;
     warmup?: boolean;
 }) => {
     const args = [
@@ -304,7 +372,7 @@ const measure = (sample: {
         ...(sample.warmup === true ? ["--warmup"] : []),
     ];
     const result = Bun.spawnSync(args, {
-        env: cleanEnvironment(),
+        env: sample.environment,
         stdout: "pipe",
         stderr: "pipe",
     });
@@ -320,17 +388,22 @@ const measure = (sample: {
           });
 };
 
-const selectRunOptions = (
+export const selectRunOptions = (
     options: Map<string, string>,
     availableCpus: number,
+    baseDirectory: string,
 ) => {
+    if (!isAbsolute(baseDirectory))
+        return fail("Benchmark base directory must be absolute.");
     const chosenSource = sourceValue(options.get("source"));
     const chosenWorkload = workloadValue(options.get("workload"));
     const collector = options.get("collector") ?? "compare";
     const modulePath = resolve(
+        baseDirectory,
         options.get("collector-module") ?? "src/review/source.ts",
     );
     const baselineModule = resolve(
+        baseDirectory,
         options.get("baseline-module") ?? modulePath,
     );
     const cpus = positiveInteger(
@@ -383,8 +456,18 @@ const runPair = (input: {
     source: Exclude<ReviewSourceName, "diff">;
     run: number;
     cpus: number;
+    environment: Record<string, string>;
 }) => {
-    const { collectors, samples, scriptPath, root, source, run, cpus } = input;
+    const {
+        collectors,
+        samples,
+        scriptPath,
+        root,
+        source,
+        run,
+        cpus,
+        environment,
+    } = input;
     const options = (collector: CollectorChoice, warmup: boolean) => ({
         scriptPath,
         root,
@@ -392,6 +475,7 @@ const runPair = (input: {
         collector: collector.name,
         modulePath: collector.modulePath,
         cpus,
+        environment,
         warmup,
     });
     for (const collector of collectors) measure(options(collector, true));
@@ -425,8 +509,10 @@ const reportScenario = (scenario: {
     workload: (typeof WORKLOADS)[number];
     source: Exclude<ReviewSourceName, "diff">;
     selection: ReturnType<typeof selectRunOptions>;
+    environment: Record<string, string>;
 }) => {
-    const { scriptPath, root, workload, source, selection } = scenario;
+    const { scriptPath, root, workload, source, selection, environment } =
+        scenario;
     const collectors = collectorsFor(selection);
     const samples = { sync: [], async: [] } as Record<
         "sync" | "async",
@@ -441,6 +527,7 @@ const reportScenario = (scenario: {
             source,
             run,
             cpus: selection.cpus,
+            environment,
         });
     const collectorsReport = {
         sync: collectors.some(({ name }) => name === "sync")
@@ -468,6 +555,7 @@ const reportScenario = (scenario: {
 const createReport = (
     selection: ReturnType<typeof selectRunOptions>,
     scenarios: ReturnType<typeof reportScenario>[],
+    environment: Record<string, string>,
 ) => ({
     version: 1,
     collector: selection.collector,
@@ -477,7 +565,7 @@ const createReport = (
     bunVersion: Bun.version,
     platform: process.platform,
     architecture: process.arch,
-    gitRevision: git(process.cwd(), ["rev-parse", "HEAD"])
+    gitRevision: git(process.cwd(), ["rev-parse", "HEAD"], environment)
         .toString("utf8")
         .trim(),
     counts: {
@@ -489,8 +577,12 @@ const createReport = (
     scenarios,
 });
 
-const run = async (options: Map<string, string>, availableCpus: number) => {
-    const selection = selectRunOptions(options, availableCpus);
+const run = async (
+    options: Map<string, string>,
+    availableCpus: number,
+    baseDirectory: string,
+) => {
+    const selection = selectRunOptions(options, availableCpus, baseDirectory);
     const workloads = WORKLOADS.filter(
         ({ name }) =>
             selection.chosenWorkload === "all" ||
@@ -502,28 +594,40 @@ const run = async (options: Map<string, string>, availableCpus: number) => {
             source === selection.chosenSource,
     );
     const scriptPath = resolve(Bun.main);
-    const reports = [];
-    for (const workload of workloads) {
-        for (const source of sources) {
-            const root = createRepository(workload, source);
-            try {
-                reports.push(
-                    reportScenario({
-                        scriptPath,
-                        root,
-                        workload,
-                        source,
-                        selection,
-                    }),
+    const gitIsolation = isolatedGitEnvironment();
+    await runWithCleanup(async () => {
+        const reports = [];
+        for (const workload of workloads) {
+            for (const source of sources) {
+                const root = createRepository(
+                    workload,
+                    source,
+                    gitIsolation.environment,
                 );
-            } finally {
-                rmSync(root, { recursive: true, force: true });
+                reports.push(
+                    await runWithCleanup(
+                        () =>
+                            reportScenario({
+                                scriptPath,
+                                root,
+                                workload,
+                                source,
+                                selection,
+                                environment: gitIsolation.environment,
+                            }),
+                        () => rmSync(root, { recursive: true, force: true }),
+                    ),
+                );
             }
         }
-    }
-    process.stdout.write(
-        `${JSON.stringify(createReport(selection, reports), null, 2)}\n`,
-    );
+        process.stdout.write(
+            `${JSON.stringify(
+                createReport(selection, reports, gitIsolation.environment),
+                null,
+                2,
+            )}\n`,
+        );
+    }, gitIsolation.cleanup);
 };
 
 const help = `Usage: bun --no-env-file scripts/benchmark-source-collection.ts [options]
@@ -542,11 +646,12 @@ The harness stages files before changing the working tree. Staged mode reads
 staged bytes; project and working-tree modes read current bytes. A separate
 warmup child warms filesystem cache, then each collector is measured in a fresh
 child process. Per-collection Worker startup is included. Provider calls are not made.
+Fixture Git commands and collector children use isolated Git configuration; HOME is unchanged.
 `;
 
 const main = async () => {
     const availableCpus = availableParallelism();
-    const options = argumentsOf();
+    const options = argumentsOf(Bun.argv.slice(2));
     if (options.has("help")) {
         process.stdout.write(help);
         return;
@@ -555,16 +660,14 @@ const main = async () => {
         await runSample(options, availableCpus);
         return;
     }
-    await run(options, availableCpus);
+    await run(options, availableCpus, process.cwd());
 };
 
 if (import.meta.main) {
     try {
         await main();
     } catch (error) {
-        process.stderr.write(
-            `${error instanceof Error ? error.message : String(error)}\n`,
-        );
+        process.stderr.write(`${failureMessage(error)}\n`);
         process.exitCode = 1;
     }
 }

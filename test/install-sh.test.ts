@@ -458,21 +458,40 @@ for (const checksum of [
     `${"a".repeat(64)}  noulint-linux-x64`,
     `${"A".repeat(64)}  noulint-linux-x64\n`,
 ]) {
-    test("rejects a malformed or multiple-entry checksum without installing", () => {
-        withFixture((fixture) => {
-            publish(fixture, "noulint-linux-x64");
-            writeFileSync(
-                join(fixture.assets, "noulint-linux-x64.sha256"),
-                checksum,
-            );
-            const result = install(fixture);
-            expect(result.status).not.toBe(0);
-            expect(result.stderr).toContain(
-                "Malformed noulint-linux-x64.sha256",
-            );
-            expectNoStaging(fixture, []);
+    for (const hadPrevious of [false, true]) {
+        test(`rejects a malformed or multiple-entry checksum ${hadPrevious ? "and preserves the previous executable" : "without installing"}`, () => {
+            withFixture((fixture) => {
+                publish(fixture, "noulint-linux-x64");
+                writeFileSync(
+                    join(fixture.assets, "noulint-linux-x64.sha256"),
+                    checksum,
+                );
+                if (hadPrevious) {
+                    mkdirSync(fixture.installDir, { recursive: true });
+                    writeFileSync(
+                        fixture.destination,
+                        "previous installation\n",
+                        { mode: 0o750 },
+                    );
+                }
+                const result = install(fixture);
+                expect(result.status).not.toBe(0);
+                expect(result.stderr).toContain(
+                    "Malformed noulint-linux-x64.sha256",
+                );
+                expect(existsSync(fixture.versionLog)).toBe(false);
+                if (hadPrevious) {
+                    expect(readFileSync(fixture.destination, "utf8")).toBe(
+                        "previous installation\n",
+                    );
+                    expect(statSync(fixture.destination).mode & 0o777).toBe(
+                        0o750,
+                    );
+                }
+                expectNoStaging(fixture, hadPrevious ? ["noulint"] : []);
+            });
         });
-    });
+    }
 }
 
 test("a failing installed --version atomically restores the previous executable", () => {

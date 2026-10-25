@@ -95,25 +95,47 @@ const withTemporaryDirectory = (run: (directory: string) => void) => {
     }
 };
 
-test("publishes a new validated certificate bundle", () => {
-    withTemporaryDirectory((directory) => {
-        const output = join(directory, "certificate.json");
+test.each([
+    ["default filesystem", undefined],
+    [
+        "publication capabilities only",
+        {
+            makeTemporaryDirectory:
+                nodeCertificateFilesystem.makeTemporaryDirectory,
+            writeNewSyncedFile: nodeCertificateFilesystem.writeNewSyncedFile,
+            identity: nodeCertificateFilesystem.identity,
+            link: nodeCertificateFilesystem.link,
+            unlink: nodeCertificateFilesystem.unlink,
+            removeDirectory: nodeCertificateFilesystem.removeDirectory,
+        },
+    ],
+] as const)(
+    "publishes a new validated certificate bundle with %s",
+    (_label, filesystem) => {
+        withTemporaryDirectory((directory) => {
+            const output = join(directory, "certificate.json");
 
-        let snapshotChecks = 0;
-        expect(
-            publishCertificates(output, [certificate], () => {
-                snapshotChecks += 1;
-            }),
-        ).toBe("published");
-        expect(snapshotChecks).toBe(2);
-        const contents = fs.readFileSync(output, "utf8");
-        expect(contents).toContain('"kind": "noulint-mece-certificates"');
-        expect(contents).toContain(
-            `"certificateHash": "${certificate.certificateHash}"`,
-        );
-        expect(contents).toContain('"bundleHash":');
-    });
-});
+            let snapshotChecks = 0;
+            expect(
+                publishCertificates(
+                    output,
+                    [certificate],
+                    () => {
+                        snapshotChecks += 1;
+                    },
+                    filesystem,
+                ),
+            ).toBe("published");
+            expect(snapshotChecks).toBe(2);
+            const contents = fs.readFileSync(output, "utf8");
+            expect(contents).toContain('"kind": "noulint-mece-certificates"');
+            expect(contents).toContain(
+                `"certificateHash": "${certificate.certificateHash}"`,
+            );
+            expect(contents).toContain('"bundleHash":');
+        });
+    },
+);
 
 test("never overwrites an existing certificate destination", () => {
     withTemporaryDirectory((directory) => {
@@ -145,8 +167,8 @@ test("resolves relative certificate paths against the filesystem cwd capability"
         const repository = join(directory, "repository");
         fs.mkdirSync(repository);
         const realDirectory = fs.realpathSync(directory);
-        const filesystem: CertificateFilesystem = {
-            ...nodeCertificateFilesystem,
+        const filesystem = {
+            realpath: nodeCertificateFilesystem.realpath,
             cwd: () => realDirectory,
         };
 
@@ -161,8 +183,8 @@ test("resolves absolute certificate paths without reading the filesystem cwd", (
         const repository = join(directory, "repository");
         fs.mkdirSync(repository);
         const realDirectory = fs.realpathSync(directory);
-        const filesystem: CertificateFilesystem = {
-            ...nodeCertificateFilesystem,
+        const filesystem = {
+            realpath: nodeCertificateFilesystem.realpath,
             cwd: () => {
                 throw new Error("cwd is unavailable");
             },

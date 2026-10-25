@@ -39,7 +39,6 @@ import {
     isPartitionable,
     type QuestionEntry,
     questionEntry,
-    requestFitsWithinSoftPartitionTarget,
     SOFT_PARTITION_TARGET_REQUEST_BYTES,
     sizingQuestions,
 } from "@/src/audit/mece/partition-sizing.ts";
@@ -307,28 +306,6 @@ const wholeGroupPlan = (
     reasons: readonly string[],
 ) => wholeContextPlan(contexts, planning, { policy, reasons });
 
-const targetQuestionsForGroup = (
-    contexts: readonly ContextPlan[],
-    baseState: SystemOneRequest["state"],
-    binding: SystemOneProviderModelBinding,
-) => {
-    const sizing = sizingQuestions(contexts, baseState, binding);
-    const allQuestions = contexts.map(questionEntry);
-    const allQuestionsFitTarget = requestFitsWithinSoftPartitionTarget(
-        baseState,
-        allQuestions,
-        binding,
-        SOFT_PARTITION_TARGET_REQUEST_BYTES,
-    );
-    return {
-        sizing,
-        targetQuestions: allQuestionsFitTarget ? allQuestions : sizing,
-        softTargetFits: allQuestionsFitTarget
-            ? requestFitsWithinSoftPartitionTarget
-            : fitsWithinSoftPartitionTarget,
-    };
-};
-
 const wholeFallbackPlans = (
     contexts: readonly ContextPlan[],
     planning: PartitionPlanning,
@@ -381,11 +358,8 @@ const packedGroupPlan = (packing: {
     const { feasible, planning, policy, partitionedSources, baseState } =
         packing;
     const { first } = contextPlanIdentity(feasible);
-    const { sizing, targetQuestions, softTargetFits } = targetQuestionsForGroup(
-        feasible,
-        baseState,
-        planning.binding,
-    );
+    // Size source context before batching questions so bundling alone does not split files.
+    const sizing = sizingQuestions(feasible, baseState, planning.binding);
     const related = dependenciesWithin(planning.dependencies, first.sourceIds);
     const result = packSourcePartitions(
         partitionedSources,
@@ -398,9 +372,9 @@ const packedGroupPlan = (packing: {
             const singleLine =
                 slices.length === 1 &&
                 slices[0]?.startLine === slices[0]?.endLine;
-            const withinSoftTarget = softTargetFits(
+            const withinSoftTarget = fitsWithinSoftPartitionTarget(
                 state,
-                targetQuestions,
+                sizing,
                 planning.binding,
                 SOFT_PARTITION_TARGET_REQUEST_BYTES,
             );
@@ -413,15 +387,10 @@ const packedGroupPlan = (packing: {
     );
     return result.status === "packed"
         ? [
-              sourcePartitionPlan(
-                  feasible,
-                  targetQuestions,
-                  result.partitions,
-                  {
-                      ...planning,
-                      dependencies: related,
-                  },
-              ),
+              sourcePartitionPlan(feasible, sizing, result.partitions, {
+                  ...planning,
+                  dependencies: related,
+              }),
           ]
         : wholeFallbackPlans(
               feasible,

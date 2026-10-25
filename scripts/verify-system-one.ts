@@ -13,9 +13,11 @@ import {
     SystemOneInputLimitError,
     SystemOneProviderError,
 } from "@/src/adapters/providers/system-one/core.ts";
+import { assessSystemOneRequestBudget } from "@/src/audit/capabilities.ts";
 import type {
     BuiltinSystemOneModelId,
     SystemOneEvaluationContext,
+    SystemOneProviderModelBinding,
     SystemOneRequest,
     SystemOneResult,
 } from "@/src/audit/system-one/model.ts";
@@ -168,12 +170,32 @@ const localProviderOptions = (run: VerificationRun, fetch: Fetch) => {
 };
 
 /**
- * An oversized request must be rejected locally before any HTTP request. Any
- * other result breaks the verification precondition and aborts the run.
+ * Tests configured local byte limits without interpreting an absent limit as
+ * provider capacity. A configured limit must reject before any HTTP request.
  */
 const runLocalInvalidCheck = async (
     run: VerificationRun,
+    binding: SystemOneProviderModelBinding,
 ): Promise<CheckReport> => {
+    const budget = assessSystemOneRequestBudget(VERIFICATION_REQUEST, binding);
+    const { capabilities } = binding;
+    const byteLimits = [
+        budget.maxInputBytes,
+        budget.maxBodyBytes,
+        capabilities.maxStatePlusLongestQuestionTokens == null
+            ? null
+            : capabilities.maxStatePlusLongestQuestionTokens -
+              (capabilities.stateQuestionSafetyMarginTokens ?? 0),
+    ].filter((limit): limit is number => limit !== null);
+    if (byteLimits.length === 0)
+        return {
+            channel: "log",
+            report: {
+                outcome: "local-byte-budget-not-configured",
+                httpRequests: 0,
+            },
+            failed: false,
+        };
     const attempted: string[] = [];
     const localOnlyFetch: Fetch = async (input) => {
         attempted.push(input);
@@ -185,7 +207,10 @@ const runLocalInvalidCheck = async (
         createSystemOneProvider(
             localProviderOptions(run, localOnlyFetch),
         ).evaluate(
-            { ...VERIFICATION_REQUEST, state: "x".repeat(50_000) },
+            {
+                ...VERIFICATION_REQUEST,
+                state: "x".repeat(Math.min(...byteLimits) + 1),
+            },
             run.context,
         ),
     );
@@ -406,7 +431,7 @@ const runVerification = async (
     const probeFailed =
         run.runNormalProbe &&
         [
-            await execute(() => runLocalInvalidCheck(run)),
+            await execute(() => runLocalInvalidCheck(run, selection.binding)),
             await execute(() => runNormalProbe(run, selection.provider)),
         ].some(Boolean);
     const wireFailed =
@@ -424,7 +449,7 @@ const runVerification = async (
  * Entrypoint: reads arguments, environment, transport, clock, and output only
  * from its parameters, and returns the process exit code.
  */
-const main = async (
+export const main = async (
     args: readonly string[],
     dependencies: VerificationDependencies,
 ) => {

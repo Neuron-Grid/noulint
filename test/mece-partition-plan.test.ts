@@ -261,7 +261,6 @@ test("an oversized partition-enabled context covers every byte once", () => {
     expect(partitionPlan.admitted).toBe(true);
     expect(partitionPlan.partitions.length).toBeGreaterThan(1);
     expect(plan.requests.every(({ admitted }) => admitted)).toBe(true);
-    expect(plan.requests).toHaveLength(partitionPlan.partitions.length);
     expectLegacyBudgetPackedPlanToPass(plan);
     expectPartitionRequestsAdmitted(plan, partitionPlan);
     const reassembled = new Map<string, string>();
@@ -310,6 +309,51 @@ test("the soft target can partition an admitted context and is verified offline"
         },
     );
     expect(verified.status).toBe("verified");
+});
+
+test("question batching preserves whole files that fit a single-question request", () => {
+    const input = multiFileProject();
+    const plan = createMecePlan(input, binding, { rules: partitionedRules });
+    const partitionPlan = onlyPartitionPlan(plan);
+    const chunks = partitionPlan.partitions.flatMap(({ chunks }) => chunks);
+
+    expect(
+        chunks.map(({ path, startByte, endByte }) => ({
+            path,
+            startByte,
+            endByte,
+        })),
+    ).toEqual(
+        input.sourceContext.map(({ path, content }) => ({
+            path,
+            startByte: 0,
+            endByte: Buffer.byteLength(content, "utf8"),
+        })),
+    );
+    expect(plan.requests.length).toBeGreaterThan(
+        partitionPlan.partitions.length,
+    );
+    expect(
+        plan.requests.every(({ budget }) => budget.requestBytes <= 24_000),
+    ).toBe(true);
+    expectPartitionRequestsAdmitted(plan, partitionPlan);
+
+    const certificate = createMeceCertificate(
+        plan,
+        evaluateAll(plan, (id) =>
+            id === "F01_SHARED_MUTABLE_STATE" ? 0.8 : 0.1,
+        ),
+    );
+    expect(
+        certificate.aggregation.results.find(
+            ({ obligationId }) =>
+                obligationId === "project:F01_SHARED_MUTABLE_STATE",
+        ),
+    ).toMatchObject({ status: "WARN", probability: 0.8 });
+    expect(verifyMeceCertificate(plan, certificate)).toBe(true);
+    expect(
+        createMecePlan(input, binding, { rules: partitionedRules }).planHash,
+    ).toBe(plan.planHash);
 });
 
 test("a soft-target base that exceeds the hard cap falls back to the admitted whole context", () => {
@@ -1074,11 +1118,17 @@ test("a failed, missing, or duplicate partition evaluation blocks aggregation", 
     if (firstRequest === undefined || secondRequest === undefined)
         throw new Error("Expected partition requests.");
     const answered = evaluateAll(plan);
+    const failedRequests = plan.requests.filter(
+        ({ partitionId }) => partitionId === secondRequest.partitionId,
+    );
+    const failedRequestIds = new Set(failedRequests.map(({ id }) => id));
     const failedPartition = [
-        ...answered.filter(({ requestId }) => requestId !== secondRequest.id),
-        ...createFailedMeceEvaluations(plan, secondRequest, {
-            reason: new Error("timeout"),
-        }),
+        ...answered.filter(({ requestId }) => !failedRequestIds.has(requestId)),
+        ...failedRequests.flatMap((request) =>
+            createFailedMeceEvaluations(plan, request, {
+                reason: new Error("timeout"),
+            }),
+        ),
     ];
 
     expect(() => createMeceCertificate(plan, failedPartition)).toThrow();

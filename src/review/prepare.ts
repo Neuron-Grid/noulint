@@ -1,6 +1,7 @@
 import { validateDetailLimit } from "@/src/audit/details/limit.ts";
 import type { ReviewDetailLimit, ReviewInput } from "@/src/audit/input.ts";
 import { evaluateReviewDetails } from "@/src/engine/details.ts";
+import { MeceExecutionError } from "@/src/engine/errors.ts";
 import type { ReviewRequest } from "@/src/engine/ports/review-request.ts";
 import { createReviewRequestRecorder } from "@/src/engine/request-recorder.ts";
 import { selectDetailTargets } from "@/src/reporting/detail-selection.ts";
@@ -88,10 +89,22 @@ export const prepareReviewRequest = async ({
         if (details !== undefined) validateDetailLimit(details);
         const request = recorder.record(createReviewRequest(clientOptions));
         const audit = await runAudit(request, input, details);
+        const ledger = recorder.ledger();
+        // Usage overflow can precede failed records for later unsent work.
+        if (audit.status === "incomplete" && ledger.totals.status === "valid") {
+            const failure = recorder
+                .records()
+                .find((record) => record.kind === "failed");
+            if (
+                failure?.kind === "failed" &&
+                failure.error instanceof MeceExecutionError
+            )
+                throw failure.error;
+        }
         return {
             status: "evaluated" as const,
             audit,
-            ledger: recorder.ledger(),
+            ledger,
         };
     } catch (error) {
         return { status: "failed" as const, error, ledger: recorder.ledger() };

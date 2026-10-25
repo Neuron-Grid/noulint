@@ -100,6 +100,15 @@ test("help and version succeed without Git, an API key, or .env loading", () => 
         expect(help.status).toBe(0);
         expect(help.stdout).toStartWith("Usage:\n");
         expect(help.stdout).not.toContain(dotenvKey);
+        expect(help.stdout).toContain(
+            "Built-in rules and their --details questions permit line-aligned partitions.",
+        );
+        expect(help.stdout).toContain(
+            "cross-partition semantic completeness is not proven.",
+        );
+        expect(help.stdout).not.toContain(
+            "require the whole context in each evaluation.",
+        );
         expect(help.stderr).toBe("");
 
         const version = runCli(["--version"], {

@@ -338,6 +338,55 @@ test("related sources are grouped into one partition when they fit together", ()
     ).toEqual(grouped);
 });
 
+test.each([12, 11])(
+    "whole sources improve affinity only when the receiving partition fits (%d bytes)",
+    (limit) => {
+        const sources: PartitionSource[] = [
+            { id: "a", path: "a", content: "aaaaaa" },
+            { id: "b", path: "b", content: "bbbb" },
+            { id: "c", path: "c", content: "cccc" },
+            { id: "d", path: "d", content: "dddd" },
+        ];
+        const affinity = [
+            ["a", "b"],
+            ["c", "d"],
+            ["b", "c"],
+            ["b", "d"],
+        ] as const;
+        const fits = (slices: readonly SourceSlice[]) =>
+            slices.reduce((bytes, slice) => bytes + slice.content.length, 0) <=
+            limit;
+        const result = packSourcePartitions(sources, fits, affinity);
+        if (result.status !== "packed") throw new Error("Expected packing.");
+        expect(
+            result.partitions.map((p) =>
+                p.map(({ sourceId }) => sourceId).toSorted(),
+            ),
+        ).toEqual(
+            limit === 12
+                ? [["a"], ["b", "c", "d"]]
+                : [
+                      ["a", "b"],
+                      ["c", "d"],
+                  ],
+        );
+        expect(result.partitions.every(fits)).toBe(true);
+        expect(
+            result.partitions
+                .flat()
+                .toSorted((a, b) => a.sourceId.localeCompare(b.sourceId))
+                .map(({ sourceId, content }) => [sourceId, content]),
+        ).toEqual(sources.map(({ id, content }) => [id, content]));
+        expect(
+            packSourcePartitions(sources.toReversed(), fits, [
+                ...affinity.toReversed(),
+                ["a", "b"],
+                ["b", "a"],
+            ]),
+        ).toEqual(result);
+    },
+);
+
 test("partition plans record which detected dependencies are split", () => {
     const files = ["a", "b", "c", "d", "e"].map((name) => ({
         path: `src/${name}.ts`,

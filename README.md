@@ -235,7 +235,7 @@ noulint --project
 
 The project review starts with tracked files and non-ignored untracked files from `git ls-files --cached --others --exclude-standard`. Git ignore rules also exclude tracked files, including files added with `git add -f`. Sensitive paths, generated or dependency content, symlinks, and binary files are excluded from the project source payload.
 
-Noulint never truncates or silently drops source content. Built-in rule version 3 uses `source-partitions` by default. Larger inputs are split at source, block, or line boundaries around a 24,000-byte serialized request target. Smaller inputs stay whole. Questions sharing context are bundled when they fit that target. The target guides delivery planning; it is not a local admission cap. An indivisible line or question can exceed it and is still sent if the binding admits it.
+Noulint never truncates or silently drops source content. Built-in rule version 3 uses `source-partitions` by default. Larger inputs are split at source, block, or line boundaries around a 24,000-byte serialized request target. Smaller inputs stay whole. Partition sizing checks individual questions so combining questions does not force an otherwise fitting file to split. Questions sharing context are then bundled when they fit that target. Preserving larger context can increase the number and total size of these requests. The target guides delivery planning; it is not a local admission cap. An indivisible line or question can exceed it and is still sent if the binding admits it.
 
 Every required source byte is accounted for across partitions. Each rule takes the maximum violation probability over its assigned partitions. The output and certificate identify `partition-local` evaluation: separately evaluated parts do not prove semantic relationships across parts, even when no static module dependency was detected between them. Custom rules may explicitly require `whole-context`; relation rules retain that requirement.
 
@@ -374,7 +374,7 @@ Only `BLOCK` exits with status `1`. The thresholds are Noulint policy rather tha
 
 An incomplete audit takes precedence over a model judgment and yields exit code `2`. If the audit completes, any normal BLOCK yields `1`; otherwise the command exits with `0`.
 
-A `--details` local BLOCK alone does not produce exit code `1`, and a local PASS does not clear a normal BLOCK. Failed or invalid detail API responses yield `2`. Noulint buffers normal and detail output until the requested audit completes. An incomplete normal review takes precedence over detail errors. Unlocated findings and judgments omitted by count keep the normal exit code. Unsupported detail coverage yields `ERROR`.
+A `--details` local BLOCK alone does not produce exit code `1`, and a local PASS does not clear a normal BLOCK. Failed or invalid detail API responses yield `2`. The `ERROR` output may include a validated detail failure report with question IDs, lifecycle states, and failure codes; raw provider error text and credentials remain hidden. Noulint buffers normal and detail output until the requested audit completes. An incomplete normal review takes precedence over detail errors. Unlocated findings and judgments omitted by count keep the normal exit code. Unsupported detail coverage yields `ERROR`.
 
 ## Privacy and data sent to the API
 

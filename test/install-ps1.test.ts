@@ -82,6 +82,71 @@ const powerShell =
     Bun.which("pwsh") ??
     (HOST.platform === "win32" ? Bun.which("powershell.exe") : null);
 
+const powerShellEnvironment = (
+    hostEnvironment: Readonly<NodeJS.ProcessEnv>,
+    testEnvironment: Readonly<Record<string, string>> = {},
+) => {
+    const environment: NodeJS.ProcessEnv = {
+        ...Object.fromEntries(
+            Object.entries(hostEnvironment).filter(
+                ([name]) => !name.toUpperCase().startsWith("NOULINT_TEST_"),
+            ),
+        ),
+        NOULINT_INSTALL_SCRIPT: installer,
+        ...testEnvironment,
+    };
+    return environment;
+};
+
+test("PowerShell child environment keeps host settings and isolates test controls", () => {
+    const environment = powerShellEnvironment(
+        {
+            SystemRoot: "synthetic-system-root",
+            PATH: "synthetic-host-path",
+            LOCALAPPDATA: "synthetic-host-local-app-data",
+            NOULINT_TEST_STALE: "synthetic-stale-control",
+            nOuLiNt_TeSt_CHECKSUM: "synthetic-stale-checksum",
+        },
+        {
+            LOCALAPPDATA: "synthetic-case-local-app-data",
+            NOULINT_TEST_CHECKSUM: "synthetic-case-checksum",
+        },
+    );
+
+    expect(environment).toEqual({
+        SystemRoot: "synthetic-system-root",
+        PATH: "synthetic-host-path",
+        LOCALAPPDATA: "synthetic-case-local-app-data",
+        NOULINT_INSTALL_SCRIPT: installer,
+        NOULINT_TEST_CHECKSUM: "synthetic-case-checksum",
+    });
+
+    const childEnvironment = {
+        ...environment,
+        SystemRoot: HOST.systemRoot,
+        PATH: HOST.environment["PATH"] ?? HOST.environment["Path"] ?? "",
+    };
+    const child = Bun.spawnSync({
+        cmd: [
+            process.execPath,
+            "--no-env-file",
+            "-e",
+            "console.log(JSON.stringify({ localAppData: process.env['LOCALAPPDATA'], checksum: process.env['NOULINT_TEST_CHECKSUM'], testControls: Object.keys(process.env).filter((name) => name.toUpperCase().startsWith('NOULINT_TEST_')).sort() }))",
+        ],
+        env: childEnvironment,
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    expect(child.exitCode).toBe(0);
+    expect(new TextDecoder().decode(child.stdout)).toBe(
+        `${JSON.stringify({
+            localAppData: "synthetic-case-local-app-data",
+            checksum: "synthetic-case-checksum",
+            testControls: ["NOULINT_TEST_CHECKSUM"],
+        })}\n`,
+    );
+});
+
 function runPowerShell(
     code: string,
     env: Readonly<Record<string, string>> = {},
@@ -96,11 +161,7 @@ function runPowerShell(
             "-EncodedCommand",
             Buffer.from(code, "utf16le").toString("base64"),
         ],
-        env: {
-            ...HOST.environment,
-            NOULINT_INSTALL_SCRIPT: installer,
-            ...env,
-        },
+        env: powerShellEnvironment(HOST.environment, env),
         stdout: "pipe",
         stderr: "pipe",
         timeout: 15_000,

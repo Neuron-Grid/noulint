@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { builtinModules } from "node:module";
+import { tmpdir } from "node:os";
 import { relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { collectReviewInput } from "@/src/adapters/source.ts";
 import {
     parseSourceFacts,
@@ -245,12 +253,9 @@ const inspectDependencies = (
     return { dependencies, errors };
 };
 
-const architectureErrors = (files: string[], domains: Domain[]) => {
+const architectureErrors = (sources: SourceFacts[], domains: Domain[]) => {
     const graph = new Map<string, string[]>();
     const errors: string[] = [];
-    const sources = parseSources(
-        new Map(files.map((file) => [file, readFileSync(file, "utf8")])),
-    );
     for (const source of sources) {
         const { file } = source;
         const result = inspectSourceFile(file, domains, source);
@@ -338,6 +343,10 @@ test("every production source is included in the repository self-audit", () => {
 
 test("domain map owns every source file and permits all direct dependencies", () => {
     const map = readDomainMap();
+    const files = sourceFiles(resolve(root, "src"));
+    const sources = parseSources(
+        new Map(files.map((file) => [file, readFileSync(file, "utf8")])),
+    );
     expect(map.version).toBe(1);
     expect(new Set(map.domains.map(({ id }) => id)).size).toBe(
         map.domains.length,
@@ -348,9 +357,7 @@ test("domain map owns every source file and permits all direct dependencies", ()
     expect(
         Object.fromEntries(map.domains.map(({ id, owns }) => [id, owns])),
     ).toEqual(expectedOwnership);
-    expect(
-        architectureErrors(sourceFiles(resolve(root, "src")), map.domains),
-    ).toEqual([]);
+    expect(architectureErrors(sources, map.domains)).toEqual([]);
 });
 
 test.each([
@@ -441,20 +448,20 @@ test("empty named imports retain their runtime module edge", () => {
     ]);
 });
 
-test("TypeScript resolution follows path aliases and retains type-only edges", () => {
+test("TypeScript resolution preserves source casing through aliases and type-only edges", () => {
     const files = new Map([
         [
             resolve(root, "src/engine/entry.ts"),
             [
-                'import type DefaultValue from "@/src/audit/value.ts";',
-                'import type * as ValueNamespace from "@/src/audit/value.ts";',
-                'import implementation = require("../audit/value.ts");',
-                'const runtime = require("../audit/value.ts");',
-                'const lazy = import("../audit/value.ts");',
+                'import type DefaultValue from "@/src/audit/Value.ts";',
+                'import type * as ValueNamespace from "@/src/audit/Value.ts";',
+                'import implementation = require("../audit/Value.ts");',
+                'const runtime = require("../audit/Value.ts");',
+                'const lazy = import("../audit/Value.ts");',
             ].join("\n"),
         ],
         [
-            resolve(root, "src/audit/value.ts"),
+            resolve(root, "src/audit/Value.ts"),
             "export type Value = string; export default 1;",
         ],
     ]);
@@ -463,31 +470,110 @@ test("TypeScript resolution follows path aliases and retains type-only edges", (
     );
     expect(entry?.dependencies).toEqual([
         {
-            specifier: "@/src/audit/value.ts",
-            target: resolve(root, "src/audit/value.ts"),
+            specifier: "@/src/audit/Value.ts",
+            target: resolve(root, "src/audit/Value.ts"),
             kind: "type-only",
         },
         {
-            specifier: "@/src/audit/value.ts",
-            target: resolve(root, "src/audit/value.ts"),
+            specifier: "@/src/audit/Value.ts",
+            target: resolve(root, "src/audit/Value.ts"),
             kind: "type-only",
         },
         {
-            specifier: "../audit/value.ts",
-            target: resolve(root, "src/audit/value.ts"),
+            specifier: "../audit/Value.ts",
+            target: resolve(root, "src/audit/Value.ts"),
             kind: "runtime",
         },
         {
-            specifier: "../audit/value.ts",
-            target: resolve(root, "src/audit/value.ts"),
+            specifier: "../audit/Value.ts",
+            target: resolve(root, "src/audit/Value.ts"),
             kind: "runtime",
         },
         {
-            specifier: "../audit/value.ts",
-            target: resolve(root, "src/audit/value.ts"),
+            specifier: "../audit/Value.ts",
+            target: resolve(root, "src/audit/Value.ts"),
             kind: "runtime",
         },
     ]);
+});
+
+const fixtureProjectSnapshot = (
+    projectRoot: string,
+    caseSensitiveFileNames: boolean,
+) => ({
+    root: projectRoot,
+    caseSensitiveFileNames,
+    tsconfigText: JSON.stringify({
+        compilerOptions: {
+            paths: { "@/*": ["./*"] },
+            module: "Preserve",
+            moduleResolution: "bundler",
+            allowImportingTsExtensions: true,
+        },
+    }),
+    packageJsonText: JSON.stringify({ type: "module" }),
+});
+
+test("parser resolution uses the supplied project snapshot rather than ambient configuration", () => {
+    const projectRoot = mkdtempSync(
+        resolve(tmpdir(), "noulint-architecture-config-"),
+    );
+    const entry = resolve(projectRoot, "entry.ts");
+    const value = resolve(projectRoot, "value.ts");
+    try {
+        writeFileSync(
+            resolve(projectRoot, "tsconfig.json"),
+            "invalid live config",
+        );
+        writeFileSync(
+            resolve(projectRoot, "package.json"),
+            "invalid live package",
+        );
+        const parser = pathToFileURL(
+            resolve(import.meta.dir, "architecture-parser.ts"),
+        ).href;
+        const result = Bun.spawnSync(
+            [
+                process.execPath,
+                "--no-env-file",
+                "-e",
+                `import { parseSources } from ${JSON.stringify(parser)};
+const input = JSON.parse(await Bun.stdin.text());
+console.log(JSON.stringify(await parseSources(new Map(input.files), input.project)));`,
+            ],
+            {
+                cwd: root,
+                stdin: new TextEncoder().encode(
+                    JSON.stringify({
+                        files: [
+                            [
+                                entry,
+                                'import { value } from "@/value.ts"; export { value };',
+                            ],
+                            [value, "export const value = 1;"],
+                        ],
+                        project: fixtureProjectSnapshot(
+                            projectRoot,
+                            process.platform === "linux",
+                        ),
+                    }),
+                ),
+                stdout: "pipe",
+                stderr: "pipe",
+                timeout: 5_000,
+            },
+        );
+        expect(result.exitCode).toBe(0);
+        const facts = parseSourceFacts(new TextDecoder().decode(result.stdout));
+        expect(facts.find(({ file }) => file === entry)).toMatchObject({
+            unresolved: [],
+            dependencies: [
+                { specifier: "@/value.ts", kind: "runtime", target: value },
+            ],
+        });
+    } finally {
+        rmSync(projectRoot, { recursive: true, force: true });
+    }
 });
 
 test("type-only re-exports remain graph edges and expose cycles", () => {

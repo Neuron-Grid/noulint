@@ -55,20 +55,6 @@ export const fitsWithinSoftPartitionTarget = (
         return budget.admitted && budget.requestBytes <= targetRequestBytes;
     });
 
-/** Checks all questions together against one soft target-sized request. */
-export const requestFitsWithinSoftPartitionTarget = (
-    state: SystemOneRequest["state"],
-    questions: readonly QuestionEntry[],
-    binding: SystemOneProviderModelBinding,
-    targetRequestBytes = SOFT_PARTITION_TARGET_REQUEST_BYTES,
-) => {
-    const budget = assessSystemOneRequestBudget(
-        { state, questions: Object.fromEntries(questions) },
-        binding,
-    );
-    return budget.admitted && budget.requestBytes <= targetRequestBytes;
-};
-
 /**
  * Selects the questions with the largest per-question budget contribution.
  * Each budget metric is state size plus a question-only term, so these questions

@@ -492,7 +492,7 @@ test("a detail API failure publishes no normal report or certificate and hides r
             status: "ERROR",
             exitCode: 2,
             message:
-                "Detail audit is incomplete; no certificate or normal verdict was published.",
+                "Audit incomplete: 1 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
         },
     ]);
     expect(run.requests).toHaveLength(5);
@@ -570,7 +570,7 @@ test("an unmatched detail response is an error and publishes no normal report", 
             status: "ERROR",
             exitCode: 2,
             message:
-                "Detail audit is incomplete; no certificate or normal verdict was published.",
+                "Audit incomplete: 1 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
         },
     ]);
     expect(run.requests).toHaveLength(5);
