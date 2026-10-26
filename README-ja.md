@@ -147,7 +147,57 @@ response_model = { match = "prefix", prefix = "vendor-model-" }
 eligibility = "experimental-opt-in"
 ```
 
-APIキーとtenant値はプロセス環境変数から読み込みます。設定ファイルに書くのは環境変数名です。`env_key`を省略すると`Authorization`を送りません。接続先はHTTPSにし、`<base_url>/v1/systemone`で標準System One形式を受け付ける必要があります。HTTP、URL内の認証情報、query、fragmentは拒否します。末尾のスラッシュは取り除きます。
+APIキーとテナント値はプロセス環境変数から読み込みます。例の`system-one.example`と`vendor-model-v1`を、利用するプロバイダーのホスト名とモデル名に置き換えてください。設定ファイルに書くのは環境変数名で、認証情報の値は含めません。`env_key`を省略すると`Authorization`を送りません。接続先はHTTPSにし、`<base_url>/v1/systemone`で標準System One形式を受け付ける必要があります。HTTP、URL内の認証情報、query、fragmentは拒否します。末尾のスラッシュは取り除きます。
+
+この例では、2つの環境変数を設定してから、レビュー対象のGitリポジトリ内で単体実行ファイルを実行します。zshでは、次の方法でAPIキーをシェル履歴に残さずに入力できます。
+
+```zsh
+unset NOULINT_PROVIDER NOULINT_API_URL NOULINT_API_KEY
+read -r -s "TEAM_SYSTEM_ONE_API_KEY?Custom System One API key: "
+printf '\n'
+read -r "TEAM_SYSTEM_ONE_TENANT?Tenant ID: "
+export TEAM_SYSTEM_ONE_API_KEY TEAM_SYSTEM_ONE_TENANT
+noulint --project --experimental-provider
+```
+
+`unset`の行は、ユーザー設定と競合する環境変数の設定を解除します。APIキーは`Authorization: Bearer <key>`、テナント値は`X-Tenant`ヘッダーとして送信します。固定値の`X-Client: noulint`ヘッダーはTOML設定から読み込みます。APIがテナントヘッダーを必要としない場合は、設定から`env_http_headers`を削除してください。
+
+依存関係をインストール済みのNoulintソースから実行する場合は、同じ環境変数をexportしたうえで、リポジトリのルートから次のコマンドを実行してください。
+
+```sh
+bun --no-env-file "./src/cli/cli.ts" --project --experimental-provider
+```
+
+対応する環境変数のプレースホルダーは[`.env.example`](.env.example)にも記載しています。Noulintは`.env`を自動で読み込まないため、選択したプロバイダーの値をプロセス環境変数やシークレット管理ツールから渡してください。プロバイダーの選択は`~/.config/noulint/config.toml`で設定します。この例はexperimentalのため、`--experimental-provider`が必要です。
+
+この設定では、`https://system-one.example/v1/systemone`にJSONを送信します。次のリクエストとレスポンスはAPI形式を示す例です。実際のレビュー用のstateとquestionsはNoulintが生成します。
+
+```json
+{
+  "model": "vendor-model-v1",
+  "state": "The operation failed.",
+  "questions": {
+    "failed": {
+      "type": "noul",
+      "instructions": "Did the operation fail?"
+    }
+  }
+}
+```
+
+APIはHTTP 200で、次のようなJSONを返す必要があります。
+
+```json
+{
+  "model": "vendor-model-v1",
+  "answers": {
+    "failed": { "type": "noul", "noul": 0.99 }
+  },
+  "usage": { "input_tokens": 12, "output_tokens": 1 }
+}
+```
+
+応答の質問IDは、リクエストと完全に一致させてください。共通の検証処理は`noul`、`choice`、`score`に対応しています。回答が不正または不完全な場合、そのリクエストは失敗になります。異なるパスやリクエスト・レスポンス形式のAPIには、アダプターの実装が必要です。予算値や応答モデル名の照合については、[カスタムプロバイダーの設定リファレンス](docs/decision-providers.md#ユーザー設定のカスタムprovider)を参照してください。
 
 `model_provider`には`typesafe`、`cloudflare`、またはカスタムIDを指定します。組み込みモデルは次の組み合わせで選びます。
 

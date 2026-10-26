@@ -24,17 +24,27 @@ const GIT_LOCAL_ENV_VARS = [
     "GIT_COMMON_DIR",
 ] as const;
 
-const executeGit = (
-    args: readonly string[],
-    cwd: string,
-    input: Buffer | undefined,
-    output: number | "pipe",
-) => {
-    if (GIT_LOCAL_ENV_VARS.some((name) => process.env[name] !== undefined)) {
+type GitExecution = Readonly<{
+    output: number | "pipe";
+    environment: NodeJS.ProcessEnv;
+}>;
+
+/** Rejects repository-local Git overrides from the supplied environment. */
+const assertNoRepositoryLocalEnvironment = (environment: NodeJS.ProcessEnv) => {
+    if (GIT_LOCAL_ENV_VARS.some((name) => environment[name] !== undefined)) {
         throw new Error(
             "Git repository-local environment overrides are not supported; unset them before running Noulint.",
         );
     }
+};
+
+const executeGit = (
+    args: readonly string[],
+    cwd: string,
+    input: Buffer | undefined,
+    { output, environment }: GitExecution,
+) => {
+    assertNoRepositoryLocalEnvironment(environment);
 
     try {
         return execFileSync("git", [...args], {
@@ -57,15 +67,20 @@ const executeGit = (
     }
 };
 
-export const runGit: GitRunner = (args, cwd, input) =>
-    executeGit(args, cwd, input, "pipe");
+/** Binds Git execution to an explicit process environment. */
+export const createGitRunner =
+    (environment: NodeJS.ProcessEnv): GitRunner =>
+    (args, cwd, input) =>
+        executeGit(args, cwd, input, { output: "pipe", environment });
+
+/** Binds descriptor-output Git execution to an explicit process environment. */
+export const createGitFileRunner =
+    (environment: NodeJS.ProcessEnv) =>
+    (args: readonly string[], cwd: string, input: Buffer, output: number) => {
+        executeGit(args, cwd, input, { output, environment });
+    };
+
+export const runGit: GitRunner = createGitRunner(process.env);
 
 /** Writes Git output directly to a descriptor without buffering the full response. */
-export const runGitToFile = (
-    args: readonly string[],
-    cwd: string,
-    input: Buffer,
-    output: number,
-) => {
-    executeGit(args, cwd, input, output);
-};
+export const runGitToFile = createGitFileRunner(process.env);

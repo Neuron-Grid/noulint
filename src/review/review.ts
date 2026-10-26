@@ -1,6 +1,8 @@
 import { availableParallelism } from "node:os";
-import { resolveCertificatePath } from "@/src/adapters/certificate.ts";
-import { createCertificatePublisher } from "@/src/adapters/certificate-publication.ts";
+import {
+    createCertificatePublisher,
+    resolveCertificateOutput,
+} from "@/src/adapters/certificate-publication.ts";
 import { collectAuditSnapshot } from "@/src/adapters/source/audit-snapshot.ts";
 import type { ReviewInputCollectionOptions } from "@/src/adapters/source/options.ts";
 import { resolveGitRoot } from "@/src/adapters/source.ts";
@@ -29,17 +31,78 @@ export type { ReviewSourceName } from "@/src/audit/input.ts";
 export type { ReviewOutcome } from "@/src/reporting/outcome.ts";
 export type { ReviewOptions } from "@/src/review/options.ts";
 
+type ReviewSession = Readonly<{
+    provider: ReturnType<typeof resolveReviewProvider>;
+    repositoryRoot: string;
+    outputPath: string | undefined;
+    collectionOptions: ReviewInputCollectionOptions;
+    details: ReviewOptions["details"];
+    experimentalOptIn: ReviewOptions["experimentalOptIn"];
+    fetch: ReviewOptions["fetch"];
+}>;
+
+type ReviewSnapshot = Awaited<ReturnType<typeof collectAuditSnapshot>>;
+
+/** Resolves the provider, repository root, certificate destination, and collection scope. */
+const prepareReview = ({
+    cwd,
+    details,
+    certificatePath,
+    experimentalOptIn,
+    fetch,
+    source: _source,
+    output: _output,
+    ...connectionOptions
+}: ReviewOptions): ReviewSession => {
+    if (details !== undefined) validateDetailLimit(details);
+    const provider = resolveReviewProvider(connectionOptions);
+    const repositoryRoot = resolveGitRoot(cwd);
+    return {
+        provider,
+        repositoryRoot,
+        outputPath: resolveCertificateOutput(repositoryRoot, certificatePath),
+        collectionOptions: {
+            completeContext: true,
+            ...(details === undefined || details === 0 ? {} : { details }),
+        },
+        details,
+        experimentalOptIn,
+        fetch,
+    };
+};
+
+const collectReviewSnapshot = (
+    session: ReviewSession,
+    source: ReviewOptions["source"],
+    sourceCpuBudget: number,
+) =>
+    collectAuditSnapshot(
+        session.repositoryRoot,
+        source,
+        session.collectionOptions,
+        sourceCpuBudget,
+    );
+
 const emptyTargetOutcome = (
-    input: Awaited<ReturnType<typeof collectAuditSnapshot>>["input"],
+    input: ReviewInput,
     outputPath: string | undefined,
     output: ReviewOutput,
-) => {
+): ReviewOutcome | null => {
     const notice = emptyTargetNotice(input);
     if (notice === null) return null;
     output({ channel: "log", message: notice });
     if (outputPath !== undefined)
         throw new Error("Empty audit target: no certificate was produced.");
-    return { status: "PASS" as const, exitCode: 0 as const };
+    return { status: "PASS", exitCode: 0 };
+};
+
+/** Rejects a diff target whose changed paths produced no diff content. */
+const requireDiffContent = (input: ReviewInput) => {
+    if (input.source !== "project" && input.diff.length === 0) {
+        throw new Error(
+            "Audit snapshot failed: changed paths have no diff content.",
+        );
+    }
 };
 
 const requestForReview = (
@@ -60,67 +123,54 @@ const requestForReview = (
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
 });
 
+/** Runs the prepared audit request and publishes its certificate when one was requested. */
+const runSnapshotReview = (
+    session: ReviewSession,
+    snapshot: ReviewSnapshot,
+    output: ReviewOutput,
+) =>
+    runReviewRequest(
+        requestForReview(snapshot.input, session.provider, {
+            details: session.details,
+            experimentalOptIn: session.experimentalOptIn,
+            fetch: session.fetch,
+        }),
+        session.outputPath === undefined
+            ? undefined
+            : createCertificatePublisher(
+                  session.outputPath,
+                  snapshot.assertUnchangedSync,
+                  (message) => output({ channel: "warn", message }),
+              ),
+        snapshot.assertUnchanged,
+        output,
+    );
+
 /**
  * Fixes the snapshot, handles empty targets, and runs the audit. Every
  * failure is thrown to `runReview`, which converts it to an ERROR outcome.
  */
 const reviewSnapshot = async (
-    {
-        cwd,
-        source,
-        details,
-        certificatePath,
-        experimentalOptIn,
-        output: _output,
-        fetch,
-        ...connectionOptions
-    }: ReviewOptions,
+    options: ReviewOptions,
     output: ReviewOutput,
     sourceCpuBudget: number,
 ): Promise<ReviewOutcome> => {
-    if (details !== undefined) validateDetailLimit(details);
-    const provider = resolveReviewProvider(connectionOptions);
-    const repositoryRoot = resolveGitRoot(cwd);
-    const outputPath =
-        certificatePath === undefined
-            ? undefined
-            : resolveCertificatePath(repositoryRoot, certificatePath);
-    const collectionOptions: ReviewInputCollectionOptions = {
-        completeContext: true,
-        ...(details === undefined || details === 0 ? {} : { details }),
-    };
-    const snapshot = await collectAuditSnapshot(
-        repositoryRoot,
-        source,
-        collectionOptions,
+    const session = prepareReview(options);
+    const snapshot = await collectReviewSnapshot(
+        session,
+        options.source,
         sourceCpuBudget,
     );
-    const { input, assertUnchanged, assertUnchangedSync } = snapshot;
-    for (const line of sourceReportLines(input)) output(line);
-    await assertUnchanged();
-    const emptyOutcome = emptyTargetOutcome(input, outputPath, output);
-    if (emptyOutcome !== null) return emptyOutcome;
-    if (input.source !== "project" && input.diff.length === 0) {
-        throw new Error(
-            "Audit snapshot failed: changed paths have no diff content.",
-        );
-    }
-    return runReviewRequest(
-        requestForReview(input, provider, {
-            details,
-            experimentalOptIn,
-            fetch,
-        }),
-        outputPath === undefined
-            ? undefined
-            : createCertificatePublisher(
-                  outputPath,
-                  assertUnchangedSync,
-                  (message) => output({ channel: "warn", message }),
-              ),
-        assertUnchanged,
+    for (const line of sourceReportLines(snapshot.input)) output(line);
+    await snapshot.assertUnchanged();
+    const emptyOutcome = emptyTargetOutcome(
+        snapshot.input,
+        session.outputPath,
         output,
     );
+    if (emptyOutcome !== null) return emptyOutcome;
+    requireDiffContent(snapshot.input);
+    return runSnapshotReview(session, snapshot, output);
 };
 
 /**

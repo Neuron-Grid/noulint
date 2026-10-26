@@ -122,7 +122,57 @@ response_model = { match = "prefix", prefix = "vendor-model-" }
 eligibility = "experimental-opt-in"
 ```
 
-The example's API key and tenant value come from process environment variables. The config file stores only their variable names. `env_key` is optional; when omitted, Noulint sends no `Authorization` header. The endpoint must implement the standard System One request and response format at `<base_url>/v1/systemone`, over HTTPS. HTTP, URL credentials, query strings, and fragments are rejected. A trailing slash is removed.
+The example's API key and tenant value come from process environment variables. Replace `system-one.example` and `vendor-model-v1` with values for your provider. The config file stores only the environment variable names, not the credential values. `env_key` is optional; when omitted, Noulint sends no `Authorization` header. The endpoint must implement the standard System One request and response format at `<base_url>/v1/systemone`, over HTTPS. HTTP, URL credentials, query strings, and fragments are rejected. A trailing slash is removed.
+
+For this example, provide both environment values, then run the installed executable from the Git repository you want to review. In zsh, enter the API key without putting it in shell history:
+
+```zsh
+unset NOULINT_PROVIDER NOULINT_API_URL NOULINT_API_KEY
+read -r -s "TEAM_SYSTEM_ONE_API_KEY?Custom System One API key: "
+printf '\n'
+read -r "TEAM_SYSTEM_ONE_TENANT?Tenant ID: "
+export TEAM_SYSTEM_ONE_API_KEY TEAM_SYSTEM_ONE_TENANT
+noulint --project --experimental-provider
+```
+
+The `unset` line clears environment settings that can conflict with the user config. The API key becomes `Authorization: Bearer <key>`, and the tenant value becomes the `X-Tenant` header. The static `X-Client: noulint` header comes from the TOML file. Remove `env_http_headers` from the config if your API does not need a tenant header.
+
+From a Noulint source checkout with dependencies installed, use this command after exporting the same variables:
+
+```sh
+bun --no-env-file "./src/cli/cli.ts" --project --experimental-provider
+```
+
+[`.env.example`](.env.example) contains matching placeholders. Noulint does not load `.env` automatically; supply the selected provider's values through the process environment or a secret manager. Provider selection stays in `~/.config/noulint/config.toml`. `--experimental-provider` is required for the example's experimental binding.
+
+With this configuration, Noulint sends JSON to `https://system-one.example/v1/systemone`. The following request and response illustrate the API contract; Noulint generates the actual review state and questions:
+
+```json
+{
+  "model": "vendor-model-v1",
+  "state": "The operation failed.",
+  "questions": {
+    "failed": {
+      "type": "noul",
+      "instructions": "Did the operation fail?"
+    }
+  }
+}
+```
+
+The API must return HTTP 200 with a JSON response such as:
+
+```json
+{
+  "model": "vendor-model-v1",
+  "answers": {
+    "failed": { "type": "noul", "noul": 0.99 }
+  },
+  "usage": { "input_tokens": 12, "output_tokens": 1 }
+}
+```
+
+The returned question IDs must match the request exactly. The shared validator supports `noul`, `choice`, and `score`; malformed or incomplete answers fail the request. APIs with different paths or request/response formats require an adapter. See [the custom provider configuration reference](docs/decision-providers.md#ユーザー設定のカスタムprovider) for budgets and response-model matching.
 
 The root `model_provider` may select `typesafe`, `cloudflare`, or a custom ID. Select built-in bindings with these pairs:
 

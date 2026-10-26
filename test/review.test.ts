@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Fetch } from "@/src/adapters/providers/options.ts";
 import { collectReviewInput } from "@/src/adapters/source.ts";
@@ -329,4 +337,38 @@ test("a custom endpoint key is required only when content needs sending", async 
         changed.status === "ERROR" ? changed.message : undefined,
         "NOULINT_API_KEY",
     );
+});
+
+test("an empty project target is a no-op unless a certificate is requested", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "noulint-empty-project-"));
+    const certificateDirectory = mkdtempSync(
+        join(tmpdir(), "noulint-empty-certificate-"),
+    );
+    const certificatePath = join(certificateDirectory, "certificate.json");
+    const run = (path?: string) => {
+        const { output } = collectOutput();
+        return runReview({
+            cwd: repository,
+            source: "project",
+            output,
+            ...(path === undefined ? {} : { certificatePath: path }),
+        });
+    };
+
+    try {
+        execFileSync("git", ["init", "--quiet"], {
+            cwd: repository,
+            stdio: "pipe",
+        });
+        expect(await run()).toEqual({ status: "PASS", exitCode: 0 });
+        expect(await run(certificatePath)).toEqual({
+            status: "ERROR",
+            exitCode: 2,
+            message: "Empty audit target: no certificate was produced.",
+        });
+        expect(existsSync(certificatePath)).toBe(false);
+    } finally {
+        rmSync(repository, { recursive: true, force: true });
+        rmSync(certificateDirectory, { recursive: true, force: true });
+    }
 });

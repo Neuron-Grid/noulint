@@ -1,4 +1,4 @@
-import { checkClefResponse } from "@/src/adapters/providers/clef/integrity.ts";
+import { checkClefResponse } from "@/src/adapters/providers/clef/response.ts";
 import { createClefUsageDiagnostics } from "@/src/adapters/providers/cloudflare-clef.ts";
 import type { Fetch } from "@/src/adapters/providers/options.ts";
 import { InputLimitError } from "@/src/audit/provider-errors.ts";

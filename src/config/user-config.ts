@@ -92,7 +92,25 @@ const parseHeaderValue = (value: unknown, field: string) => {
     return value;
 };
 
-const parseHeader = (name: string, headerValue: unknown, field: string) => {
+const HEADER_VALUE_PARSERS = {
+    http_headers: (value: unknown) => parseHeaderValue(value, "http_headers"),
+    env_http_headers: (value: unknown) => {
+        if (!validEnvName(value)) {
+            throw invalid(
+                "env_http_headers values must be environment variable names",
+            );
+        }
+        return value;
+    },
+} as const;
+
+type HeaderField = keyof typeof HEADER_VALUE_PARSERS;
+
+const parseHeader = (
+    name: string,
+    headerValue: unknown,
+    field: HeaderField,
+) => {
     const normalizedName = name.toLowerCase();
     if (
         !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u.test(name) ||
@@ -101,21 +119,11 @@ const parseHeader = (name: string, headerValue: unknown, field: string) => {
     ) {
         throw invalid(`${field} contains a disallowed header name`);
     }
-    let normalizedValue: string;
-    if (field === "env_http_headers") {
-        if (!validEnvName(headerValue)) {
-            throw invalid(
-                "env_http_headers values must be environment variable names",
-            );
-        }
-        normalizedValue = headerValue;
-    } else {
-        normalizedValue = parseHeaderValue(headerValue, "http_headers");
-    }
+    const normalizedValue = HEADER_VALUE_PARSERS[field](headerValue);
     return [normalizedName, normalizedValue] as const;
 };
 
-const parseHeaders = (value: unknown, field: string) => {
+const parseHeaders = (value: unknown, field: HeaderField) => {
     if (!isRecord(value)) throw invalid(`${field} must be a header map`);
     const headers: [string, string][] = [];
     const names = new Set<string>();
@@ -142,47 +150,68 @@ export const validateCustomHeaders = (value: unknown) =>
 export const validateCustomHeaderValue = (value: unknown) =>
     parseHeaderValue(value, "provider credential");
 
+const parseExactResponseModel = (value: Record<string, unknown>) => {
+    const model = value["model"];
+    if (!exactKeys(value, ["match", "model"]) || !validModel(model)) {
+        throw invalid("response_model exact form requires only a valid model");
+    }
+    return { match: "exact" as const, model };
+};
+
+const parsePrefixResponseModel = (value: Record<string, unknown>) => {
+    const prefix = value["prefix"];
+    if (!exactKeys(value, ["match", "prefix"]) || !validModel(prefix)) {
+        throw invalid(
+            "response_model prefix form requires only a valid prefix",
+        );
+    }
+    return { match: "prefix" as const, prefix };
+};
+
+const RESPONSE_MODEL_PARSERS = {
+    exact: parseExactResponseModel,
+    prefix: parsePrefixResponseModel,
+} as const;
+
 const parseResponseModel = (value: unknown, model: string) => {
     if (value === undefined) return { match: "exact" as const, model };
     if (!isRecord(value)) throw invalid("response_model must be a table");
-    if (value["match"] === "exact") {
-        if (
-            !exactKeys(value, ["match", "model"]) ||
-            !validModel(value["model"])
-        ) {
-            throw invalid(
-                "response_model exact form requires only a valid model",
-            );
-        }
-        return { match: "exact" as const, model: value["model"] };
+    const match = value["match"];
+    if (
+        typeof match !== "string" ||
+        !Object.hasOwn(RESPONSE_MODEL_PARSERS, match)
+    ) {
+        throw invalid("response_model match must be exact or prefix");
     }
-    if (value["match"] === "prefix") {
-        if (
-            !exactKeys(value, ["match", "prefix"]) ||
-            !validModel(value["prefix"])
-        ) {
-            throw invalid(
-                "response_model prefix form requires only a valid prefix",
-            );
-        }
-        return { match: "prefix" as const, prefix: value["prefix"] };
-    }
-    throw invalid("response_model match must be exact or prefix");
+    return RESPONSE_MODEL_PARSERS[match as keyof typeof RESPONSE_MODEL_PARSERS](
+        value,
+    );
 };
+
+const READINESS_ELIGIBILITIES = {
+    baseline: "baseline",
+    "experimental-opt-in": "experimental-opt-in",
+} as const;
 
 const parseReadiness = (value: unknown) => {
     if (value === undefined) return "experimental-opt-in" as const;
+    if (!isRecord(value) || !exactKeys(value, ["eligibility"])) {
+        throw invalid(
+            "readiness may only declare baseline or experimental-opt-in eligibility",
+        );
+    }
+    const eligibility = value["eligibility"];
     if (
-        !isRecord(value) ||
-        !exactKeys(value, ["eligibility"]) ||
-        (value["eligibility"] !== "baseline" &&
-            value["eligibility"] !== "experimental-opt-in")
+        typeof eligibility !== "string" ||
+        !Object.hasOwn(READINESS_ELIGIBILITIES, eligibility)
     ) {
         throw invalid(
             "readiness may only declare baseline or experimental-opt-in eligibility",
         );
     }
-    return value["eligibility"];
+    return READINESS_ELIGIBILITIES[
+        eligibility as keyof typeof READINESS_ELIGIBILITIES
+    ];
 };
 
 const parsePositiveBudgets = (value: Record<string, unknown>) => {
@@ -310,11 +339,26 @@ const parseProvider = (value: unknown) => {
     } satisfies CustomProviderConfiguration;
 };
 
+const RESERVED_PROVIDER_IDS = new Set(["typesafe", "cloudflare"]);
+
+const BUILT_IN_PROVIDER_MODELS: Readonly<
+    Record<string, { models: readonly string[]; message: string }>
+> = {
+    typesafe: {
+        models: ["jev"],
+        message: "typesafe supports the jev model ID",
+    },
+    cloudflare: {
+        models: ["clef", "clef-flash"],
+        message: "cloudflare supports the clef and clef-flash model IDs",
+    },
+};
+
 const parseProviders = (value: unknown) => {
     if (!isRecord(value)) throw invalid("model_providers must be a table");
     const providers: Record<string, CustomProviderConfiguration> = {};
     for (const [id, definition] of Object.entries(value)) {
-        if (!validId(id) || id === "typesafe" || id === "cloudflare") {
+        if (!validId(id) || RESERVED_PROVIDER_IDS.has(id)) {
             throw invalid(
                 "model_providers contains a reserved or invalid provider ID",
             );
@@ -329,21 +373,12 @@ const validateSelectedModel = (
     model: string,
     providers: Record<string, CustomProviderConfiguration>,
 ) => {
-    if (provider === "typesafe" && model !== "jev") {
-        throw invalid("typesafe supports the jev model ID");
+    const builtIn = BUILT_IN_PROVIDER_MODELS[provider];
+    if (builtIn !== undefined) {
+        if (!builtIn.models.includes(model)) throw invalid(builtIn.message);
+        return;
     }
-    if (
-        provider === "cloudflare" &&
-        model !== "clef" &&
-        model !== "clef-flash"
-    ) {
-        throw invalid("cloudflare supports the clef and clef-flash model IDs");
-    }
-    if (
-        provider !== "typesafe" &&
-        provider !== "cloudflare" &&
-        !Object.hasOwn(providers, provider)
-    ) {
+    if (!Object.hasOwn(providers, provider)) {
         throw invalid("selected custom provider is not defined");
     }
 };

@@ -29,21 +29,6 @@ import type { ReviewUsageObservation } from "@/src/audit/usage-model.ts";
 import type { ClefModel } from "@/src/config/model.ts";
 import { settle } from "@/src/shared/async.ts";
 
-export type {
-    ClefInputPreparation,
-    ClefPreparedInput,
-} from "@/src/adapters/providers/clef/input.ts";
-export {
-    checkClefInput,
-    prepareClefInput,
-} from "@/src/adapters/providers/clef/input.ts";
-export {
-    checkClefResponse,
-    parseClefResponse,
-    restoreClefAnswers,
-} from "@/src/adapters/providers/clef/response.ts";
-export { MAX_CLEF_REQUEST_BODY_BYTES } from "@/src/adapters/providers/clef/usage-calibration.ts";
-
 // 1 actual + 2 baseline + 19 calibration + 1 repeat + 2 probe-only + 2 suffix + 2 closing checks.
 const MAX_EVALUATION_REQUESTS = 29;
 /** A usage-only experiment result that cannot be used as review or audit evidence. */

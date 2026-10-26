@@ -5,11 +5,11 @@ import {
     ProviderUsageError,
 } from "@/src/adapters/decision.ts";
 import {
-    type ClefUsageDiagnosticsOutcome,
     checkClefInput,
-    checkClefResponse,
     prepareClefInput,
-} from "@/src/adapters/providers/clef/integrity.ts";
+} from "@/src/adapters/providers/clef/input.ts";
+import type { ClefUsageDiagnosticsOutcome } from "@/src/adapters/providers/clef/integrity.ts";
+import { checkClefResponse } from "@/src/adapters/providers/clef/response.ts";
 import {
     createClefProbe,
     createClefUsageDiagnostics,
