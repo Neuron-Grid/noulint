@@ -8,6 +8,7 @@ import {
     inventoryFor,
     type SourceInventory,
 } from "@/src/adapters/source/inventory.ts";
+import type { ReviewInputCollectionOptions } from "@/src/adapters/source/options.ts";
 import {
     type PathState,
     pathStatesFor,
@@ -40,18 +41,30 @@ export const withoutIgnored = (
 };
 
 /** Opens a pass with the root identity first, then the index, inventory, and path states. */
-export const openCollectionPass = (
-    root: string,
-    source: ReviewSourceName,
-    strategy: SourceStrategy,
-    completeContext: boolean,
-): CollectionPass => {
+export const openCollectionPass = (request: {
+    root: string;
+    source: ReviewSourceName;
+    strategy: SourceStrategy;
+    completeContext: boolean;
+    options?: ReviewInputCollectionOptions;
+}): CollectionPass => {
+    const { root, source, strategy, completeContext, options = {} } = request;
     const rootIdentity =
         completeContext && source !== "staged"
             ? captureRootDirectoryIdentity(root)
             : undefined;
     const index = source === "project" ? undefined : captureGitIndex(root);
-    const configuration = readExclusionConfiguration(root, source, index);
+    const configuration = readExclusionConfiguration({
+        root,
+        source,
+        index,
+        ...(options.exclusionOverride === undefined
+            ? {}
+            : { override: options.exclusionOverride }),
+        ...(options.exclusionOrigin === undefined
+            ? {}
+            : { origin: options.exclusionOrigin }),
+    });
     const inventory = inventoryFor(
         root,
         strategy,
@@ -71,19 +84,29 @@ export const openCollectionPass = (
  * Re-reads the policy, inventory, index, identities, and selected diff. The
  * opening and closing root identities bracket all working-tree reads.
  */
-export const closeCollectionPass = (
-    root: string,
-    source: ReviewSourceName,
-    strategy: SourceStrategy,
-    previousConfiguration: ReviewExclusionConfig | undefined,
-) => {
+export const closeCollectionPass = (request: {
+    root: string;
+    source: ReviewSourceName;
+    strategy: SourceStrategy;
+    previousConfiguration: ReviewExclusionConfig | undefined;
+    options: ReviewInputCollectionOptions;
+}) => {
+    const { root, source, strategy, previousConfiguration, options } = request;
     const index = source === "project" ? undefined : captureGitIndex(root);
-    const configuration = readExclusionConfiguration(
+    const configuration = readExclusionConfiguration({
         root,
         source,
         index,
-        previousConfiguration,
-    );
+        ...(previousConfiguration === undefined
+            ? {}
+            : { previous: previousConfiguration }),
+        ...(options.exclusionOverride === undefined
+            ? {}
+            : { override: options.exclusionOverride }),
+        ...(options.exclusionOrigin === undefined
+            ? {}
+            : { origin: options.exclusionOrigin }),
+    });
     const inventory = inventoryFor(
         root,
         strategy,

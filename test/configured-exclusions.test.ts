@@ -32,10 +32,12 @@ import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import { recordReport } from "@/test/review-test-helpers.ts";
 
 const config = (exclude: readonly string[]) =>
-    `${JSON.stringify({ exclude }, null, 4)}\n`;
+    `exclude = [${exclude.map((path) => JSON.stringify(path)).join(", ")}]\n`;
 
-const writeConfig = (cwd: string, exclude: readonly string[]) =>
-    writeFileSync(join(cwd, ".noulint.json"), config(exclude));
+const writeConfig = (cwd: string, exclude: readonly string[]) => {
+    mkdirSync(join(cwd, ".noulint"), { recursive: true });
+    writeFileSync(join(cwd, ".noulint", "config.toml"), config(exclude));
+};
 
 const withPrivateTemporaryDirectory = async <T>(
     run: (root: string) => T | Promise<T>,
@@ -90,12 +92,12 @@ const expectConfiguredCertificate = (path: string, cwd: string) => {
         expect.objectContaining({
             path: "excluded.ts",
             reason: "configured",
-            detail: ".noulint.json#/exclude/0",
+            detail: ".noulint/config.toml#/exclude/0",
         }),
     );
     expect(
         certificate.snapshotManifest.snapshot?.exclusionConfig,
-    ).toMatchObject({ path: ".noulint.json", exclude: ["excluded.ts"] });
+    ).toMatchObject({ path: ".noulint/config.toml", exclude: ["excluded.ts"] });
     expect(verifyCertificateBundle(bundle, sourceReaderFor(cwd))).toMatchObject(
         { status: "verified" },
     );
@@ -137,22 +139,22 @@ const expectLiteralFixtureClassification = (
             expect.objectContaining({
                 path: "folder/nested/excluded.ts",
                 reason: "configured",
-                detail: ".noulint.json#/exclude/0",
+                detail: ".noulint/config.toml#/exclude/0",
             }),
             expect.objectContaining({
                 path: "exact.ts",
                 reason: "configured",
-                detail: ".noulint.json#/exclude/1",
+                detail: ".noulint/config.toml#/exclude/1",
             }),
             expect.objectContaining({
                 path: "literal[ab].ts",
                 reason: "configured",
-                detail: ".noulint.json#/exclude/2",
+                detail: ".noulint/config.toml#/exclude/2",
             }),
         ]),
     );
     expect(snapshot.exclusionConfig).toMatchObject({
-        path: ".noulint.json",
+        path: ".noulint/config.toml",
         exclude: ["folder/", "exact.ts", "literal[ab].ts"],
     });
     expect(input.reviewablePaths).toEqual(
@@ -190,7 +192,12 @@ test("all source modes apply worktree configuration and staged mode uses the ind
         writeFileSync(join(cwd, "excluded.ts"), "EXCLUDED_WORKTREE_BYTES\n");
         writeFileSync(join(cwd, "allowed.ts"), "export const allowed = 2;\n");
         writeConfig(cwd, ["excluded.ts"]);
-        runGit(cwd, ["add", "allowed.ts", "excluded.ts", ".noulint.json"]);
+        runGit(cwd, [
+            "add",
+            "allowed.ts",
+            "excluded.ts",
+            ".noulint/config.toml",
+        ]);
         writeFileSync(join(cwd, "excluded.ts"), "UNSTAGED_EXCLUDED_BYTES\n");
         writeConfig(cwd, ["allowed.ts"]);
 
@@ -206,7 +213,7 @@ test("all source modes apply worktree configuration and staged mode uses the ind
         }
 
         writeFileSync(
-            join(cwd, ".noulint.json"),
+            join(cwd, ".noulint", "config.toml"),
             "{ malformed worktree config",
         );
         const staged = collectReviewInput(cwd, "staged", {
@@ -294,7 +301,7 @@ test("staged directory-to-file replacement excludes the old child but keeps the 
 
 test("ignored configuration changes invalidate snapshots even when no path matches", () => {
     withTemporaryRepository((cwd) => {
-        writeFileSync(join(cwd, ".gitignore"), ".noulint.json\n");
+        writeFileSync(join(cwd, ".gitignore"), ".noulint/config.toml\n");
         writeConfig(cwd, ["never-matches.ts"]);
         const before = collectReviewInput(cwd, "project", {
             completeContext: true,
@@ -308,7 +315,7 @@ test("ignored configuration changes invalidate snapshots even when no path match
             "Review source snapshot changed or was altered.",
         );
 
-        rmSync(join(cwd, ".noulint.json"));
+        rmSync(join(cwd, ".noulint", "config.toml"));
         const deleted = collectReviewInput(cwd, "project", {
             completeContext: true,
         });
@@ -320,7 +327,7 @@ test("ignored configuration changes invalidate snapshots even when no path match
 
 test("diff snapshots bind an ignored config change without changing source membership", () => {
     withTemporaryRepository((cwd) => {
-        writeFileSync(join(cwd, ".gitignore"), ".noulint.json\n");
+        writeFileSync(join(cwd, ".gitignore"), ".noulint/config.toml\n");
         writeConfig(cwd, ["never-matches.ts"]);
         writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 2;\n");
         const before = collectReviewInput(cwd, "diff", {
@@ -331,7 +338,9 @@ test("diff snapshots bind an ignored config change without changing source membe
             completeContext: true,
         });
 
-        expect(before.snapshot?.expectedSources).not.toContain(".noulint.json");
+        expect(before.snapshot?.expectedSources).not.toContain(
+            ".noulint/config.toml",
+        );
         expect(after.snapshot?.expectedSources).toEqual(
             before.snapshot?.expectedSources,
         );
@@ -358,7 +367,7 @@ test("configuration keeps Git ignore precedence and the first matching rule", ()
                 expect.objectContaining({
                     path: "dir/file.ts",
                     reason: "configured",
-                    detail: ".noulint.json#/exclude/0",
+                    detail: ".noulint/config.toml#/exclude/0",
                 }),
                 expect.objectContaining({
                     path: "tracked.ts",
@@ -381,7 +390,7 @@ test("rejects exclusions that cross a symlink ancestor when the child is missing
             writeConfig(cwd, ["outside/not-created.ts"]);
 
             expect(() => collectReviewInput(cwd, "project")).toThrow(
-                "Invalid .noulint.json: an exclusion cannot be inspected safely. No source was sent.",
+                "Invalid .noulint/config.toml: an exclusion cannot be inspected safely. No source was sent.",
             );
         });
     });
@@ -404,7 +413,10 @@ test("detail snapshot integrity accepts configured evidence and rejects a forged
                 files: input.snapshot.files,
                 exclusions: input.snapshot.exclusions.map((exclusion) =>
                     exclusion.reason === "configured"
-                        ? { ...exclusion, detail: ".noulint.json#/exclude/99" }
+                        ? {
+                              ...exclusion,
+                              detail: ".noulint/config.toml#/exclude/99",
+                          }
                         : exclusion,
                 ),
                 directories: input.snapshot.directories,
@@ -429,22 +441,23 @@ test("unsnapshotted manifests retain configured path classifications", () => {
 });
 
 test.each([
-    '{"exclude":["secret.ts"],"exclude":["other.ts"]}',
-    '{"exclude":["secret.ts"],"unknown":true}',
-    '{"exclude":"secret.ts"}',
-    '{"exclude":[""]}',
-    '{"exclude":["/secret.ts"]}',
-    '{"exclude":["../secret.ts"]}',
-    '{"exclude":["dir\\\\secret.ts"]}',
-    '{"exclude":["*.ts"]}',
-    '{"exclude":["!secret.ts"]}',
-    "{ invalid",
+    'exclude = ["secret.ts"]\nexclude = ["other.ts"]',
+    "unknown = true\n",
+    'exclude = "secret.ts"',
+    'exclude = [""]',
+    'exclude = ["/secret.ts"]',
+    'exclude = ["../secret.ts"]',
+    'exclude = ["dir\\\\secret.ts"]',
+    'exclude = ["*.ts"]',
+    'exclude = ["!secret.ts"]',
+    "[invalid",
 ])(
     "rejects invalid exclusion configuration before provider requests",
     async (contents) => {
         let requests = 0;
         const outcome = await withTemporaryRepository((cwd) => {
-            writeFileSync(join(cwd, ".noulint.json"), contents);
+            mkdirSync(join(cwd, ".noulint"), { recursive: true });
+            writeFileSync(join(cwd, ".noulint", "config.toml"), contents);
             writeFileSync(
                 join(cwd, "secret.ts"),
                 "DO_NOT_LEAK_CONFIG_OR_SOURCE_CONTENT\n",
@@ -475,9 +488,10 @@ test("rejects a symlinked configuration before provider requests", async () => {
     let requests = 0;
     const outcome = await withPrivateTemporaryDirectory((outsideRoot) =>
         withTemporaryRepository((cwd) => {
-            const outside = join(outsideRoot, "outside-config.json");
+            const outside = join(outsideRoot, "outside-config.toml");
             writeFileSync(outside, config(["tracked.ts"]));
-            symlinkSync(outside, join(cwd, ".noulint.json"));
+            mkdirSync(join(cwd, ".noulint"), { recursive: true });
+            symlinkSync(outside, join(cwd, ".noulint", "config.toml"));
             return runReview({
                 cwd,
                 source: "project",
@@ -492,6 +506,88 @@ test("rejects a symlinked configuration before provider requests", async () => {
 
     expect(outcome).toMatchObject({ status: "ERROR", exitCode: 2 });
     expect(requests).toBe(0);
+});
+
+test("rejects a symlinked .noulint configuration directory", async () => {
+    let requests = 0;
+    const outcome = await withPrivateTemporaryDirectory((outsideRoot) =>
+        withTemporaryRepository((cwd) => {
+            symlinkSync(outsideRoot, join(cwd, ".noulint"));
+            return runReview({
+                cwd,
+                source: "project",
+                apiKey: "configured-exclusion-test-key",
+                fetch: async () => {
+                    requests += 1;
+                    return Response.json({});
+                },
+            });
+        }),
+    );
+
+    expect(outcome).toMatchObject({ status: "ERROR", exitCode: 2 });
+    expect(requests).toBe(0);
+});
+
+test.each(["diff", "project", "staged", "working-tree"] as const)(
+    "%s explicit exclusions override the repository config, including an empty list",
+    (source) => {
+        withTemporaryRepository((cwd) => {
+            writeFileSync(join(cwd, "excluded.ts"), "EXCLUDED_MARKER\n");
+            writeConfig(cwd, ["excluded.ts"]);
+            commitAll(cwd);
+            writeFileSync(
+                join(cwd, "excluded.ts"),
+                "CHANGED_EXCLUDED_MARKER\n",
+            );
+            if (source === "staged") runGit(cwd, ["add", "excluded.ts"]);
+
+            const overridden = collectReviewInput(cwd, source, {
+                completeContext: true,
+                exclusionOverride: ["allowed.ts"],
+            });
+            expect(overridden.reviewablePaths).toContain("excluded.ts");
+            expect(overridden.snapshot?.exclusionConfig?.exclude).toEqual([
+                "allowed.ts",
+            ]);
+
+            const cleared = collectReviewInput(cwd, source, {
+                completeContext: true,
+                exclusionOverride: [],
+            });
+            expect(cleared.reviewablePaths).toContain("excluded.ts");
+            expect(cleared.snapshot?.exclusionConfig?.exclude).toEqual([]);
+        });
+    },
+);
+
+test("ignores legacy .noulint.json exclusion settings", () => {
+    withTemporaryRepository((cwd) => {
+        writeFileSync(join(cwd, "excluded.ts"), "LEGACY_CONFIG_MARKER\n");
+        writeFileSync(
+            join(cwd, ".noulint.json"),
+            '{"exclude":["excluded.ts"]}\n',
+        );
+
+        const input = collectReviewInput(cwd, "project", {
+            completeContext: true,
+        });
+        expect(input.reviewablePaths).toContain("excluded.ts");
+        expect(
+            input.sourceContext.map(({ content }) => content).join("\n"),
+        ).toContain("LEGACY_CONFIG_MARKER");
+        expect(input.snapshot).not.toHaveProperty("exclusionConfig");
+    });
+});
+
+test("rejects unsafe paths in an explicit exclusion override", () => {
+    withTemporaryRepository((cwd) => {
+        expect(() =>
+            collectReviewInput(cwd, "project", {
+                exclusionOverride: ["../outside.ts"],
+            }),
+        ).toThrow("is not a literal root-relative path");
+    });
 });
 
 test.each(["diff", "project", "staged", "working-tree"] as const)(
@@ -582,7 +678,7 @@ test("all project paths excluded keeps the existing empty-target result and repo
     let requests = 0;
     const { report, output } = recordReport();
     const outcome = await withTemporaryRepository((cwd) => {
-        writeConfig(cwd, ["tracked.ts", ".noulint.json"]);
+        writeConfig(cwd, ["tracked.ts", ".noulint/config.toml"]);
         return runReview({
             cwd,
             source: "project",

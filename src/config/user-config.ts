@@ -9,6 +9,7 @@ export type UserConfiguration = {
     model_provider: string;
     model: string;
     model_providers: Readonly<Record<string, CustomProviderConfiguration>>;
+    exclude?: readonly string[];
 };
 
 const DEFAULTS = {
@@ -22,7 +23,13 @@ const DEFAULTS = {
     timeout_ms: 30_000,
 } as const;
 
-const ROOT_KEYS = ["version", "model_provider", "model", "model_providers"];
+const ROOT_KEYS = [
+    "version",
+    "model_provider",
+    "model",
+    "model_providers",
+    "exclude",
+];
 const PROVIDER_KEYS = [
     "base_url",
     "model",
@@ -412,6 +419,17 @@ export const resolveCustomProviderCredentials = (
     };
 };
 
+const parseExclusions = (value: unknown) => {
+    if (value === undefined) return undefined;
+    if (
+        !Array.isArray(value) ||
+        value.some((path) => typeof path !== "string")
+    ) {
+        throw invalid("exclude must be an array of paths");
+    }
+    return value.map((path: string) => path);
+};
+
 /** Validates and normalizes the strict TOML user configuration shape. */
 export const parseUserConfiguration = (value: unknown) => {
     if (!isRecord(value) || !exactKeys(value, ROOT_KEYS)) {
@@ -429,10 +447,12 @@ export const parseUserConfiguration = (value: unknown) => {
         value["model_providers"] === undefined ? {} : value["model_providers"],
     );
     validateSelectedModel(selectedProvider, selectedModel, modelProviders);
+    const exclusionPaths = parseExclusions(value["exclude"]);
     return {
         version: 1 as const,
         model_provider: selectedProvider,
         model: selectedModel,
         model_providers: modelProviders,
+        ...(exclusionPaths === undefined ? {} : { exclude: exclusionPaths }),
     } satisfies UserConfiguration;
 };

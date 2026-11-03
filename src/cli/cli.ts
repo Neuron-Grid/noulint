@@ -26,6 +26,7 @@ type CliRuntime = Readonly<{
     environment: NodeJS.ProcessEnv;
     output?: ReviewOutput;
     loadUserConfiguration?: () => Promise<UserConfiguration | undefined>;
+    assertExclusionOverrideUnchanged?: () => void;
 }>;
 
 /**
@@ -60,6 +61,10 @@ export const main = async (
             environment,
             runtime.loadUserConfiguration,
         );
+        if (runtime.assertExclusionOverrideUnchanged !== undefined) {
+            connection.assertExclusionOverrideUnchanged =
+                runtime.assertExclusionOverrideUnchanged;
+        }
         const requestedCwd = resolve(processCwd, parsed.options.cwd);
         const repositoryRoot = resolveGitRoot(requestedCwd);
 

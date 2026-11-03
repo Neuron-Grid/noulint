@@ -26,7 +26,7 @@ const withConfigurationFile = (
     cached: CollectionPass["configuration"],
 ) => {
     const read: ReviewFileReader = (path, cwd, expectedIdentity) => {
-        if (cached === undefined || path !== cached.configuration.path)
+        if (cached?.file === undefined || path !== cached.configuration.path)
             return readFile(path, cwd, expectedIdentity);
         if (
             expectedIdentity !== undefined &&
@@ -72,7 +72,10 @@ export const readReviewableFiles = (
                   (path) =>
                       !isSensitivePath(path) &&
                       !isGeneratedPath(path) &&
-                      path !== cached?.configuration.path,
+                      path !==
+                          (cached?.configuration.source === "repository"
+                              ? cached.configuration.path
+                              : undefined),
               ),
               root,
               collect,

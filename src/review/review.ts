@@ -47,6 +47,9 @@ type ReviewSnapshot = Awaited<ReturnType<typeof collectAuditSnapshot>>;
 const prepareReview = ({
     cwd,
     details,
+    exclusionOverride,
+    exclusionOrigin,
+    assertExclusionOverrideUnchanged,
     certificatePath,
     experimentalOptIn,
     fetch,
@@ -63,6 +66,11 @@ const prepareReview = ({
         outputPath: resolveCertificateOutput(repositoryRoot, certificatePath),
         collectionOptions: {
             completeContext: true,
+            ...(exclusionOverride === undefined ? {} : { exclusionOverride }),
+            ...(exclusionOrigin === undefined ? {} : { exclusionOrigin }),
+            ...(assertExclusionOverrideUnchanged === undefined
+                ? {}
+                : { assertExclusionOverrideUnchanged }),
             ...(details === undefined || details === 0 ? {} : { details }),
         },
         details,

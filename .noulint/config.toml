@@ -1,5 +1,4 @@
-{
-  "exclude": [
+exclude = [
     "eval/prompt-quality/",
     "docs/",
     "README.md",
@@ -8,6 +7,5 @@
     ".gitlab-ci.yml",
     ".gitignore",
     "biome.json",
-    ".agent/"
-  ]
-}
+    ".agent/",
+]

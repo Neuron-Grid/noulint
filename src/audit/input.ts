@@ -65,10 +65,11 @@ export type ReviewConfiguredExclusion = {
 
 /** The exact repository exclusion policy used by a collected snapshot. */
 export type ReviewExclusionConfig = {
-    path: ".noulint.json";
+    source?: "repository" | "user" | "explicit";
+    path?: ".noulint/config.toml" | ".noulint.json";
     exclude: readonly string[];
     contentHash: string;
-    identity: ReviewFileIdentity;
+    identity?: ReviewFileIdentity;
 };
 
 export type ReviewSourceSnapshot = {

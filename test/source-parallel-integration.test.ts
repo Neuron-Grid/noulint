@@ -25,7 +25,8 @@ test.serial.each(["project", "working-tree", "staged"] as const)(
     async (source) => {
         await withTemporaryRepository(async (cwd) => {
             const paths = populate(cwd);
-            writeFileSync(join(cwd, ".noulint.json"), '{"exclude":[]}\n');
+            mkdirSync(join(cwd, ".noulint"));
+            writeFileSync(join(cwd, ".noulint/config.toml"), "exclude = []\n");
             runGit(cwd, ["add", "."]);
             for (const path of paths)
                 writeFileSync(join(cwd, path), "unstaged content\n");
@@ -49,7 +50,7 @@ test.serial.each(["project", "working-tree", "staged"] as const)(
                     ),
                 ).toEqual(sequential);
             expect(parallel.reviewablePaths).toEqual([
-                ...(source === "working-tree" ? [] : [".noulint.json"]),
+                ...(source === "working-tree" ? [] : [".noulint/config.toml"]),
                 ...paths,
                 ...(source === "project" ? ["tracked.ts"] : []),
             ]);
@@ -74,10 +75,11 @@ test.serial(
     async () => {
         await withTemporaryRepository(async (cwd) => {
             populate(cwd);
+            mkdirSync(join(cwd, ".noulint"));
             mkdirSync(join(cwd, "ignored"));
             writeFileSync(
-                join(cwd, ".noulint.json"),
-                '{"exclude":["ignored/"]}\n',
+                join(cwd, ".noulint/config.toml"),
+                'exclude = ["ignored/"]\n',
             );
             writeFileSync(join(cwd, "ignored", "hidden.ts"), "excluded\n");
             writeFileSync(join(cwd, "empty.ts"), "");
@@ -123,7 +125,8 @@ test.serial.each([
     async (change) => {
         await withTemporaryRepository(async (cwd) => {
             const paths = populate(cwd);
-            writeFileSync(join(cwd, ".noulint.json"), '{"exclude":[]}\n');
+            mkdirSync(join(cwd, ".noulint"));
+            writeFileSync(join(cwd, ".noulint/config.toml"), "exclude = []\n");
             const path = join(cwd, paths[0] ?? "");
             const pending = collectReviewInputAsync(
                 cwd,
@@ -144,8 +147,8 @@ test.serial.each([
                     break;
                 case "configuration":
                     writeFileSync(
-                        join(cwd, ".noulint.json"),
-                        '{"exclude":["tracked.ts"]}\n',
+                        join(cwd, ".noulint/config.toml"),
+                        'exclude = ["tracked.ts"]\n',
                     );
                     break;
                 case "restored":

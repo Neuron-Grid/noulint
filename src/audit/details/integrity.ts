@@ -41,56 +41,91 @@ const hasExactUniqueStrings = (
 const byteLengthOf = (content: string) =>
     new TextEncoder().encode(content).byteLength;
 
+const exclusionConfigLabel = (
+    config: NonNullable<ReviewSourceSnapshot["exclusionConfig"]>,
+) =>
+    config.source === "repository"
+        ? ".noulint/config.toml"
+        : config.source === "user"
+          ? "user config.toml"
+          : config.source === "explicit"
+            ? "explicit exclusion"
+            : undefined;
+
+const isValidExclusionConfig = (
+    config: NonNullable<ReviewSourceSnapshot["exclusionConfig"]>,
+) => {
+    const legacy =
+        !Object.hasOwn(config, "source") && config.path === ".noulint.json";
+    const label = exclusionConfigLabel(config);
+    return (
+        (legacy || label !== undefined) &&
+        (legacy ||
+            (config.source === "repository"
+                ? config.path === ".noulint/config.toml"
+                : config.path === undefined)) &&
+        /^[a-f0-9]{64}$/u.test(config.contentHash) &&
+        config.exclude.every(isConfiguredExclusionPath)
+    );
+};
+
+const configuredExclusionIsExplained = (
+    snapshot: ReviewSourceSnapshot,
+    exclusion: ReviewSourceSnapshot["exclusions"][number],
+) => {
+    const config = snapshot.exclusionConfig;
+    if (config === undefined || !isValidExclusionConfig(config)) return false;
+    const legacy = !Object.hasOwn(config, "source");
+    const position = configuredExclusionIndex(exclusion.path, config.exclude);
+    return (
+        position >= 0 &&
+        exclusion.detail ===
+            `${legacy ? ".noulint.json" : exclusionConfigLabel(config)}#/exclude/${position}`
+    );
+};
+
+const exclusionIsExplained = (
+    input: DetailInput,
+    snapshot: ReviewSourceSnapshot,
+    exclusion: ReviewSourceSnapshot["exclusions"][number],
+) => {
+    switch (exclusion.reason) {
+        case "configured":
+            return configuredExclusionIsExplained(snapshot, exclusion);
+        case "gitignore":
+            return (
+                exclusion.policy !== undefined &&
+                exclusion.policy.source.trim().length > 0 &&
+                Number.isSafeInteger(exclusion.policy.line) &&
+                exclusion.policy.line > 0 &&
+                exclusion.policy.pattern.trim().length > 0
+            );
+        case "sensitive":
+            return input.skippedSensitive.includes(exclusion.path);
+        case "generated":
+        case "binary":
+            return input.skippedGenerated.includes(exclusion.path);
+        case "diff-only":
+            return (
+                input.source !== "project" &&
+                input.changedPaths.includes(exclusion.path)
+            );
+        case "unsupported":
+        case "read-error":
+            return false;
+        default:
+            return false;
+    }
+};
+
 /** Every exclusion must have a reason that the collected input explains. */
 const exclusionsAreExplained = (
     input: DetailInput,
     snapshot: ReviewSourceSnapshot,
 ) =>
-    snapshot.exclusions.every((exclusion) => {
-        switch (exclusion.reason) {
-            case "configured": {
-                const config = snapshot.exclusionConfig;
-                if (
-                    config === undefined ||
-                    config.path !== ".noulint.json" ||
-                    !/^[a-f0-9]{64}$/u.test(config.contentHash) ||
-                    !config.exclude.every(isConfiguredExclusionPath)
-                )
-                    return false;
-                const position = configuredExclusionIndex(
-                    exclusion.path,
-                    config.exclude,
-                );
-                return (
-                    position >= 0 &&
-                    exclusion.detail === `.noulint.json#/exclude/${position}`
-                );
-            }
-            case "gitignore":
-                return (
-                    exclusion.policy !== undefined &&
-                    exclusion.policy.source.trim().length > 0 &&
-                    Number.isSafeInteger(exclusion.policy.line) &&
-                    exclusion.policy.line > 0 &&
-                    exclusion.policy.pattern.trim().length > 0
-                );
-            case "sensitive":
-                return input.skippedSensitive.includes(exclusion.path);
-            case "generated":
-            case "binary":
-                return input.skippedGenerated.includes(exclusion.path);
-            case "diff-only":
-                return (
-                    input.source !== "project" &&
-                    input.changedPaths.includes(exclusion.path)
-                );
-            case "unsupported":
-            case "read-error":
-                return false;
-            default:
-                return false;
-        }
-    });
+    snapshot.exclusions.every((exclusion) =>
+        exclusionIsExplained(input, snapshot, exclusion),
+    );
 
 /** Snapshot classifications, skip lists, and full untruncated context must agree exactly. */
 const snapshotClassifiesInput = (

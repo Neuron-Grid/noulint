@@ -323,15 +323,17 @@ test("built-in certificates with unbounded local request budgets retain version 
     expect(verified.status).toBe("verified");
 });
 
-test("custom re-plan uses the embedded binding and detects edited evidence", () => {
-    withTemporaryRepository((root) => {
+test("custom re-plan uses the embedded binding and detects edited evidence", async () => {
+    withTemporaryRepository(async (root) => {
         writeFileSync(join(root, "tracked.ts"), "export const tracked = 1;\n");
         const input = collectReviewInput(root, "project", {
             completeContext: true,
         });
         const plan = createMecePlan(input, customBinding());
         const certificate = createMeceCertificate(plan, evaluateAll(plan));
-        expect(replanCertificate(root, certificate).status).toBe("reproduced");
+        expect((await replanCertificate(root, certificate)).status).toBe(
+            "reproduced",
+        );
 
         if (
             certificate.version !== 3 ||
@@ -346,10 +348,105 @@ test("custom re-plan uses the embedded binding and detects edited evidence", () 
             },
         };
         expect(
-            replanCertificate(root, {
+            await replanCertificate(root, {
                 ...certificate,
                 binding: changedBinding,
             }),
         ).toEqual({ planId: certificate.planId, status: "not-reproduced" });
+    });
+});
+
+test("re-plan uses the current user exclusion override", async () => {
+    await withTemporaryRepository(async (root) => {
+        writeFileSync(
+            join(root, "repository-only.ts"),
+            "export const a = 1;\n",
+        );
+        writeFileSync(join(root, "user-only.ts"), "export const b = 2;\n");
+        const userConfiguration = {
+            version: 1 as const,
+            model_provider: "unused",
+            model: "unused",
+            model_providers: {},
+            exclude: ["user-only.ts"],
+        };
+        const input = collectReviewInput(root, "project", {
+            completeContext: true,
+            exclusionOverride: userConfiguration.exclude,
+            exclusionOrigin: "user",
+        });
+        const plan = createMecePlan(input, customBinding());
+        const certificate = createMeceCertificate(plan, evaluateAll(plan));
+        expect(
+            await replanCertificate(
+                root,
+                certificate,
+                async () => userConfiguration,
+            ),
+        ).toMatchObject({ planId: certificate.planId, status: "reproduced" });
+        expect(
+            await replanCertificate(root, certificate, async () => ({
+                ...userConfiguration,
+                exclude: ["repository-only.ts"],
+            })),
+        ).toMatchObject({
+            planId: certificate.planId,
+            status: "not-reproduced",
+        });
+    });
+});
+
+test("re-plan skips legacy JSON and explicit library exclusion policies", async () => {
+    await withTemporaryRepository(async (root) => {
+        writeFileSync(join(root, "tracked.ts"), "export const tracked = 1;\n");
+        const input = collectReviewInput(root, "project", {
+            completeContext: true,
+        });
+        const plan = createMecePlan(input, customBinding());
+        const certificate = createMeceCertificate(plan, evaluateAll(plan));
+        const legacyCertificate = {
+            ...certificate,
+            snapshotManifest: {
+                ...certificate.snapshotManifest,
+                snapshot: {
+                    ...certificate.snapshotManifest.snapshot,
+                    exclusionConfig: {
+                        source: undefined,
+                        path: ".noulint.json",
+                        exclude: ["ignored.ts"],
+                        contentHash: "0".repeat(64),
+                        identity: {},
+                    },
+                },
+            },
+        } as unknown as typeof certificate;
+        expect(
+            await replanCertificate(
+                root,
+                legacyCertificate,
+                async () => undefined,
+            ),
+        ).toMatchObject({ planId: certificate.planId, status: "skipped" });
+
+        const explicitInput = collectReviewInput(root, "project", {
+            completeContext: true,
+            exclusionOverride: [],
+            exclusionOrigin: "explicit",
+        });
+        const explicitPlan = createMecePlan(explicitInput, customBinding());
+        const explicitCertificate = createMeceCertificate(
+            explicitPlan,
+            evaluateAll(explicitPlan),
+        );
+        expect(
+            await replanCertificate(
+                root,
+                explicitCertificate,
+                async () => undefined,
+            ),
+        ).toMatchObject({
+            planId: explicitCertificate.planId,
+            status: "skipped",
+        });
     });
 });

@@ -13,6 +13,11 @@ import type { ReviewOutput } from "@/src/reporting/model.ts";
 export type ReviewOptions = ReviewConnectionOptions & {
     cwd: string;
     source: ReviewSourceName;
+    /** Optional exclusion policy override; CLI supplies this from user config. */
+    exclusionOverride?: readonly string[];
+    exclusionOrigin?: "user" | "explicit";
+    /** Internal CLI hook that confirms the user exclusion policy did not change. */
+    assertExclusionOverrideUnchanged?: () => void;
     details?: ReviewDetailLimit;
     /** Optional new certificate bundle path; never overwritten. */
     certificatePath?: string;

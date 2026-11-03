@@ -191,7 +191,13 @@ export const collectReviewInput = (
     const root = resolveGitRoot(cwd);
     const strategy = sourceStrategies[source];
     const completeContext = options.completeContext === true;
-    const before = openCollectionPass(root, source, strategy, completeContext);
+    const before = openCollectionPass({
+        root,
+        source,
+        strategy,
+        completeContext,
+        options,
+    });
     const request = { root, source, options };
     const { contextPaths } = reviewTargetPaths(source, before.inventory.paths);
     const reviewable = prepareReviewableFiles(
@@ -222,13 +228,15 @@ const finishCollection = (
     }
     assertSourcesUnchanged(
         { pass: before, diff: input.diff },
-        closeCollectionPass(
+        closeCollectionPass({
             root,
             source,
             strategy,
-            before.inventory.exclusionConfig,
-        ),
+            previousConfiguration: before.inventory.exclusionConfig,
+            options,
+        }),
     );
+    options.assertExclusionOverrideUnchanged?.();
     return freezeReviewInput({
         ...input,
         snapshot: snapshotFor(input, before, observed.reviewable),
@@ -246,7 +254,13 @@ export const collectReviewInputAsync = async (
         return collectReviewInput(cwd, source, options);
     const root = resolveGitRoot(cwd);
     const strategy = sourceStrategies[source];
-    const before = openCollectionPass(root, source, strategy, true);
+    const before = openCollectionPass({
+        root,
+        source,
+        strategy,
+        completeContext: true,
+        options,
+    });
     const request = { root, source, options };
     const { contextPaths } = reviewTargetPaths(source, before.inventory.paths);
     const reviewable = await readReviewableFilesParallel(

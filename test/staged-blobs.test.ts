@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+    mkdirSync,
     mkdtempSync,
     readdirSync,
     readFileSync,
@@ -185,7 +186,7 @@ test
 
 test.skipIf(process.platform === "win32")(
     "batch selection preserves rename, empty/binary files, special names and pre-read exclusions",
-    () => {
+    () =>
         withGitTrace((cwd, collect) => {
             const special = "空白 '[$];\n名前.ts";
             renameSync(join(cwd, "tracked.ts"), join(cwd, "renamed.ts"));
@@ -199,10 +200,9 @@ test.skipIf(process.platform === "win32")(
             writeFileSync(join(cwd, "excluded.ts"), "EXCLUDED_BYTES\n");
             writeFileSync(join(cwd, "package-lock.json"), "GENERATED_BYTES\n");
             writeFileSync(join(cwd, ".gitignore"), "ignored.ts\n");
-            writeFileSync(
-                join(cwd, ".noulint.json"),
-                '{"exclude":["excluded.ts"]}',
-            );
+            mkdirSync(join(cwd, ".noulint"));
+            const configurationPath = join(cwd, ".noulint/config.toml");
+            writeFileSync(configurationPath, 'exclude = ["excluded.ts"]');
             symlinkSync("missing-target.ts", join(cwd, "link.ts"));
             runGit(cwd, ["add", "-f", "--", "."]);
             const index = captureGitIndex(cwd);
@@ -241,8 +241,7 @@ test.skipIf(process.platform === "win32")(
             expect(JSON.stringify(input.sourceContext)).not.toMatch(
                 /IGNORED_BYTES|EXCLUDED_BYTES|GENERATED_BYTES/u,
             );
-        });
-    },
+        }),
 );
 
 test("unmerged and deleted index entries remain unavailable without retrieving conflict blobs", () => {

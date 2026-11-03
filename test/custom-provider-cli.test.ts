@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Fetch } from "@/src/adapters/providers/options.ts";
@@ -104,6 +104,7 @@ const captureFetch = (
 
 type CliReviewOverrides = {
     configuration?: UserConfiguration;
+    assertExclusionOverrideUnchanged?: () => void;
     environment?: NodeJS.ProcessEnv;
     args?: readonly string[];
 };
@@ -113,6 +114,7 @@ const runCliReview = (
     fetch: Fetch,
     {
         configuration,
+        assertExclusionOverrideUnchanged,
         environment = {},
         args = ["--staged", "--cwd", cwd],
     }: CliReviewOverrides = {},
@@ -124,6 +126,11 @@ const runCliReview = (
         environment,
         output,
         loadUserConfiguration: async () => configuration,
+        ...(assertExclusionOverrideUnchanged === undefined
+            ? {}
+            : {
+                  assertExclusionOverrideUnchanged,
+              }),
     });
 };
 
@@ -162,6 +169,122 @@ test("CLI sends a custom provider request with its declared URL, model, and head
         "vendor-model-v1",
     );
 });
+
+test.serial(
+    "user empty exclusions override repository exclusions in CLI certificates",
+    async () => {
+        const transport = captureFetch();
+        const temporaryDirectory = await mkdtemp(
+            join("/tmp", "noulint-user-exclusions-"),
+        );
+        const certificatePath = join(temporaryDirectory, "certificate.json");
+        try {
+            const outcome = await preparedRepository((cwd) => {
+                mkdirSync(join(cwd, ".noulint"), { recursive: true });
+                writeFileSync(
+                    join(cwd, ".noulint", "config.toml"),
+                    'exclude = ["src/"]\n',
+                );
+                runGit(cwd, ["add", ".noulint/config.toml"]);
+                return runCliReview(cwd, transport.fetch, {
+                    configuration: customConfiguration({ exclude: [] }),
+                    assertExclusionOverrideUnchanged: () => {},
+                    environment: {
+                        TEAM_API_KEY: API_KEY,
+                        TEAM_TENANT_HEADER: TENANT_VALUE,
+                    },
+                    args: [
+                        "--staged",
+                        "--cwd",
+                        cwd,
+                        "--certificate",
+                        certificatePath,
+                    ],
+                });
+            });
+            expect(outcome).toEqual({ status: "PASS", exitCode: 0 });
+            const bundle = JSON.parse(
+                await readFile(certificatePath, "utf8"),
+            ) as {
+                certificates: MeceCertificate[];
+            };
+            const certificate = bundle.certificates[0];
+            if (certificate === undefined)
+                throw new Error("Expected certificate.");
+            expect(
+                certificate.snapshotManifest.exclusions.some(({ path }) =>
+                    path.startsWith("src/"),
+                ),
+            ).toBe(false);
+            expect(
+                certificate.snapshotManifest.snapshot?.exclusionConfig,
+            ).toMatchObject({ source: "user", exclude: [] });
+        } finally {
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
+    },
+);
+
+test.serial(
+    "CLI refuses certificate publication when user exclusions change during evaluation",
+    async () => {
+        const temporaryDirectory = await mkdtemp(
+            join("/tmp", "noulint-user-exclusions-change-"),
+        );
+        const certificatePath = join(temporaryDirectory, "certificate.json");
+        let changed = false;
+        const transport = captureFetch({
+            responseFor: (_index, body) => {
+                changed = true;
+                const request = JSON.parse(body) as {
+                    model: string;
+                    questions: Record<string, NoulQuestion>;
+                };
+                return Response.json({
+                    model: request.model,
+                    answers: Object.fromEntries(
+                        Object.keys(request.questions).map((id) => [
+                            id,
+                            { type: "noul", noul: 0.1 },
+                        ]),
+                    ),
+                    usage: { input_tokens: 7, output_tokens: 3 },
+                });
+            },
+        });
+        try {
+            const outcome = await preparedRepository((cwd) =>
+                runCliReview(cwd, transport.fetch, {
+                    configuration: customConfiguration({
+                        exclude: ["vendor/"],
+                    }),
+                    environment: {
+                        TEAM_API_KEY: API_KEY,
+                        TEAM_TENANT_HEADER: TENANT_VALUE,
+                    },
+                    args: [
+                        "--staged",
+                        "--cwd",
+                        cwd,
+                        "--certificate",
+                        certificatePath,
+                    ],
+                    assertExclusionOverrideUnchanged: () => {
+                        if (changed)
+                            throw new Error(
+                                "User exclusion configuration changed during the audit.",
+                            );
+                    },
+                }),
+            );
+            expect(outcome.status).toBe("ERROR");
+            expect(changed).toBe(true);
+            expect(await Bun.file(certificatePath).exists()).toBe(false);
+        } finally {
+            await rm(temporaryDirectory, { recursive: true, force: true });
+        }
+    },
+);
 
 test.serial(
     "CLI certificate records custom provenance and excludes credential and header values",
@@ -424,23 +547,24 @@ test("CLI ignores a repository config.toml when no user configuration is loaded"
     );
 });
 
-test("CLI keeps .noulint.json strict when the config enters the staged snapshot", async () => {
+test("CLI keeps repository TOML strict when the config enters the staged snapshot", async () => {
     const transport = captureFetch({ reportedModel: "jev-1.13.0" });
     const invalidStrictConfig = await withTemporaryRepository(async (cwd) => {
+        mkdirSync(join(cwd, ".noulint"));
         writeFileSync(
-            join(cwd, ".noulint.json"),
-            JSON.stringify({ model_provider: "team-api" }),
+            join(cwd, ".noulint/config.toml"),
+            'model_provider = "team-api"',
         );
         prepareReviewSource(cwd, "staged");
-        runGit(cwd, ["add", ".noulint.json"]);
+        runGit(cwd, ["add", ".noulint/config.toml"]);
         return runCliReview(cwd, transport.fetch, {
             environment: { TYPESAFE_API_KEY: "typesafe-fallback-fixture" },
         });
     });
     if (invalidStrictConfig.status !== "ERROR")
-        throw new Error("Expected strict .noulint.json validation to fail.");
+        throw new Error("Expected strict repository TOML validation to fail.");
     expect(invalidStrictConfig.status).toBe("ERROR");
-    expect(invalidStrictConfig.message).toContain(".noulint.json");
+    expect(invalidStrictConfig.message).toContain(".noulint/config.toml");
     expect(transport.requests).toHaveLength(0);
 });
 

@@ -206,7 +206,7 @@ APIはHTTP 200で、次のようなJSONを返す必要があります。
 | `typesafe` | `jev` |
 | `cloudflare` | `clef`または`clef-flash` |
 
-カスタムIDは、小文字英字で始まり、小文字英字・数字・`_`・`-`を使う64文字以内の名前です。`typesafe`と`cloudflare`は予約IDです。`model_providers`に定義するとエラーになります。設定ファイルは上記のユーザー設定パスからのみ読み込みます。`.noulint.json`やリポジトリ内のファイルからプロバイダー定義や選択を読み込むことはありません。
+カスタムIDは、小文字英字で始まり、小文字英字・数字・`_`・`-`を使う64文字以内の名前です。`typesafe`と`cloudflare`は予約IDです。`model_providers`に定義するとエラーになります。providerの定義と選択は上記のユーザー設定だけから読み込みます。リポジトリ内の設定はproviderの定義や選択に使いません。
 
 設定ファイルがある場合の環境変数の扱いは、次のとおりです。
 
@@ -349,21 +349,16 @@ noulint --staged
 
 どのモードでも、現在の作業ツリーのGit無視ルールを使います。ステージ済みの内容をレビューする場合も同じです。サブディレクトリの`.gitignore`、否定パターン、`.git/info/exclude`、設定済みのグローバル除外ルールは、Git本来の仕様に従います。
 
-Git rootに`.noulint.json`を置くと、リポジトリ内のpathを追加で除外できます。
+Git rootの`.noulint/config.toml`に書くと、リポジトリ内のpathを追加で除外できます。
 
-```json
-{
-    "exclude": [
-        "eval/prompt-quality/",
-        "generated/example.ts"
-    ]
-}
+```toml
+exclude = ["eval/prompt-quality/", "generated/example.ts"]
 ```
 
 
-設定は`exclude`配列だけを持つ厳密なJSONです。不正なJSON、重複キー、未知の項目、不正なpath型、空path、絶対path、`.`または`..`のpath要素、制御文字、`*`、`?`、先頭の`!`、backslash、除外path上のsymlinkがあれば、requestを送る前にエラーにします。設定file自体のsymlinkも拒否します。staged modeではindex entryだけでpathの安全性を検査し、作業ツリーのsymlink状態は参照しません。
+設定は`exclude`配列だけを持つ厳密なTOMLです。不正なTOML、未知の項目、不正なpath型、空path、絶対path、`.`または`..`のpath要素、制御文字、`*`、`?`、先頭の`!`、backslash、除外path上のsymlinkがあれば、requestを送る前にエラーにします。設定file自体のsymlinkも拒否します。staged modeではindex entryだけでpathの安全性を検査し、作業ツリーのsymlink状態は参照しません。ユーザー設定`~/.config/noulint/config.toml`にもrootの`exclude`配列を指定できます。CLIではユーザー設定に`exclude`があれば、空配列を含めてリポジトリ設定より優先します。library APIはユーザー設定を自動読込しません。
 
-`diff`、`working-tree`、`project`は作業ツリーの設定を読みます。`--staged`はGit index内の設定だけを読みます。indexに`.noulint.json`がなければ、設定による除外は適用しません。Git ignoreの判定は、どのmodeでも作業ツリーから行います。設定fileがなければ従来どおりの動作と出力を保ちます。
+`diff`、`working-tree`、`project`は作業ツリーの`.noulint/config.toml`を読みます。`--staged`はGit index内の設定だけを読みます。indexに設定fileがなければ、リポジトリ設定による除外は適用しません。Git ignoreの判定は、どのmodeでも作業ツリーから行います。既存の`.noulint.json`は無視されます。更新前に設定内容を移行しないと、従来の除外pathが監査・送信対象になる可能性があります。
 
 無視対象のパスは、差分テキストと補足用ソースコードの両方から除外します。差分から除外するパスがある場合は、類似度の比較でその内容を読まないよう、名前変更やコピーの検出を無効にします。このため、除外されていないファイルの名前変更も、削除と追加として表示される場合があります。UTF-8以外のファイルパスを検出した場合は、無視ルールを正しく判定できないため、エラーを返して処理を中止します。
 
@@ -391,6 +386,8 @@ bun --no-env-file scripts/verify-certificate.ts "/tmp/noulint-project-audit.json
 ```
 
 この検証では、bundleとcertificateのhashを再計算し、すべてのsource fileを読み直します。監査coreを呼ばずに、chunk hash、byte被覆、requestとpartitionの対応、evaluationの組、集約を確認します。`--replan`は現在のtreeからplanを作り直し、同じplan hashになることも確認します。certificateが一致するsource treeは1つだけです。監査結果を記録するdocumentation変更を含め、その後の変更はpath付きで報告されます。監査結果は、監査したcommitの後の別の変更で記録してください。
+
+再計画では、リポジトリ設定に加えて現在のCLIユーザー設定の除外を使います。旧`.noulint.json`またはlibrary APIで明示した除外を使ったcertificateは再計画をskipします。整合性の検証は再計画なしで行えます。
 
 監査が未完了ならcertificateを公開しません。certificateにはsourceとplanのhash、監査義務、元のcontext plan、partition plan、評価、集約、usage、provider readinessを記録します。partition planには各chunkのbyte範囲・行範囲・content hashを載せ、sourceごとの被覆を証明します。検出したimport依存と、詳細質問ごとの候補を含むpartitionも記録します。各requestには、partition、state hash、検証済み回答のhashを記録します。集約結果には、最大値を出したpartitionを記録します。source本文は含みません。stage済みfileを既存fileへ上書きせずlinkし、その直後にsource snapshotを再検証します。再検証に失敗した場合は、destinationのdeviceとinodeがstage済みfileと一致するときだけrollbackします。別プロセスによる置換先は削除せず、rollback errorを報告します。再検証までartifactが一時的に見えることがあり、identity確認からunlinkまでの競合やrollback失敗によってartifactが残る可能性があります。公開後に一時fileのcleanupが失敗した場合はcertificateを維持して警告します。強いatomic publication保証はありません。
 
@@ -496,7 +493,7 @@ Gitの無視ルールまたは`.noulint.json`に一致するパスは、ソー�
 - `.env`などの環境設定ファイル、認証情報、秘密鍵、キーストア、シークレットのファイル。
 - よく使われるロックファイル、生成物のディレクトリ、ミニファイ済みのファイル、バイナリファイル。
 
-diffまたはステージ済み変更に、Git ignoreまたは`.noulint.json`で除外されていない機密pathが含まれる場合は、diff本文を収集・送信する前にERRORにします。機密pathを黙ってdiffから取り除きません。
+diffまたはステージ済み変更に、Git ignoreまたはTOML設定で除外されていない機密pathが含まれる場合は、diff本文を収集・送信する前にERRORにします。機密pathを黙ってdiffから取り除きません。
 
 作業ツリー内のシンボリックリンクはたどりません。必須sourceが読取不能または未対応で利用できない場合、その監査義務を完了できません。ステージ済みsourceはindexから読み取るため、シンボリックリンクの参照先を示す文字列を含む場合があります。リンク先のファイルは読み取りません。完全なcontextを使うレビューでは、外部diff・textconv変換を無効にし、収集byteをUTF-8として厳密にdecodeします。
 
@@ -506,7 +503,7 @@ complete-contextのworking tree収集では、機密・生成物のpathを除い
 
 無視ルールだけではシークレット検出の代わりになりません。送信前に`git diff`または`git diff --cached`を確認し、レビュー対象となるソースファイルに認証情報を置かないでください。
 
-`--details`の追加評価でも同じ送信先、モデル、APIキーを使います。各requestでレビュー対象全体のsource contextを送り、質問には候補のパス・行範囲・コードを含めます。Git ignoreまたは`.noulint.json`で除外されていない機密pathがdiffにあれば、通常評価と同じく本文収集前にERRORにします。追加送信の可否と費用も実行前に確認してください。
+`--details`の追加評価でも同じ送信先、モデル、APIキーを使います。各requestでレビュー対象全体のsource contextを送り、質問には候補のパス・行範囲・コードを含めます。Git ignoreまたはTOML設定で除外されていない機密pathがdiffにあれば、通常評価と同じく本文収集前にERRORにします。追加送信の可否と費用も実行前に確認してください。
 
 詳細出力にはコード本文、APIキー、リクエストの`state`を含めません。ただし、パスと行範囲は表示するため、CIログの公開範囲に注意してください。特殊文字を含むパスはエスケープします。
 

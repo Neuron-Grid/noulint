@@ -1,5 +1,6 @@
 import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import { collectReviewInput } from "@/src/adapters/source.ts";
+import { readUserConfiguration } from "@/src/adapters/user-config.ts";
 import { DEFAULT_AUDIT_RULE_IDS } from "@/src/audit/audit-rules.ts";
 import type { MeceCertificate } from "@/src/audit/mece.ts";
 import { createMecePlan, verifyMeceCertificate } from "@/src/audit/mece.ts";
@@ -42,18 +43,34 @@ const bindingForReplan = (
 };
 
 /** Rebuilds a default project audit plan from the current tree and compares it with the certificate. */
-export const replanCertificate = (
+export const replanCertificate = async (
     root: string,
     certificate: MeceCertificate,
-): ReplanOutcome => {
+    loadUserConfiguration: typeof readUserConfiguration = readUserConfiguration,
+): Promise<ReplanOutcome> => {
     const planId = certificate.planId;
     const evidence = certificate.evaluations[0]?.evidence;
     if (!isDefaultProjectAudit(certificate) || evidence === undefined)
         return { planId, status: "skipped" };
+    const savedExclusionConfig =
+        certificate.snapshotManifest.snapshot?.exclusionConfig;
+    if (savedExclusionConfig?.path === ".noulint.json")
+        return { planId, status: "skipped" };
+    if (savedExclusionConfig?.source === "explicit")
+        return { planId, status: "skipped" };
     const binding = bindingForReplan(certificate, evidence);
     if (binding === undefined) return { planId, status: "not-reproduced" };
+    const userConfiguration = await loadUserConfiguration();
     const plan = createMecePlan(
-        collectReviewInput(root, "project", { completeContext: true }),
+        collectReviewInput(root, "project", {
+            completeContext: true,
+            ...(userConfiguration?.exclude === undefined
+                ? {}
+                : {
+                      exclusionOverride: userConfiguration.exclude,
+                      exclusionOrigin: "user" as const,
+                  }),
+        }),
         binding,
         {
             experimentalOptIn:
@@ -72,7 +89,7 @@ export const replanCertificate = (
 };
 
 const SUMMARIES = {
-    skipped: "skipped (not a default project audit)",
+    skipped: "skipped (not reproducible from current configuration)",
     reproduced: "planHash reproduced",
     "not-reproduced": "planHash not reproduced",
 } as const satisfies Record<ReplanOutcome["status"], string>;

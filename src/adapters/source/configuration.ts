@@ -12,13 +12,12 @@ import type {
     ReviewSourceName,
 } from "@/src/audit/input.ts";
 import { hashSnapshotValue } from "@/src/audit/snapshot.ts";
-import { parseStrictJson } from "@/src/audit/strict-json.ts";
 import { exactKeys } from "@/src/audit/system-one/json-shape.ts";
 
-const CONFIG_PATH = ".noulint.json";
+const CONFIG_PATH = ".noulint/config.toml";
 
 const invalidConfiguration = (reason: string) =>
-    new Error(`Invalid .noulint.json: ${reason}. No source was sent.`);
+    new Error(`Invalid ${CONFIG_PATH}: ${reason}. No source was sent.`);
 
 const isMissing = (error: unknown) =>
     error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -102,15 +101,16 @@ const parseExclusionPaths = (content: Buffer) => {
     } catch {
         throw invalidConfiguration("configuration is not valid UTF-8");
     }
-    const parsed = parseStrictJson(text);
-    if (!parsed.ok) throw invalidConfiguration(parsed.reason);
-    if (
-        !exactKeys(parsed.value, ["exclude"]) ||
-        !Array.isArray(parsed.value["exclude"])
-    ) {
+    let parsed: unknown;
+    try {
+        parsed = Bun.TOML.parse(text);
+    } catch {
+        throw invalidConfiguration("TOML syntax is invalid");
+    }
+    if (!exactKeys(parsed, ["exclude"]) || !Array.isArray(parsed["exclude"])) {
         throw invalidConfiguration("expected only an exclude array");
     }
-    return parsed.value["exclude"].map((value: unknown, position: number) => {
+    return parsed["exclude"].map((value: unknown, position: number) => {
         if (!isConfiguredExclusionPath(value)) {
             throw invalidConfiguration(
                 `exclude entry ${position} is not a literal root-relative path`,
@@ -120,13 +120,60 @@ const parseExclusionPaths = (content: Buffer) => {
     });
 };
 
+const configuredOverride = (options: {
+    root: string;
+    source: ReviewSourceName;
+    index: GitIndexSnapshot | undefined;
+    exclude: readonly string[];
+    origin: "user" | "explicit";
+}) => {
+    const { root, source, index, exclude, origin } = options;
+    for (const path of exclude) {
+        if (!isConfiguredExclusionPath(path))
+            throw invalidConfiguration(
+                "an exclusion is not a literal root-relative path",
+            );
+        if (source === "staged" && index !== undefined)
+            assertSafeIndexPath(path, index);
+        else assertSafeWorkingTreePath(path, root);
+    }
+    return {
+        configuration: {
+            source: origin,
+            exclude,
+            contentHash: hashSnapshotValue(
+                Buffer.from(JSON.stringify(exclude)),
+            ),
+        } satisfies ReviewExclusionConfig,
+        file: undefined,
+    };
+};
+
 /** Reads policy afresh; only unchanged content reuses this collection's validated paths. */
-export const readExclusionConfiguration = (
-    root: string,
-    source: ReviewSourceName,
-    index: GitIndexSnapshot | undefined,
-    previous?: ReviewExclusionConfig,
-) => {
+export const readExclusionConfiguration = (options: {
+    root: string;
+    source: ReviewSourceName;
+    index: GitIndexSnapshot | undefined;
+    previous?: ReviewExclusionConfig;
+    override?: readonly string[];
+    origin?: "user" | "explicit";
+}) => {
+    const {
+        root,
+        source,
+        index,
+        previous,
+        override,
+        origin = "explicit",
+    } = options;
+    if (override !== undefined)
+        return configuredOverride({
+            root,
+            source,
+            index,
+            exclude: override,
+            origin,
+        });
     const read = readConfigurationFile(root, source, index);
     if (read === undefined) return undefined;
     if (read.kind !== "content" || read.identity === undefined) {
@@ -145,6 +192,7 @@ export const readExclusionConfiguration = (
         else assertSafeWorkingTreePath(path, root);
     }
     const configuration = {
+        source: "repository" as const,
         path: CONFIG_PATH,
         exclude,
         contentHash,

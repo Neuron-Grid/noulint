@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { openCollectionPass } from "@/src/adapters/source/collection-pass.ts";
@@ -17,20 +18,21 @@ const createBatch = async (root: string) => {
         await Bun.write(join(root, path), content);
         runGit(root, ["add", path]);
     }
-    await Bun.write(join(root, ".noulint.json"), '{"exclude":[]}\n');
-    const pass = openCollectionPass(
+    await mkdir(join(root, ".noulint"));
+    await Bun.write(join(root, ".noulint/config.toml"), "exclude = []\n");
+    const pass = openCollectionPass({
         root,
-        "project",
-        sourceStrategies.project,
-        true,
-    );
+        source: "project",
+        strategy: sourceStrategies.project,
+        completeContext: true,
+    });
     return {
         request: {
             root,
             source: "project",
             options: { completeContext: true },
         },
-        paths: [".noulint.json", ...contents.keys()].sort(),
+        paths: [".noulint/config.toml", ...contents.keys()].sort(),
         pathStates: pass.pathStates,
         configuration: pass.configuration,
     } satisfies SourceFileBatch;
@@ -48,7 +50,7 @@ test("reads selected files once and closes descriptors after a read error", asyn
         const result = results[0];
         if (result === undefined) throw new Error("Worker result is missing.");
         expect(result.sourceContext.map(({ path }) => path)).toEqual([
-            ".noulint.json",
+            ".noulint/config.toml",
             "second.ts",
             "tracked.ts",
         ]);

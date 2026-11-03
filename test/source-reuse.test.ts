@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { collectReviewInput } from "@/src/adapters/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
-const configuration = '{"exclude":[]}\n';
+const configuration = "exclude = []\n";
 
 test("complete collection reads config twice for stability and parses unchanged bytes once", () => {
     withTemporaryRepository((cwd) => {
-        fs.writeFileSync(join(cwd, ".noulint.json"), configuration);
+        fs.mkdirSync(join(cwd, ".noulint"));
+        fs.writeFileSync(join(cwd, ".noulint/config.toml"), configuration);
         const reads = spyOn(fs, "readFileSync");
         const parses = spyOn(JSON, "parse");
         try {
@@ -18,7 +19,7 @@ test("complete collection reads config twice for stability and parses unchanged 
             });
             expect(input.sourceContext).toEqual([
                 {
-                    path: ".noulint.json",
+                    path: ".noulint/config.toml",
                     content: configuration,
                     truncated: false,
                 },
@@ -34,7 +35,7 @@ test("complete collection reads config twice for stability and parses unchanged 
             ).toHaveLength(3);
             expect(
                 parses.mock.calls.filter(([text]) => text === '"exclude"'),
-            ).toHaveLength(1);
+            ).toHaveLength(0);
         } finally {
             reads.mockRestore();
             parses.mockRestore();
@@ -44,25 +45,30 @@ test("complete collection reads config twice for stability and parses unchanged 
 
 test("config reuse is confined to one collection and staged content stays separate", () => {
     withTemporaryRepository((cwd) => {
-        fs.writeFileSync(join(cwd, ".noulint.json"), configuration);
-        runGit(cwd, ["add", ".noulint.json"]);
+        fs.mkdirSync(join(cwd, ".noulint"));
+        fs.writeFileSync(join(cwd, ".noulint/config.toml"), configuration);
+        runGit(cwd, ["add", ".noulint/config.toml"]);
         const first = collectReviewInput(cwd, "project", {
             completeContext: true,
         });
-        const updated = '{"exclude":["tracked.ts"]}\n';
-        fs.writeFileSync(join(cwd, ".noulint.json"), updated);
+        const updated = 'exclude = ["tracked.ts"]\n';
+        fs.writeFileSync(join(cwd, ".noulint/config.toml"), updated);
         const current = collectReviewInput(cwd, "project", {
             completeContext: true,
         });
         const staged = collectReviewInput(cwd, "staged", {
             completeContext: true,
         });
-        expect(first.reviewablePaths).toEqual([".noulint.json", "tracked.ts"]);
-        expect(current.reviewablePaths).toEqual([".noulint.json"]);
+        expect(first.reviewablePaths).toEqual([
+            ".noulint/config.toml",
+            "tracked.ts",
+        ]);
+        expect(current.reviewablePaths).toEqual([".noulint/config.toml"]);
         expect(current.sourceContext[0]?.content).toBe(updated);
         expect(
-            staged.sourceContext.find(({ path }) => path === ".noulint.json")
-                ?.content,
+            staged.sourceContext.find(
+                ({ path }) => path === ".noulint/config.toml",
+            )?.content,
         ).toBe(configuration);
         expect(staged.snapshot?.exclusionConfig?.exclude).toEqual([]);
     });
@@ -72,7 +78,8 @@ test.each(["changed", "restored", "unreadable", "malformed"])(
     "config reuse rejects a %s configuration during collection",
     (change) => {
         withTemporaryRepository((cwd) => {
-            const path = join(cwd, ".noulint.json");
+            fs.mkdirSync(join(cwd, ".noulint"));
+            const path = join(cwd, ".noulint/config.toml");
             fs.writeFileSync(path, configuration);
             const open = fs.openSync;
             const opens = spyOn(fs, "openSync").mockImplementation(
@@ -91,13 +98,13 @@ test.each(["changed", "restored", "unreadable", "malformed"])(
                         case "malformed":
                             fs.writeFileSync(
                                 path,
-                                '{"exclude":[],"exclude":[]}\n',
+                                "exclude = []\nexclude = []\n",
                             );
                             break;
                         case "restored":
                             fs.writeFileSync(
                                 path,
-                                '{"exclude":["tracked.ts"]}\n',
+                                'exclude = ["tracked.ts"]\n',
                             );
                             fs.writeFileSync(path, configuration);
                             // Keep the ABA observable on filesystems with coarse timestamps.
@@ -106,7 +113,7 @@ test.each(["changed", "restored", "unreadable", "malformed"])(
                         default:
                             fs.writeFileSync(
                                 path,
-                                '{"exclude":["tracked.ts"]}\n',
+                                'exclude = ["tracked.ts"]\n',
                             );
                     }
                     return descriptor;
@@ -118,7 +125,7 @@ test.each(["changed", "restored", "unreadable", "malformed"])(
                         completeContext: true,
                     }),
                 ).toThrow(
-                    /Source changed while the review snapshot|Invalid \.noulint\.json/u,
+                    /Source changed while the review snapshot|Invalid \.noulint\/config\.toml/u,
                 );
             } finally {
                 opens.mockRestore();

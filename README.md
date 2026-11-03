@@ -181,7 +181,7 @@ The root `model_provider` may select `typesafe`, `cloudflare`, or a custom ID. S
 | `typesafe` | `jev` |
 | `cloudflare` | `clef` or `clef-flash` |
 
-Custom provider and model IDs must start with a lowercase letter and contain only lowercase letters, digits, `_`, or `-`, up to 64 characters. The reserved IDs `typesafe` and `cloudflare` cannot be defined in `model_providers`. A user config is read only from the path above; project `.noulint.json` files and repository-local config files do not select providers.
+Custom provider and model IDs must start with a lowercase letter and contain only lowercase letters, digits, `_`, or `-`, up to 64 characters. The reserved IDs `typesafe` and `cloudflare` cannot be defined in `model_providers`. A user config is read only from the path above; repository-local config files do not select providers.
 
 When the user config exists, environment variables follow these rules:
 
@@ -301,22 +301,17 @@ noulint --staged
 
 All review modes use the current working tree's Git ignore rules, even when reviewing staged contents. Nested `.gitignore` files, negation rules, `.git/info/exclude`, and configured global excludes follow Git's own semantics. Ignored paths are excluded from both diff text and supplementary source context. When ignored paths must be excluded from a diff, rename/copy detection is disabled to avoid reading them as similarity sources; an allowed rename can appear as a deletion and an addition. Non-UTF-8 file paths cause an error rather than an unreliable ignore match.
 
-You can also exclude repository paths with a `.noulint.json` file at the Git root:
+You can exclude repository paths with `.noulint/config.toml` at the Git root:
 
-```json
-{
-    "exclude": [
-        "eval/prompt-quality/",
-        "generated/example.ts"
-    ]
-}
+```toml
+exclude = ["eval/prompt-quality/", "generated/example.ts"]
 ```
 
-Paths are normalized, repository-relative literals using `/`. A file path matches that file; a path ending in `/` matches every path below that directory. `*`, `?`, a leading `!`, and backslashes are rejected; `[]` are literal characters. Git ignore exclusions take precedence. Configured paths are removed from diff text and source context before their contents are collected, then recorded in the report with their reason and configuration pointer, and in local certificate evidence. The separate exclusion list is not sent to the provider.
+Paths are normalized, repository-relative literals using `/`. A file path matches that file; a path ending in `/` matches every path below that directory. `*`, `?`, a leading `!`, and backslashes are rejected; `[]` are literal characters. Git ignore exclusions take precedence. Configured paths are removed from diff text and source context before their contents are collected, then recorded in the report and local certificate evidence. The separate exclusion list is not sent to the provider. A user's `~/.config/noulint/config.toml` may also contain a root `exclude` array; when present, it takes precedence over the repository list, including when empty. This user policy is loaded by the CLI only.
 
-The file must contain strict JSON with only the `exclude` array. Invalid JSON, duplicate keys, unknown fields, invalid path types, empty paths, absolute paths, `.` or `..` path segments, control characters, `*`, `?`, a leading `!`, backslashes, and symlinks in an exclusion path cause an error before any request. The configuration file itself cannot be a symlink. In staged mode, path safety is checked using index entries only.
+The repository TOML file must contain only the `exclude` array. Invalid TOML, unknown fields, invalid path types, empty paths, absolute paths, `.` or `..` path segments, control characters, `*`, `?`, a leading `!`, backslashes, and symlinks in an exclusion path cause an error before any request. The configuration file itself cannot be a symlink. In staged mode, path safety is checked using index entries only. Existing `.noulint.json` files are ignored; move their entries before upgrading or those paths may be audited and sent to the provider.
 
-`diff`, `working-tree`, and `project` read this file from the working tree. `--staged` reads the configuration from the Git index only; if the index has no `.noulint.json`, it applies no configured exclusions. Git ignore rules still come from the working tree in every mode. If no configuration file is present, behavior and output remain unchanged.
+`diff`, `working-tree`, and `project` read the repository file from the working tree. `--staged` reads it from the Git index only; if the index has no `.noulint/config.toml`, it applies no repository exclusions. Git ignore rules still come from the working tree in every mode. If neither configuration defines exclusions, no configured exclusions apply.
 
 Select another repository:
 
@@ -340,6 +335,8 @@ bun --no-env-file scripts/verify-certificate.ts "/tmp/noulint-project-audit.json
 ```
 
 The check recomputes the bundle and certificate hashes and re-reads every source file. It verifies chunk hashes, byte coverage, request and partition bindings, evaluation pairs, and the aggregation, without calling the audit core. `--replan` also rebuilds the plan from the current tree and requires the same plan hash. A certificate matches exactly one source tree. Any later change, including a documentation change that records the audit, is reported by path. Record audit results in a separate change after the audited commit.
+
+Replanning uses the current CLI user exclusion settings as well as the repository configuration. It skips certificates that used the legacy `.noulint.json` or an explicit library exclusion override; their integrity can still be verified without replanning.
 
 An incomplete audit does not publish a certificate. A certificate records source and plan hashes, obligations, the original context plans, partition plans, evaluations, aggregation, usage, and provider readiness. Partition plans list each chunk's byte range, line range, and content hash, and prove per-source coverage. They also list detected import dependencies and, for detail questions, the partitions that hold each candidate. Each request records its partition, state hash, and a hash of its validated answers. Each aggregated result names the partitions that produced its maximum. A certificate does not contain source file contents. Noulint links the staged file without overwriting an existing destination, then revalidates the source snapshot. If that check fails, it rolls back only when the destination still has the staged file's device and inode. It leaves a competing replacement untouched and reports rollback errors. The certificate can be briefly visible before revalidation; the identity-check-to-unlink interval can race, and rollback can fail and leave the artifact. If publication succeeds but temporary-file cleanup fails, Noulint keeps the certificate and reports a warning. This is not an atomic publication guarantee.
 
@@ -438,13 +435,13 @@ Reviews send the review target and related code to the selected provider: TypeSa
 
 The diff and source code leave the local machine and are processed by the configured API. Setting `NOULINT_API_URL` changes where the code and its configured API key are sent. Project reviews can produce substantially larger requests. Confirm that this is permitted for the repository before running Noulint.
 
-Paths matched by Git ignore rules or `.noulint.json` are excluded before source contents or diff text are collected. Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from project and supplementary source context. A sensitive path in a diff or staged change causes an error before diff contents are collected or sent if Git ignore and configured exclusions do not match; Noulint does not silently remove the path. Common lockfiles, generated directories, minified files, and binary files are recorded as exclusions in the local audit snapshot. Exclusions are not sent as a separate provider payload. A required source that is unavailable prevents that obligation from completing. Working-tree symlinks are not followed. Staged context reads index entries, which can include a symlink's link text without following it. Complete-context reviews disable external diff and textconv transformations and strictly decode collected bytes as UTF-8.
+Paths matched by Git ignore rules or configured TOML exclusions are applied before source contents or diff text are collected. Paths named like `.env`, credentials, private keys, keystores, and secret files are excluded from project and supplementary source context. A sensitive path in a diff or staged change causes an error before diff contents are collected or sent if Git ignore and configured exclusions do not match; Noulint does not silently remove the path. Common lockfiles, generated directories, minified files, and binary files are recorded as exclusions in the local audit snapshot. Exclusions are not sent as a separate provider payload. A required source that is unavailable prevents that obligation from completing. Working-tree symlinks are not followed. Staged context reads index entries, which can include a symlink's link text without following it. Complete-context reviews disable external diff and textconv transformations and strictly decode collected bytes as UTF-8.
 
 Complete working-tree snapshot collection chooses its Worker count from the selected regular-file count and total captured size, capped by the available CPU count. Inputs below 1,024 files stay sequential. Larger file sets use more Workers; an average file size of at least 64 KiB limits the pool to four Workers. Only Workers with a batch to process are started. Each batch holds at most 64 files and targets 4 MiB of captured input; larger individual files run alone. Workers use the same no-follow reader and identity checks, decode UTF-8, and hash content. Results retain source order, and the closing snapshot pass runs after every worker has exited. Smaller inputs and staged blob collection use the sequential path. The synchronous collection APIs remain synchronous. Certificate publication keeps its synchronous checks before and after linking.
 
-Filename-based sensitive/generated exclusions apply to collected source context. For diff and staged reviews, a changed path classified as sensitive fails before diff content is collected unless Git ignore or `.noulint.json` excludes it. Git-ignored paths are excluded from diff and source collection, including when tracked. These checks use path rules; they do not scan arbitrary file contents for secrets. Credentials in otherwise reviewable files or diff text can still be sent, so inspect `git diff` or `git diff --cached` before running Noulint.
+Filename-based sensitive/generated exclusions apply to collected source context. For diff and staged reviews, a changed path classified as sensitive fails before diff content is collected unless Git ignore or TOML exclusions exclude it. Git-ignored paths are excluded from diff and source collection, including when tracked. These checks use path rules; they do not scan arbitrary file contents for secrets. Credentials in otherwise reviewable files or diff text can still be sent, so inspect `git diff` or `git diff --cached` before running Noulint.
 
-`--details` uses the same endpoint, model, and API key for additional evaluations. Each request uses the complete planned review context. Questions include candidate paths, line ranges, and code. A sensitive changed path not excluded by Git ignore or `.noulint.json` still fails before diff content is collected. Confirm permission for these extra transmissions and their cost before running details.
+`--details` uses the same endpoint, model, and API key for additional evaluations. Each request uses the complete planned review context. Questions include candidate paths, line ranges, and code. A sensitive changed path not excluded by Git ignore or TOML exclusions still fails before diff content is collected. Confirm permission for these extra transmissions and their cost before running details.
 
 Detail output excludes source code, API keys, and request `state`. It does print file paths and line ranges, so check who can read your CI logs. Special characters in paths are escaped.
 

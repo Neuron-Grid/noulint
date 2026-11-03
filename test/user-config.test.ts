@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readUserConfiguration } from "@/src/adapters/user-config.ts";
+import {
+    assertUserExclusionsUnchanged,
+    readUserConfiguration,
+} from "@/src/adapters/user-config.ts";
 import {
     parseUserConfiguration,
     resolveCustomProviderCredentials,
@@ -358,5 +361,36 @@ test("rejects TOML date values where tables are required", () => {
     ];
     for (const source of invalidTomlTables) {
         expect(() => parseUserConfiguration(Bun.TOML.parse(source))).toThrow();
+    }
+});
+
+test("rechecks added, removed, and changed user exclusion policies", async () => {
+    const home = join(tmpdir(), `noulint-${randomUUID()}`);
+    const directory = join(home, ".config", "noulint");
+    const path = join(directory, "config.toml");
+    const write = (exclude: string | undefined) =>
+        writeFile(
+            path,
+            `version = 1\nmodel_provider = "typesafe"\nmodel = "jev"\n${exclude ?? ""}`,
+        );
+    try {
+        await mkdir(directory, { recursive: true });
+        assertUserExclusionsUnchanged(undefined, home);
+        await write('exclude = ["src/"]\n');
+        expect(() => assertUserExclusionsUnchanged(undefined, home)).toThrow(
+            "User exclusion configuration changed",
+        );
+        assertUserExclusionsUnchanged(["src/"], home);
+        await write("exclude = []\n");
+        expect(() => assertUserExclusionsUnchanged(["src/"], home)).toThrow(
+            "User exclusion configuration changed",
+        );
+        expect(() => assertUserExclusionsUnchanged([], home)).not.toThrow();
+        await rm(path);
+        expect(() => assertUserExclusionsUnchanged([], home)).toThrow(
+            "User configuration changed",
+        );
+    } finally {
+        await rm(home, { recursive: true, force: true });
     }
 });

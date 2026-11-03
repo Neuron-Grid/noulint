@@ -97,7 +97,7 @@ export const inventoryFor = (
                   {
                       path,
                       reason: "configured" as const,
-                      detail: `.noulint.json#/exclude/${position}`,
+                      detail: `${exclusionConfig.source === "repository" ? ".noulint/config.toml" : exclusionConfig.source === "user" ? "user config.toml" : "explicit exclusion"}#/exclude/${position}`,
                   },
               ];
     });

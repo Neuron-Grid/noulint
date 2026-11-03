@@ -164,11 +164,11 @@ const batchesFor = (
                 const state = stateByPath.get(path);
                 return state === undefined ? [] : [state];
             }),
-            configuration: selected.includes(
-                pass.configuration?.configuration.path ?? "",
-            )
-                ? pass.configuration
-                : undefined,
+            configuration:
+                pass.configuration?.configuration.source === "repository" &&
+                selected.includes(pass.configuration.configuration.path)
+                    ? pass.configuration
+                    : undefined,
         });
         start = end;
     }

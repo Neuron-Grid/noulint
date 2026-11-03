@@ -1,6 +1,11 @@
 import type { ReviewDetailLimit } from "@/src/audit/input.ts";
 
 export type ReviewInputCollectionOptions = {
+    /** Explicit CLI/user exclusion policy; overrides repository configuration. */
+    exclusionOverride?: readonly string[];
+    exclusionOrigin?: "user" | "explicit";
+    /** Revalidates a user configuration override before complete snapshot publication. */
+    assertExclusionOverrideUnchanged?: () => void;
     details?: ReviewDetailLimit;
     /** Retain all collected source bytes and attach an immutable source snapshot. */
     completeContext?: boolean;
