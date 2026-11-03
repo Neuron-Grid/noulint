@@ -96,4 +96,3 @@ docs/*
 !docs/decision-provider-implementation-plan.md
 !docs/decision-provider-implementation-prompt.md
 eval/prompt-quality/results/
-config.roml
