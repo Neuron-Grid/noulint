@@ -1,16 +1,19 @@
 import { expect, test } from "bun:test";
-
-import { createReviewRequest } from "@/src/review/client.ts";
-import { extractSourceDependencies } from "@/src/review/dependencies.ts";
-import { assertPartitionContent } from "@/src/review/mece/partition-plan.ts";
-import { createMecePlan } from "@/src/review/mece.ts";
+import { extractSourceDependencies } from "@/src/audit/dependencies.ts";
+import { assertPartitionContent } from "@/src/audit/mece/partition-plan.ts";
+import { createMecePlan } from "@/src/audit/mece.ts";
 import {
     type PartitionSource,
     packSourcePartitions,
     type SourceSlice,
-} from "@/src/review/partition.ts";
+} from "@/src/audit/partition.ts";
+import { createReviewRequest } from "@/src/review/client.ts";
 import { binding } from "@/test/mece-test-helpers.ts";
-import { projectInput, sourceText } from "@/test/partition-test-helpers.ts";
+import {
+    partitionedRules,
+    projectInput,
+    sourceText,
+} from "@/test/partition-test-helpers.ts";
 
 const TSCONFIG = `{
     // Comments and trailing commas are valid in tsconfig.json.
@@ -79,6 +82,38 @@ test("JSONC trailing-comma removal preserves commas and delimiters inside alias 
     ).toEqual([{ from: "src/app.ts", to: "src/a,].ts" }]);
 });
 
+test.each([
+    'import(/* webpackChunkName: "lazy" */ "./dep.ts")',
+    'import(/*/ "not-the-path" */ "./dep.ts")',
+    'require /* before call */ ( /* before path */ "./dep.ts" /* after path */ )',
+    'import(// comment\r\n"./dep.ts"// closing comment\r)',
+    'import(// comment\u2028"./dep.ts"// closing comment\u2029)',
+])("module call comments preserve the dependency: %s", (content) => {
+    expect(
+        extractSourceDependencies([
+            { path: "src/app.ts", content },
+            { path: "src/dep.ts", content: "export {};" },
+        ]),
+    ).toEqual([{ from: "src/app.ts", to: "src/dep.ts" }]);
+});
+
+test.each([
+    "import(variable)",
+    'import(/* unterminated "./dep.ts")',
+    'import(/*/ "./dep.ts")',
+    `import(${"/* closed */ ".repeat(64)}"./dep.ts" + suffix)`,
+])(
+    "module call trivia does not consume an incomplete comment or expression",
+    (content) => {
+        expect(
+            extractSourceDependencies([
+                { path: "src/app.ts", content },
+                { path: "src/dep.ts", content: "export {};" },
+            ]),
+        ).toEqual([]);
+    },
+);
+
 test("JSONC line comments preserve aliases with CR and CRLF line endings", () => {
     for (const lineEnding of ["\r", "\r\n"]) {
         expect(
@@ -92,6 +127,18 @@ test("JSONC line comments preserve aliases with CR and CRLF line endings", () =>
             ]),
         ).toEqual([{ from: "src/app.ts", to: "lib/index.ts" }]);
     }
+});
+
+test("many import-like words in a string do not hide a later dependency", () => {
+    expect(
+        extractSourceDependencies([
+            {
+                path: "src/app.ts",
+                content: `const note = "${"require /*".repeat(8_000)}"; import("./dep.ts");`,
+            },
+            { path: "src/dep.ts", content: "export {};" },
+        ]),
+    ).toEqual([{ from: "src/app.ts", to: "src/dep.ts" }]);
 });
 
 test("exact path aliases do not resolve longer specifiers with the same prefix", () => {
@@ -291,13 +338,64 @@ test("related sources are grouped into one partition when they fit together", ()
     ).toEqual(grouped);
 });
 
+test.each([12, 11])(
+    "whole sources improve affinity only when the receiving partition fits (%d bytes)",
+    (limit) => {
+        const sources: PartitionSource[] = [
+            { id: "a", path: "a", content: "aaaaaa" },
+            { id: "b", path: "b", content: "bbbb" },
+            { id: "c", path: "c", content: "cccc" },
+            { id: "d", path: "d", content: "dddd" },
+        ];
+        const affinity = [
+            ["a", "b"],
+            ["c", "d"],
+            ["b", "c"],
+            ["b", "d"],
+        ] as const;
+        const fits = (slices: readonly SourceSlice[]) =>
+            slices.reduce((bytes, slice) => bytes + slice.content.length, 0) <=
+            limit;
+        const result = packSourcePartitions(sources, fits, affinity);
+        if (result.status !== "packed") throw new Error("Expected packing.");
+        expect(
+            result.partitions.map((p) =>
+                p.map(({ sourceId }) => sourceId).toSorted(),
+            ),
+        ).toEqual(
+            limit === 12
+                ? [["a"], ["b", "c", "d"]]
+                : [
+                      ["a", "b"],
+                      ["c", "d"],
+                  ],
+        );
+        expect(result.partitions.every(fits)).toBe(true);
+        expect(
+            result.partitions
+                .flat()
+                .toSorted((a, b) => a.sourceId.localeCompare(b.sourceId))
+                .map(({ sourceId, content }) => [sourceId, content]),
+        ).toEqual(sources.map(({ id, content }) => [id, content]));
+        expect(
+            packSourcePartitions(sources.toReversed(), fits, [
+                ...affinity.toReversed(),
+                ["a", "b"],
+                ["b", "a"],
+            ]),
+        ).toEqual(result);
+    },
+);
+
 test("partition plans record which detected dependencies are split", () => {
     const files = ["a", "b", "c", "d", "e"].map((name) => ({
         path: `src/${name}.ts`,
         content: `${name === "a" ? 'import { e } from "./e.ts";\n' : ""}${name === "b" ? 'import { c } from "./c.ts";\nimport { d } from "./d.ts";\n' : ""}${sourceText(name, 32)}`,
     }));
     const input = projectInput(files);
-    const plan = createMecePlan(input, binding);
+    const plan = createMecePlan(input, binding, {
+        rules: partitionedRules.slice(0, 1),
+    });
     const partitionPlan = plan.partitionPlans[0];
     if (partitionPlan === undefined) throw new Error("Expected a plan.");
     const holding = (path: string) =>

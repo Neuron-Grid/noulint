@@ -1,5 +1,5 @@
-import { readBoundedBytes } from "../../src/review/providers/system-one/http.ts";
-import type { SystemOneQuestionType } from "../../src/type/review/system-one.ts";
+import { readBoundedBytes } from "@/src/adapters/providers/system-one/http.ts";
+import type { SystemOneQuestionType } from "@/src/audit/system-one/model.ts";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
@@ -43,12 +43,14 @@ const questionIndexForAnswer = (
 ) => {
     const directIndex = questionIndexes.get(answerId);
     if (directIndex !== undefined) return directIndex;
-    const sequentialId = /^q(0|[1-9][0-9]*)$/u.exec(answerId)?.[1];
-    const sequentialIndex =
-        sequentialId === undefined ? undefined : Number(sequentialId);
+    const sequentialId = answerId.slice(1);
+    const sequentialIndex = Number(sequentialId);
     if (
-        sequentialIndex === undefined ||
+        !answerId.startsWith("q") ||
+        sequentialId === "" ||
+        String(sequentialIndex) !== sequentialId ||
         !Number.isSafeInteger(sequentialIndex) ||
+        sequentialIndex < 0 ||
         sequentialIndex >= questionCount
     )
         return undefined;
@@ -77,27 +79,41 @@ const observedWeightedScore = (probabilities: unknown) => {
     return Number.isFinite(weighted) ? weighted : null;
 };
 
+const scoreForAnswer = (
+    declaredType: SystemOneQuestionType,
+    value: Record<string, unknown>,
+) =>
+    declaredType === "score" && isFiniteNumber(value["score"])
+        ? value["score"]
+        : undefined;
+
+const legendKeyCountForAnswer = (
+    declaredType: SystemOneQuestionType,
+    value: Record<string, unknown>,
+) =>
+    declaredType === "score" && isRecord(value["legend"])
+        ? Object.keys(value["legend"]).length
+        : 0;
+
+const probabilityValuesForAnswer = (
+    declaredType: SystemOneQuestionType,
+    value: Record<string, unknown>,
+) => {
+    if (declaredType === "noul")
+        return isFiniteNumber(value["noul"]) ? [value["noul"]] : [];
+    return isRecord(value["probabilities"])
+        ? Object.values(value["probabilities"]).filter(isFiniteNumber)
+        : [];
+};
+
 const diagnosticForAnswer = (
     questionIndex: number,
     declaredType: SystemOneQuestionType,
     value: Record<string, unknown>,
 ) => {
-    const score =
-        declaredType === "score" && isFiniteNumber(value["score"])
-            ? value["score"]
-            : undefined;
-    const legendKeyCount =
-        declaredType === "score" && isRecord(value["legend"])
-            ? Object.keys(value["legend"]).length
-            : 0;
-    const probabilityValues =
-        declaredType === "noul"
-            ? isFiniteNumber(value["noul"])
-                ? [value["noul"]]
-                : []
-            : isRecord(value["probabilities"])
-              ? Object.values(value["probabilities"]).filter(isFiniteNumber)
-              : [];
+    const score = scoreForAnswer(declaredType, value);
+    const legendKeyCount = legendKeyCountForAnswer(declaredType, value);
+    const probabilityValues = probabilityValuesForAnswer(declaredType, value);
     const probabilitySumValue = probabilityValues.reduce(
         (sum, probability) => sum + probability,
         0,

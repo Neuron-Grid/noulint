@@ -41,6 +41,7 @@ pids
 *.pid.lock
 lib-cov
 coverage
+!src/audit/coverage/
 *.lcov
 .nyc_output
 .grunt
@@ -94,3 +95,4 @@ docs/*
 !docs/decision-provider-research.md
 !docs/decision-provider-implementation-plan.md
 !docs/decision-provider-implementation-prompt.md
+eval/prompt-quality/results/

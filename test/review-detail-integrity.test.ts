@@ -1,27 +1,30 @@
 import { expect, test } from "bun:test";
-import { hashJson } from "@/src/review/audit.ts";
-import { createReviewRequest } from "@/src/review/client.ts";
-import {
-    evaluateReviewDetails,
-    selectDetailTargets,
-} from "@/src/review/details.ts";
-import type { MeceCertificate } from "@/src/review/mece.ts";
-import {
-    createReviewSourceSnapshot,
-    hashSnapshotValue,
-} from "@/src/review/snapshot.ts";
-import type { ReviewDetailScope } from "@/src/type/review/details.ts";
-import type {
-    ReviewDirectoryIdentity,
-    ReviewFileIdentity,
-} from "@/src/type/review/files.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { hashJson } from "@/src/audit/coverage.ts";
+import type { ReviewDetailScope } from "@/src/audit/details/model.ts";
+import type { ReviewResult } from "@/src/audit/evaluation-result.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSnapshotExclusion,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/input.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import {
+    createReviewSourceSnapshot,
+    hashSnapshotValue,
+} from "@/src/audit/snapshot.ts";
+import type {
+    ReviewDirectoryIdentity,
+    ReviewFileIdentity,
+} from "@/src/audit/source-identity.ts";
+import { evaluateReviewDetails } from "@/src/engine/details.ts";
+import { createReviewRequestRecorder } from "@/src/engine/request-recorder.ts";
+import type { ReviewRequestRecord } from "@/src/engine/request-records.ts";
+import { selectDetailTargets } from "@/src/reporting/detail-selection.ts";
+import {
+    createReviewRequest,
+    MeceExecutionError,
+} from "@/src/review/client.ts";
 
 type ResultMutation = (result: ReviewResult) => ReviewResult;
 
@@ -49,42 +52,89 @@ const createFileIdentity = (
     ancestors: [rootDirectory],
 });
 
+type ProjectInputOptions = Readonly<{
+    truncated?: boolean;
+    pathPrefix?: string;
+    firstContent?: string;
+    includeUnreadable?: boolean;
+    safeExclusions?: readonly ReviewSnapshotExclusion[];
+}>;
+
+const createSourceContext = (
+    fileCount: number,
+    pathPrefix: string,
+    truncated: boolean,
+    firstContent: string | undefined,
+): ReviewFileContext[] =>
+    Array.from({ length: fileCount }, (_, index) => ({
+        path: `src/${pathPrefix}-${String(index + 1).padStart(2, "0")}.ts`,
+        content:
+            index === 0 && firstContent !== undefined
+                ? firstContent
+                : `export const value${index + 1} = ${index + 1};\n`,
+        truncated,
+    }));
+
+const createExclusions = (
+    pathPrefix: string,
+    includeUnreadable: boolean,
+    safeExclusions: readonly ReviewSnapshotExclusion[],
+): ReviewSnapshotExclusion[] => [
+    ...safeExclusions,
+    ...(includeUnreadable
+        ? [
+              {
+                  path: `src/${pathPrefix}-unreadable.ts`,
+                  reason: "read-error" as const,
+                  detail: "synthetic test exclusion",
+              },
+          ]
+        : []),
+];
+
+const attachSnapshot = (
+    input: ReviewInput,
+    paths: readonly string[],
+    sourceContext: readonly ReviewFileContext[],
+    exclusions: readonly ReviewSnapshotExclusion[],
+): ReviewInput => ({
+    ...input,
+    snapshot: createReviewSourceSnapshot(input, {
+        expectedSources: [...paths, ...exclusions.map(({ path }) => path)],
+        files: sourceContext.map((file, index) => ({
+            path: file.path,
+            contentHash: hashSnapshotValue(file.content),
+            identity: createFileIdentity(index, file.content),
+        })),
+        exclusions,
+        directories: [rootDirectory],
+    }),
+});
+
 const createProjectInput = (
     fileCount = 1,
-    truncated = false,
-    pathPrefix = "file",
-    firstContent?: string,
-    includeUnreadable = false,
-    safeExclusions: readonly ReviewSnapshotExclusion[] = [],
+    options: ProjectInputOptions = {},
 ): ReviewInput => {
-    const sourceContext: ReviewFileContext[] = Array.from(
-        { length: fileCount },
-        (_, index) => {
-            const path = `src/${pathPrefix}-${String(index + 1).padStart(2, "0")}.ts`;
-            return {
-                path,
-                content:
-                    index === 0 && firstContent !== undefined
-                        ? firstContent
-                        : `export const value${index + 1} = ${index + 1};\n`,
-                truncated,
-            };
-        },
+    const {
+        truncated = false,
+        pathPrefix = "file",
+        firstContent,
+        includeUnreadable = false,
+        safeExclusions = [],
+    } = options;
+    const sourceContext = createSourceContext(
+        fileCount,
+        pathPrefix,
+        truncated,
+        firstContent,
     );
     const paths = sourceContext.map(({ path }) => path);
     const unreadablePath = `src/${pathPrefix}-unreadable.ts`;
-    const exclusions: ReviewSnapshotExclusion[] = [
-        ...safeExclusions,
-        ...(includeUnreadable
-            ? [
-                  {
-                      path: unreadablePath,
-                      reason: "read-error" as const,
-                      detail: "synthetic test exclusion",
-                  },
-              ]
-            : []),
-    ];
+    const exclusions = createExclusions(
+        pathPrefix,
+        includeUnreadable,
+        safeExclusions,
+    );
     const input: ReviewInput = {
         source: "project",
         labels: {
@@ -115,17 +165,7 @@ const createProjectInput = (
               ]
             : [],
     };
-    input.snapshot = createReviewSourceSnapshot(input, {
-        expectedSources: [...paths, ...exclusions.map(({ path }) => path)],
-        files: sourceContext.map((file, index) => ({
-            path: file.path,
-            contentHash: hashSnapshotValue(file.content),
-            identity: createFileIdentity(index, file.content),
-        })),
-        exclusions,
-        directories: [rootDirectory],
-    });
-    return input;
+    return attachSnapshot(input, paths, sourceContext, exclusions);
 };
 
 const createScope = (
@@ -240,6 +280,48 @@ const evaluateWithCertificates = async (
         },
     );
     return { results, bundles };
+};
+
+const expectInvalidDetailRequestFailure = (
+    records: readonly ReviewRequestRecord[],
+) => {
+    expect(records.map(({ kind }) => kind)).toEqual(["failed", "failed"]);
+    const failed = records[0];
+    if (
+        failed?.kind !== "failed" ||
+        !(failed.error instanceof MeceExecutionError)
+    )
+        throw new Error("Expected the invalid detail request to fail.");
+    const attempt = (
+        outcome: "failed" | "succeeded",
+    ): [
+        number,
+        "failed" | "succeeded",
+        { unit: "tokens"; input: number; output: number },
+    ] => [200, outcome, { unit: "tokens", input: 7, output: 3 }];
+    expect(failed.error.attempts).toHaveLength(5);
+    expect(
+        failed.error.attempts.map(({ httpStatus, outcome, usage }) => [
+            httpStatus,
+            outcome,
+            usage,
+        ]),
+    ).toEqual([
+        attempt("succeeded"),
+        ...Array.from({ length: 4 }, () => attempt("failed")),
+    ]);
+    const unsent = records[1];
+    if (
+        unsent?.kind !== "failed" ||
+        !(unsent.error instanceof MeceExecutionError)
+    )
+        throw new Error(
+            "Expected the later detail batch to be recorded as unsent.",
+        );
+    expect(unsent.error.attempts).toEqual([]);
+    expect(unsent.error.report.errors.map(({ code }) => code)).toEqual([
+        "request-not-sent",
+    ]);
 };
 
 const invalidCertificateCases: Array<{ name: string; mutate: ResultMutation }> =
@@ -460,14 +542,10 @@ test("classified gitignore and content exclusions do not block a complete detail
         },
         { path: "src/private.secret", reason: "sensitive" },
     ];
-    const input = createProjectInput(
-        1,
-        false,
-        "eligible",
-        undefined,
-        false,
-        exclusions,
-    );
+    const input = createProjectInput(1, {
+        pathPrefix: "eligible",
+        safeExclusions: exclusions,
+    });
     const selection = selectDetailTargets([createScope(input)], "all");
     const transport = createDetailHttpTransport();
     const { results, bundles } = await evaluateWithCertificates(
@@ -499,15 +577,54 @@ test("classified gitignore and content exclusions do not block a complete detail
     ]);
 });
 
+const expectFullContextCertificateBundle = (
+    certificates: readonly MeceCertificate[],
+    sourceContext: readonly ReviewFileContext[],
+    privateSourceMarker: string,
+) => {
+    expect(
+        certificates.map(
+            ({ questionDefinitions }) => questionDefinitions.length,
+        ),
+    ).toEqual([16, 1, 1]);
+    const questionIds = certificates
+        .flatMap(({ questionDefinitions }) =>
+            questionDefinitions.map(({ id }) => id),
+        )
+        .toSorted();
+    expect(questionIds).toEqual(
+        [
+            ...Array.from(
+                { length: 17 },
+                (_, index) => `F01_SHARED_MUTABLE_STATE:c${index + 1}`,
+            ),
+            "F02_MUTATION_SCOPE:c1",
+        ].toSorted(),
+    );
+    expect(
+        certificates
+            .slice(0, 2)
+            .map(({ snapshotManifest }) =>
+                snapshotManifest.actualSources.map(({ path }) => path),
+            ),
+    ).toEqual([
+        sourceContext.map(({ path }) => path),
+        sourceContext.map(({ path }) => path),
+    ]);
+    expect(certificates[0]?.contextPlans[0]?.sourceIds).toEqual(
+        sourceContext.map(({ path }) => `file:${path}`),
+    );
+    expect(JSON.stringify(certificates)).not.toContain(privateSourceMarker);
+    expect(JSON.stringify(certificates)).not.toContain("export const value1");
+};
+
 test("emits one canonical certificate bundle for complete full-context detail batches", async () => {
     const privateSourceMarker = "PRIVATE_DETAIL_SOURCE_MARKER";
-    const largeInput = createProjectInput(
-        17,
-        false,
-        "large",
-        `${privateSourceMarker};\n`,
-    );
-    const smallInput = createProjectInput(1, false, "small");
+    const largeInput = createProjectInput(17, {
+        pathPrefix: "large",
+        firstContent: `${privateSourceMarker};\n`,
+    });
+    const smallInput = createProjectInput(1, { pathPrefix: "small" });
     const scopes = [
         createScope(largeInput),
         createScope(smallInput, 2, { F02_MUTATION_SCOPE: { noul: 0.95 } }),
@@ -528,42 +645,12 @@ test("emits one canonical certificate bundle for complete full-context detail ba
     const certificates = bundles[0];
     if (certificates === undefined)
         throw new Error("Expected the complete certificate bundle.");
-    expect(
-        certificates.map(
-            ({ questionDefinitions }) => questionDefinitions.length,
-        ),
-    ).toEqual([16, 1, 1]);
-    expect(
-        certificates
-            .flatMap(({ questionDefinitions }) =>
-                questionDefinitions.map(({ id }) => id),
-            )
-            .toSorted(),
-    ).toEqual(
-        [
-            ...Array.from(
-                { length: 17 },
-                (_, index) => `F01_SHARED_MUTABLE_STATE:c${index + 1}`,
-            ),
-            "F02_MUTATION_SCOPE:c1",
-        ].toSorted(),
+    expect(transport.requests).toHaveLength(4);
+    expectFullContextCertificateBundle(
+        certificates,
+        largeInput.sourceContext,
+        privateSourceMarker,
     );
-    expect(transport.requests).toHaveLength(3);
-    expect(
-        certificates
-            .slice(0, 2)
-            .map(({ snapshotManifest }) =>
-                snapshotManifest.actualSources.map(({ path }) => path),
-            ),
-    ).toEqual([
-        largeInput.sourceContext.map(({ path }) => path),
-        largeInput.sourceContext.map(({ path }) => path),
-    ]);
-    expect(certificates[0]?.contextPlans[0]?.sourceIds).toEqual(
-        largeInput.sourceContext.map(({ path }) => `file:${path}`),
-    );
-    expect(JSON.stringify(certificates)).not.toContain(privateSourceMarker);
-    expect(JSON.stringify(certificates)).not.toContain("export const value1");
 });
 
 for (const scenario of invalidCertificateCases) {
@@ -582,59 +669,131 @@ for (const scenario of invalidCertificateCases) {
     });
 }
 
-test("a failed later question batch retains local results but emits no certificate bundle", async () => {
+test("an invalid HTTP 200 in a later detail request retries four times and emits no certificate bundle", async () => {
     const scope = createScope(createProjectInput(17));
     const selection = selectDetailTargets([scope], "all");
-    let requestCount = 0;
-    const { request, transport } = createRequestWithResult((result) => {
-        requestCount += 1;
-        return requestCount === 2 ? withoutCertificate(result) : result;
-    });
+    const transport = createDetailHttpTransport();
+    const attemptedBodies: string[] = [];
+    const fetch: Fetch = async (url, init) => {
+        attemptedBodies.push(String(init?.body));
+        if (attemptedBodies.length === 1) return transport.fetch(url, init);
+        return Response.json({
+            success: true,
+            errors: [],
+            messages: [],
+            result: {
+                model: "clef",
+                answers: {},
+                usage: { input_tokens: 7, output_tokens: 3 },
+            },
+        });
+    };
+    const recorder = createReviewRequestRecorder();
     const { results, bundles } = await evaluateWithCertificates(
         selection.targets,
-        request,
+        recorder.record(createClefRequest(fetch)),
     );
 
-    expect(requestCount).toBe(2);
-    expect(transport.requests).toHaveLength(2);
+    expect(
+        attemptedBodies.slice(2).every((body) => body === attemptedBodies[1]),
+    ).toBe(true);
     expect(
         results.map(({ status, locations }) => [status, locations.length]),
-    ).toEqual([["error", 16]]);
+    ).toEqual([["error", 0]]);
     expect(bundles).toEqual([]);
+    expectInvalidDetailRequestFailure(recorder.records());
 });
 
-test("does not split a failed question batch into smaller requests", async () => {
-    const scope = createScope(createProjectInput(17));
+test("a detail batch succeeds when an invalid HTTP 200 response is corrected on retry", async () => {
+    const scope = createScope(createProjectInput());
     const selection = selectDetailTargets([scope], "all");
     const transport = createDetailHttpTransport();
     let attempts = 0;
     const fetch: Fetch = async (url, init) => {
         attempts += 1;
         if (attempts === 1) {
-            return Response.json(
-                { success: false, errors: [], messages: [] },
-                { status: 413 },
-            );
+            return Response.json({
+                success: true,
+                errors: [],
+                messages: [],
+                result: {
+                    model: "clef",
+                    answers: {},
+                    usage: { input_tokens: 7, output_tokens: 3 },
+                },
+            });
         }
         return transport.fetch(url, init);
     };
+    const recorder = createReviewRequestRecorder();
     const { results, bundles } = await evaluateWithCertificates(
         selection.targets,
-        createClefRequest(fetch),
+        recorder.record(createClefRequest(fetch)),
     );
 
     expect(attempts).toBe(2);
-    expect(transport.requests).toHaveLength(1);
+    expect(results.map(({ status }) => status)).toEqual(["unlocated"]);
+    expect(bundles).toHaveLength(1);
+    const record = recorder.records()[0];
+    if (record?.kind !== "succeeded")
+        throw new Error("Expected the retried detail batch to succeed.");
+    expect(
+        record.result.certificate?.usage.attempts.map(({ outcome, usage }) => [
+            outcome,
+            usage,
+        ]),
+    ).toEqual([
+        ["failed", { unit: "tokens", input: 7, output: 3 }],
+        ["succeeded", { unit: "tokens", input: 7, output: 3 }],
+    ]);
+});
+
+test("does not send later detail batches after retry exhaustion and records them as unsent", async () => {
+    const scope = createScope(createProjectInput(17));
+    const selection = selectDetailTargets([scope], "all");
+    const attemptedBodies: string[] = [];
+    const fetch: Fetch = async (_url, init) => {
+        attemptedBodies.push(String(init?.body));
+        return Response.json(
+            { success: false, errors: [], messages: [] },
+            { status: 413 },
+        );
+    };
+    const recorder = createReviewRequestRecorder();
+    const { results, bundles } = await evaluateWithCertificates(
+        selection.targets,
+        recorder.record(createClefRequest(fetch)),
+    );
+
+    expect(attemptedBodies).toHaveLength(4);
+    expect(attemptedBodies).toEqual(Array(4).fill(attemptedBodies[0]));
     expect(
         results.map(({ status, locations }) => [status, locations.length]),
-    ).toEqual([["error", 1]]);
+    ).toEqual([["error", 0]]);
     expect(bundles).toEqual([]);
+    const records = recorder.records();
+    expect(records.map(({ kind }) => kind)).toEqual(["failed", "failed"]);
+    const unsent = records[1];
+    if (
+        unsent?.kind !== "failed" ||
+        !(unsent.error instanceof MeceExecutionError)
+    )
+        throw new Error(
+            "Expected the later detail batch to be recorded as unsent.",
+        );
+    expect(unsent.error.attempts).toEqual([]);
+    expect(unsent.error.report.errors.map(({ code }) => code)).toEqual([
+        "request-not-sent",
+    ]);
+    expect(
+        unsent.error.report.lifecycle.map(({ questionState }) => questionState),
+    ).toEqual(["generated-not-sent"]);
 });
 
 test("preflights every selected scope before making any request", async () => {
     const scopes = [
         createScope(createProjectInput(1), 1),
-        createScope(createProjectInput(0, false, "empty"), 2, {
+        createScope(createProjectInput(0, { pathPrefix: "empty" }), 2, {
             F02_MUTATION_SCOPE: { noul: 0.95 },
         }),
     ];
@@ -684,9 +843,12 @@ test("duplicate question IDs across selected scopes fail before any request", as
 
 test("truncated, unreadable, and questionless detail inputs fail before requests", async () => {
     const inputs = [
-        createProjectInput(1, true),
-        createProjectInput(1, false, "unreadable", undefined, true),
-        createProjectInput(0, false, "empty"),
+        createProjectInput(1, { truncated: true }),
+        createProjectInput(1, {
+            pathPrefix: "unreadable",
+            includeUnreadable: true,
+        }),
+        createProjectInput(0, { pathPrefix: "empty" }),
     ];
     const transport = createDetailHttpTransport();
     const results = await Promise.all(

@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test";
-
-import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import {
     getModelCapabilities,
     resolveSystemOneBinding,
@@ -8,22 +6,23 @@ import {
     SYSTEM_ONE_MODEL_DEFINITIONS,
     SYSTEM_ONE_PROVIDER_DEFINITIONS,
     SYSTEM_ONE_PROVIDER_MODEL_BINDINGS,
-} from "@/src/review/provider-registry.ts";
+} from "@/src/adapters/providers/registry.ts";
 import {
     SystemOneInputLimitError,
     SystemOneReadinessError,
     validateSystemOneRequest,
-} from "@/src/review/providers/system-one/core.ts";
-import {
-    checkSystemOneUsage,
-    summarizeSystemOneUsage,
-} from "@/src/review/system-one-usage.ts";
+} from "@/src/adapters/providers/system-one/core.ts";
+import { assessSystemOneRequestBudget } from "@/src/audit/capabilities.ts";
 import type {
     SystemOneEvaluationContext,
     SystemOneProviderModelBinding,
     SystemOneRequest,
     SystemOneUsageAttempt,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
+import {
+    checkSystemOneUsage,
+    summarizeSystemOneUsage,
+} from "@/src/audit/system-one-usage.ts";
 import {
     captureFetch,
     contextFor,
@@ -45,23 +44,27 @@ test("experimental Cloudflare evaluation requires an explicit opt-in before HTTP
     expect(transport.requests).toHaveLength(0);
 });
 
-test("local input budgets reject oversized data before HTTP and expose the documented model limits", async () => {
+test("Jev leaves provider capacity limits unconfigured while Cloudflare retains local limits", async () => {
     const jev = getModelCapabilities("jev");
     const clef = getModelCapabilities("clef");
     const flash = getModelCapabilities("clef-flash");
-    expect(jev.contextWindowTokens).toBe(64_000);
     if (jev.modelId !== "jev")
         throw new Error(
             "Jev capability registration returned a different model.",
         );
+    expect(jev.capabilityVersion).toBe("system-one-capabilities-v2");
+    expect(jev.maxBodyBytes).toBeNull();
+    expect(jev.maxInputBytes).toBeNull();
+    expect(jev.contextWindowTokens).toBeNull();
+    expect(jev.contextSafetyMarginTokens).toBe(0);
+    expect(jev.maxStatePlusLongestQuestionTokens).toBeNull();
+    expect(jev.stateQuestionSafetyMarginTokens).toBe(0);
     expect(jev.readiness).toEqual({
         eligibility: "baseline",
         validation: "self-audited",
         reason: "Small-input API conformance and a full-repository production CLI self-audit with a verified certificate (2026-10-11) are recorded against jev-1.13.0; jev-latest may now resolve to a different version.",
     });
     expect(jev.supportedQuestionTypes).toEqual(["noul", "choice", "score"]);
-    expect(jev.maxStatePlusLongestQuestionTokens).toBe(32_000);
-    expect(jev.maxInputBytes).toBe(48_000);
     expect(clef.contextWindowTokens).toBe(65_536);
     expect(clef.maxQuestions).toBe(64);
     expect(clef.maxBodyBytes).toBe(13 * 1024 * 1024);
@@ -76,23 +79,40 @@ test("local input budgets reject oversized data before HTTP and expose the docum
         "unversioned",
     );
 
-    for (const providerCase of providerCases) {
-        const transport = captureFetch(() => successResponse(providerCase));
-        const provider = providerCase.createProvider(transport.fetch);
-        const oversized: SystemOneRequest = {
-            ...request,
-            state: "x".repeat(50_000),
-        };
+    const cloudflareCase = providerCases.find(
+        ({ providerId, modelId }) =>
+            providerId === "cloudflare" && modelId === "clef",
+    );
+    if (cloudflareCase === undefined)
+        throw new Error("Missing Cloudflare provider fixture.");
+    const transport = captureFetch(() => successResponse(cloudflareCase));
+    const provider = cloudflareCase.createProvider(transport.fetch);
+    const oversized: SystemOneRequest = {
+        ...request,
+        state: "x".repeat(50_000),
+    };
 
-        await expect(
-            provider.evaluate(oversized, contextFor(providerCase)),
-        ).rejects.toBeInstanceOf(SystemOneInputLimitError);
-        expect(transport.requests).toHaveLength(0);
-    }
+    await expect(
+        provider.evaluate(oversized, contextFor(cloudflareCase)),
+    ).rejects.toBeInstanceOf(SystemOneInputLimitError);
+    expect(transport.requests).toHaveLength(0);
 });
 
 test("request budgets measure UTF-8 bytes before applying admission limits", () => {
-    const binding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS[0];
+    const binding = {
+        requestModel: "jev-latest",
+        questionIdStrategy: "preserve",
+        capabilities: {
+            maxQuestions: null,
+            supportedQuestionTypes: ["noul", "choice", "score"],
+            maxBodyBytes: 1_048_576,
+            maxInputBytes: 48_000,
+            contextWindowTokens: 64_000,
+            contextSafetyMarginTokens: 16_000,
+            maxStatePlusLongestQuestionTokens: 32_000,
+            stateQuestionSafetyMarginTokens: 0,
+        },
+    } satisfies Parameters<typeof assessSystemOneRequestBudget>[1];
     const request: SystemOneRequest = {
         state: "雪",
         questions: {
@@ -143,6 +163,70 @@ test("request budgets reject a question that serializes to undefined", () => {
             binding,
         ),
     ).toMatchObject({ admitted: false, reasons: ["serialization"] });
+});
+
+test("nullable request budgets disable only their own limits", () => {
+    const binding = {
+        requestModel: "jev-latest",
+        questionIdStrategy: "preserve",
+        capabilities: {
+            maxQuestions: null,
+            supportedQuestionTypes: ["noul", "choice", "score"],
+            maxBodyBytes: 131,
+            maxInputBytes: null,
+            contextWindowTokens: null,
+            contextSafetyMarginTokens: 0,
+            maxStatePlusLongestQuestionTokens: null,
+            stateQuestionSafetyMarginTokens: 0,
+        },
+    } satisfies Parameters<typeof assessSystemOneRequestBudget>[1];
+
+    const bodyOnly = assessSystemOneRequestBudget(
+        {
+            state: "雪",
+            questions: {
+                v: {
+                    type: "noul",
+                    instructions: "check",
+                    criteria: { true: "yes", false: "no" },
+                },
+            },
+        },
+        binding,
+    );
+    expect(bodyOnly).toMatchObject({
+        admitted: false,
+        reasons: ["body-limit"],
+        maxInputBytes: null,
+        maxBodyBytes: 131,
+    });
+
+    const inputOnly = assessSystemOneRequestBudget(
+        {
+            state: "雪",
+            questions: {
+                v: {
+                    type: "noul",
+                    instructions: "check",
+                    criteria: { true: "yes", false: "no" },
+                },
+            },
+        },
+        {
+            ...binding,
+            capabilities: {
+                ...binding.capabilities,
+                maxBodyBytes: null,
+                maxInputBytes: 110,
+            },
+        },
+    );
+    expect(inputOnly).toMatchObject({
+        admitted: false,
+        reasons: ["input-byte-budget"],
+        maxInputBytes: 110,
+        maxBodyBytes: null,
+    });
 });
 
 test("provider-model bindings fail closed for a mismatched capability request", async () => {

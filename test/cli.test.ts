@@ -73,7 +73,11 @@ test("CLI selects diff, staged, project, and working-tree alias modes", async ()
                             receivedSources.push(options.source);
                             return { status: "PASS", exitCode: 0 };
                         },
-                        {},
+                        {
+                            environment: {},
+                            loadUserConfiguration: async () => undefined,
+                            assertExclusionOverrideUnchanged: () => {},
+                        },
                     ),
             ),
         ),
@@ -97,6 +101,15 @@ test("help and version succeed without Git, an API key, or .env loading", () => 
         expect(help.status).toBe(0);
         expect(help.stdout).toStartWith("Usage:\n");
         expect(help.stdout).not.toContain(dotenvKey);
+        expect(help.stdout).toContain(
+            "Built-in rules and their --details questions permit line-aligned partitions.",
+        );
+        expect(help.stdout).toContain(
+            "cross-partition semantic completeness is not proven.",
+        );
+        expect(help.stdout).not.toContain(
+            "require the whole context in each evaluation.",
+        );
         expect(help.stderr).toBe("");
 
         const version = runCli(["--version"], {
@@ -140,7 +153,11 @@ test("CLI forwards details only when the option was supplied", async () => {
                         });
                         return { status: "PASS", exitCode: 0 };
                     },
-                    {},
+                    {
+                        environment: {},
+                        loadUserConfiguration: async () => undefined,
+                        assertExclusionOverrideUnchanged: () => {},
+                    },
                 ),
             ),
         ),
@@ -210,7 +227,11 @@ test("CLI selects the key environment variable from the endpoint configuration",
                         });
                         return { status: "PASS", exitCode: 0 };
                     },
-                    environment,
+                    {
+                        environment,
+                        loadUserConfiguration: async () => undefined,
+                        assertExclusionOverrideUnchanged: () => {},
+                    },
                 ),
             ),
         ),
@@ -257,7 +278,11 @@ test("CLI rejects orphan custom keys and invalid endpoint URLs safely", async ()
     const outcomes = await withTemporaryRepository((cwd) =>
         Promise.all(
             invalidConfigurations.map(({ environment }) =>
-                main(["--cwd", cwd], PROJECT_ROOT, review, environment),
+                main(["--cwd", cwd], PROJECT_ROOT, review, {
+                    environment,
+                    loadUserConfiguration: async () => undefined,
+                    assertExclusionOverrideUnchanged: () => {},
+                }),
             ),
         ),
     );

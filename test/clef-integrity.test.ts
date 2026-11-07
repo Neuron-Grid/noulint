@@ -1,24 +1,28 @@
 import { expect, test } from "bun:test";
 
-import { InputLimitError, ProviderUsageError } from "@/src/review/decision.ts";
 import {
-    type ClefUsageDiagnosticsOutcome,
+    InputLimitError,
+    ProviderUsageError,
+} from "@/src/adapters/decision.ts";
+import {
     checkClefInput,
-    checkClefResponse,
     prepareClefInput,
-} from "@/src/review/providers/clef/integrity.ts";
+} from "@/src/adapters/providers/clef/input.ts";
+import type { ClefUsageDiagnosticsOutcome } from "@/src/adapters/providers/clef/integrity.ts";
+import { checkClefResponse } from "@/src/adapters/providers/clef/response.ts";
 import {
     createClefProbe,
     createClefUsageDiagnostics,
-} from "@/src/review/providers/cloudflare-clef.ts";
-import type { DecisionInput, Fetch } from "@/src/type/review/request.ts";
+} from "@/src/adapters/providers/cloudflare-clef.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type { DecisionInput } from "@/src/audit/questions.ts";
 
-import { createClefTestTransport } from "./clef-test-helpers.ts";
-import { failureOf } from "./transport-test-helpers.ts";
+import { createClefTestTransport } from "@/test/clef-test-helpers.ts";
+import { failureOf } from "@/test/transport-test-helpers.ts";
 
 const accountId = "0123456789abcdef0123456789abcdef";
 const apiToken = "clef-integrity-fixture-token";
-const input: DecisionInput = {
+const input = {
     state: "source",
     questions: {
         rule: {
@@ -26,16 +30,195 @@ const input: DecisionInput = {
             instructions: "Does the source satisfy the rule?",
         },
     },
-};
-const fixedUsageInput: DecisionInput = {
+} satisfies DecisionInput;
+const fixedUsageInput = {
     state: "source",
     questions: { rule: { type: "noul", instructions: "123456789" } },
-};
+} satisfies DecisionInput;
 
 const usageDiagnosticOf = (outcome: ClefUsageDiagnosticsOutcome) => {
     if (outcome.kind !== "usage-diagnostic")
         throw new Error(`Invalid CLEF test input: ${outcome.message}`);
     return outcome;
+};
+
+const usageAt = (
+    result: ReturnType<typeof usageDiagnosticOf>,
+    stage: string,
+) => {
+    const sample = result.telemetry.usage.find(
+        (observation) => observation.stage === stage,
+    );
+    if (
+        sample === undefined ||
+        !("inputTokens" in sample) ||
+        !("outputTokens" in sample)
+    ) {
+        throw new Error(`Missing usage diagnostic stage: ${stage}`);
+    }
+    return {
+        inputTokens: sample.inputTokens,
+        outputTokens: sample.outputTokens,
+    };
+};
+
+const expectObservedUsage = (result: ReturnType<typeof usageDiagnosticOf>) => {
+    const baseline = usageAt(result, "baseline-1");
+    const actual = usageAt(result, "actual-1");
+    const probeOnly = usageAt(result, "probe-only-1");
+    const actualPlusProbe = usageAt(result, "actual-plus-probe-1");
+    const calibration = result.telemetry.usage.filter(({ stage }) =>
+        stage.startsWith("calibration-padding-"),
+    );
+    const plateau = calibration
+        .slice(-3)
+        .map((sample) => ("inputTokens" in sample ? sample.inputTokens : null));
+    expect(plateau).toEqual([4096, 4096, 4096]);
+    expect(result.telemetry.observedCounterPlateau.inputTokens).toBe(4096);
+    expect(
+        result.telemetry.observedCounterPlateau.paddingLength,
+    ).toBeGreaterThan(0);
+    expect(usageAt(result, "baseline-2")).toEqual(baseline);
+    expect(usageAt(result, "actual-2")).toEqual(actual);
+    expect(usageAt(result, "probe-only-2")).toEqual(probeOnly);
+    expect(usageAt(result, "actual-plus-probe-2")).toEqual(actualPlusProbe);
+    expect(baseline.inputTokens).toBeLessThan(actual.inputTokens);
+    expect(actual.inputTokens).toBeLessThan(actualPlusProbe.inputTokens);
+    expect(actualPlusProbe.inputTokens).toBeLessThan(4096);
+    expect(
+        Math.abs(
+            actualPlusProbe.inputTokens -
+                actual.inputTokens -
+                (probeOnly.inputTokens - baseline.inputTokens),
+        ),
+    ).toBeLessThanOrEqual(3);
+    expect(usageAt(result, "actual-final")).toEqual(actual);
+};
+
+const expectSyntheticPlateau = (
+    result: ReturnType<typeof usageDiagnosticOf>,
+    requests: ReturnType<typeof createClefTestTransport>["requests"],
+    guardedBodies: number[],
+    ceiling: number,
+) => {
+    const calibration = result.telemetry.usage.filter(({ stage }) =>
+        stage.startsWith("calibration-padding-"),
+    );
+    const paddingRequests = requests.filter(({ body }) =>
+        body.state.startsWith("0 ".repeat(32)),
+    );
+    const paddingLengths = paddingRequests.map(({ body }) => body.state.length);
+    const usageAtPaddingLength = (length: number) => {
+        const request = paddingRequests.find(
+            ({ body }) => body.state.length === length,
+        );
+        if (request === undefined)
+            throw new Error(`Missing padding request at ${length} characters.`);
+        return request.usage.input_tokens;
+    };
+
+    expect(paddingRequests[0]?.body.state).toBe("0 ".repeat(32));
+    expect(calibration[0]?.inputTokens).toBe(213);
+    expect([65536, 131072, 262144].map(usageAtPaddingLength)).toEqual([
+        65685,
+        131221,
+        ceiling,
+    ]);
+    expect(calibration.slice(-3).map(({ inputTokens }) => inputTokens)).toEqual(
+        [ceiling, ceiling, ceiling],
+    );
+    expect(paddingLengths.slice(-3)).toEqual([262_144, 266_240, 270_336]);
+    expect(
+        Math.max(
+            ...requests.map(
+                ({ init }) =>
+                    new TextEncoder().encode(String(init?.body)).byteLength,
+            ),
+        ),
+    ).toBeLessThan(330_000);
+    expect(guardedBodies).toEqual([]);
+    expect(result.kind).toBe("usage-diagnostic");
+    expect(result.completeness).toBe("not-proven");
+    expect(result.telemetry.observedCounterPlateau.inputTokens).toBe(ceiling);
+};
+
+const offlineUsageFetch =
+    (
+        transport: ReturnType<typeof createClefTestTransport>,
+        observedTokens: ReadonlyMap<number, number>,
+        observedProbabilities: ReadonlyMap<string, number[]>,
+    ): Fetch =>
+    async (url, init) => {
+        await transport.fetch(url, init);
+        const captured = transport.requests.at(-1);
+        if (captured === undefined)
+            throw new Error("Missing synthetic CLEF request.");
+        const { body } = captured;
+        const occurrence =
+            transport.requests.filter(
+                (request) => request.body.state === body.state,
+            ).length - 1;
+        const tokens =
+            observedTokens.get(body.state.length) ??
+            (body.state.startsWith("0 ")
+                ? Math.min(4096, 149 + body.state.length)
+                : undefined);
+        if (tokens === undefined)
+            throw new Error(
+                `No offline usage fixture for state length ${body.state.length}.`,
+            );
+        const probability =
+            observedProbabilities.get(body.state)?.[occurrence] ?? 0.5;
+        return Response.json({
+            success: true,
+            errors: [],
+            messages: [],
+            result: {
+                model: body.model,
+                answers: Object.fromEntries(
+                    Object.keys(body.questions).map((id) => [
+                        id,
+                        { type: "noul", noul: probability },
+                    ]),
+                ),
+                usage: {
+                    input_tokens: tokens,
+                    output_tokens: occurrence + 1,
+                },
+            },
+        });
+    };
+
+const expectCapturedUsageSamples = (
+    shortResult: ReturnType<typeof usageDiagnosticOf>,
+    mediumResult: ReturnType<typeof usageDiagnosticOf>,
+) => {
+    expect(usageAt(shortResult, "baseline-1").inputTokens).toBe(149);
+    expect(usageAt(shortResult, "actual-1").inputTokens).toBe(168);
+    expect(usageAt(shortResult, "probe-only-1").inputTokens).toBe(374);
+    expect(usageAt(shortResult, "actual-plus-probe-1").inputTokens).toBe(392);
+    expect(usageAt(mediumResult, "actual-1").inputTokens).toBe(1669);
+    expect(usageAt(mediumResult, "probe-only-1").inputTokens).toBe(374);
+    expect(usageAt(mediumResult, "actual-plus-probe-1").inputTokens).toBe(1893);
+    expect(
+        ["actual-1", "actual-2", "actual-final"].map(
+            (stage) => usageAt(shortResult, stage).inputTokens,
+        ),
+    ).toEqual([168, 168, 168]);
+    expect(
+        ["actual-1", "actual-2", "actual-final"].map(
+            (stage) => usageAt(shortResult, stage).outputTokens,
+        ),
+    ).toEqual([1, 2, 3]);
+    expect(shortResult.kind).toBe("usage-diagnostic");
+    expect(shortResult.completeness).toBe("not-proven");
+    expect(shortResult.observedResult.answers).toEqual({
+        rule: { noul: 0.21 },
+    });
+    expect(usageAt(shortResult, "actual-1")).toEqual({
+        inputTokens: 168,
+        outputTokens: 1,
+    });
 };
 
 const preparedClefInput = (value: DecisionInput) => {
@@ -46,9 +229,22 @@ const preparedClefInput = (value: DecisionInput) => {
 
 test("prepareClefInput preserves its prepared-value and invalid-input throw contract", () => {
     const prepared = prepareClefInput(input, "clef");
-    expect(prepared).toEqual(preparedClefInput(input));
-    expect(prepared).toHaveProperty("requestHash");
-    expect(prepared).not.toHaveProperty("ok");
+    expect(prepared).toEqual({
+        state: "source",
+        wireQuestions: {
+            q0: {
+                type: "noul",
+                instructions: "Does the source satisfy the rule?",
+            },
+        },
+        ids: [{ internal: "rule", wire: "q0" }],
+        requestHash:
+            "ad34506423a76fdcb0994466c1f580a421799c7a61a07eea151a390fac9c55a8",
+        sourceHash:
+            "41cf6794ba4200b839c53531555f0f3998df4cbb01a4d5cb0b94e3ca5e23947d",
+        questionSetHash:
+            "b75517c84cddc2fc268a0d9741085b97b4b2c29b6f259facb668baf07868a7a3",
+    });
 
     const invalidInput: DecisionInput = {
         ...input,
@@ -110,52 +306,7 @@ test("CLEF returns the actual answer only inside a not-proven usage diagnostic",
     expect(result.telemetry.hashes.requestHash).toBe(
         "ad34506423a76fdcb0994466c1f580a421799c7a61a07eea151a390fac9c55a8",
     );
-    const usageAt = (stage: string) => {
-        const sample = result.telemetry.usage.find(
-            (observation) => observation.stage === stage,
-        );
-        if (
-            sample === undefined ||
-            !("inputTokens" in sample) ||
-            !("outputTokens" in sample)
-        ) {
-            throw new Error(`Missing usage diagnostic stage: ${stage}`);
-        }
-        return {
-            inputTokens: sample.inputTokens,
-            outputTokens: sample.outputTokens,
-        };
-    };
-    const baseline = usageAt("baseline-1");
-    const actual = usageAt("actual-1");
-    const probeOnly = usageAt("probe-only-1");
-    const actualPlusProbe = usageAt("actual-plus-probe-1");
-    const calibration = result.telemetry.usage.filter(({ stage }) =>
-        stage.startsWith("calibration-padding-"),
-    );
-    const plateau = calibration
-        .slice(-3)
-        .map((sample) => ("inputTokens" in sample ? sample.inputTokens : null));
-    expect(plateau).toEqual([4096, 4096, 4096]);
-    expect(result.telemetry.observedCounterPlateau.inputTokens).toBe(4096);
-    expect(
-        result.telemetry.observedCounterPlateau.paddingLength,
-    ).toBeGreaterThan(0);
-    expect(usageAt("baseline-2")).toEqual(baseline);
-    expect(usageAt("actual-2")).toEqual(actual);
-    expect(usageAt("probe-only-2")).toEqual(probeOnly);
-    expect(usageAt("actual-plus-probe-2")).toEqual(actualPlusProbe);
-    expect(baseline.inputTokens).toBeLessThan(actual.inputTokens);
-    expect(actual.inputTokens).toBeLessThan(actualPlusProbe.inputTokens);
-    expect(actualPlusProbe.inputTokens).toBeLessThan(4096);
-    expect(
-        Math.abs(
-            actualPlusProbe.inputTokens -
-                actual.inputTokens -
-                (probeOnly.inputTokens - baseline.inputTokens),
-        ),
-    ).toBeLessThanOrEqual(3);
-    expect(usageAt("actual-final")).toEqual(actual);
+    expectObservedUsage(result);
     expect(
         transport.requests.filter(({ body }) => body.state === "source"),
     ).toHaveLength(3);
@@ -333,49 +484,10 @@ for (const { model, ceiling } of [
         });
 
         const result = usageDiagnosticOf(await evaluate(fixedUsageInput));
-        const calibration = result.telemetry.usage.filter(({ stage }) =>
-            stage.startsWith("calibration-padding-"),
-        );
-        const paddingRequests = transport.requests.filter(({ body }) =>
-            body.state.startsWith("0 ".repeat(32)),
-        );
-        const paddingLengths = paddingRequests.map(
-            ({ body }) => body.state.length,
-        );
-        const usageAtPaddingLength = (length: number) => {
-            const request = paddingRequests.find(
-                ({ body }) => body.state.length === length,
-            );
-            if (request === undefined)
-                throw new Error(
-                    `Missing padding request at ${length} characters.`,
-                );
-            return request.usage.input_tokens;
-        };
-
-        expect(paddingRequests[0]?.body.state).toBe("0 ".repeat(32));
-        expect(calibration[0]?.inputTokens).toBe(213);
-        expect([65536, 131072, 262144].map(usageAtPaddingLength)).toEqual([
-            65685,
-            131221,
-            ceiling,
-        ]);
-        expect(
-            calibration.slice(-3).map(({ inputTokens }) => inputTokens),
-        ).toEqual([ceiling, ceiling, ceiling]);
-        expect(paddingLengths.slice(-3)).toEqual([262_144, 266_240, 270_336]);
-        expect(
-            Math.max(
-                ...transport.requests.map(
-                    ({ init }) =>
-                        new TextEncoder().encode(String(init?.body)).byteLength,
-                ),
-            ),
-        ).toBeLessThan(330_000);
-        expect(guardedBodies).toEqual([]);
-        expect(result.kind).toBe("usage-diagnostic");
-        expect(result.completeness).toBe("not-proven");
-        expect(result.telemetry.observedCounterPlateau.inputTokens).toBe(
+        expectSyntheticPlateau(
+            result,
+            transport.requests,
+            guardedBodies,
             ceiling,
         );
     });
@@ -399,56 +511,15 @@ for (const model of ["clef", "clef-flash"] as const) {
             [shortState, [0.21, 0.83, 0.47]],
             [mediumState, [0.31, 0.72, 0.54]],
         ]);
-        /** Captured tokens for a state length; calibration padding grows until the counter ceiling. */
-        const offlineInputTokens = (state: string) => {
-            const tokens =
-                observedTokens.get(state.length) ??
-                (state.startsWith("0 ")
-                    ? Math.min(4096, 149 + state.length)
-                    : undefined);
-            if (tokens === undefined)
-                throw new Error(
-                    `No offline usage fixture for state length ${state.length}.`,
-                );
-            return tokens;
-        };
-        const fetch: Fetch = async (url, init) => {
-            await transport.fetch(url, init);
-            const captured = transport.requests.at(-1);
-            if (captured === undefined)
-                throw new Error("Missing synthetic CLEF request.");
-            const { body } = captured;
-            const occurrence =
-                transport.requests.filter(
-                    (request) => request.body.state === body.state,
-                ).length - 1;
-            const inputTokens = offlineInputTokens(body.state);
-            const probability =
-                observedProbabilities.get(body.state)?.[occurrence] ?? 0.5;
-            return Response.json({
-                success: true,
-                errors: [],
-                messages: [],
-                result: {
-                    model: body.model,
-                    answers: Object.fromEntries(
-                        Object.keys(body.questions).map((id) => [
-                            id,
-                            { type: "noul", noul: probability },
-                        ]),
-                    ),
-                    usage: {
-                        input_tokens: inputTokens,
-                        output_tokens: occurrence + 1,
-                    },
-                },
-            });
-        };
         const evaluate = createClefUsageDiagnostics({
             accountId,
             apiToken,
             model,
-            fetch,
+            fetch: offlineUsageFetch(
+                transport,
+                observedTokens,
+                observedProbabilities,
+            ),
         });
         const makeObservedInput = (state: string): DecisionInput => ({
             ...fixedUsageInput,
@@ -460,53 +531,7 @@ for (const model of ["clef", "clef-flash"] as const) {
         const mediumResult = usageDiagnosticOf(
             await evaluate(makeObservedInput(mediumState)),
         );
-        const sampleAt = (result: typeof shortResult, stage: string) => {
-            const sample = result.telemetry.usage.find(
-                (observation) => observation.stage === stage,
-            );
-            if (
-                sample === undefined ||
-                !("inputTokens" in sample) ||
-                !("outputTokens" in sample)
-            ) {
-                throw new Error(`Missing usage diagnostic sample: ${stage}`);
-            }
-            return {
-                inputTokens: sample.inputTokens,
-                outputTokens: sample.outputTokens,
-            };
-        };
-
-        expect(sampleAt(shortResult, "baseline-1").inputTokens).toBe(149);
-        expect(sampleAt(shortResult, "actual-1").inputTokens).toBe(168);
-        expect(sampleAt(shortResult, "probe-only-1").inputTokens).toBe(374);
-        expect(sampleAt(shortResult, "actual-plus-probe-1").inputTokens).toBe(
-            392,
-        );
-        expect(sampleAt(mediumResult, "actual-1").inputTokens).toBe(1669);
-        expect(sampleAt(mediumResult, "probe-only-1").inputTokens).toBe(374);
-        expect(sampleAt(mediumResult, "actual-plus-probe-1").inputTokens).toBe(
-            1893,
-        );
-        expect(
-            ["actual-1", "actual-2", "actual-final"].map(
-                (stage) => sampleAt(shortResult, stage).inputTokens,
-            ),
-        ).toEqual([168, 168, 168]);
-        expect(
-            ["actual-1", "actual-2", "actual-final"].map(
-                (stage) => sampleAt(shortResult, stage).outputTokens,
-            ),
-        ).toEqual([1, 2, 3]);
-        expect(shortResult.kind).toBe("usage-diagnostic");
-        expect(shortResult.completeness).toBe("not-proven");
-        expect(shortResult.observedResult.answers).toEqual({
-            rule: { noul: 0.21 },
-        });
-        expect(sampleAt(shortResult, "actual-1")).toEqual({
-            inputTokens: 168,
-            outputTokens: 1,
-        });
+        expectCapturedUsageSamples(shortResult, mediumResult);
     });
 }
 
@@ -792,7 +817,7 @@ test("CLEF runtime validation rejects malformed criteria before HTTP", async () 
         apiToken,
         fetch: transport.fetch,
     });
-    const criteriaInput: DecisionInput = {
+    const criteriaInput = {
         state: "source",
         questions: {
             rule: {
@@ -801,16 +826,32 @@ test("CLEF runtime validation rejects malformed criteria before HTTP", async () 
                 criteria: { true: "yes", false: "no" },
             },
         },
-    };
-    const criteria = criteriaInput.questions["rule"]?.criteria;
-    if (criteria === undefined)
-        throw new Error("Test fixture is missing criteria.");
+    } satisfies DecisionInput;
+    const criteria = criteriaInput.questions["rule"].criteria;
     Object.defineProperty(criteria, "false", { value: 0 });
 
     expect(await evaluate(criteriaInput)).toEqual({
         kind: "invalid-input",
         completeness: "not-proven",
         message: "Invalid Clef question criteria. No request was sent.",
+    });
+    expect(transport.requests).toHaveLength(0);
+});
+
+test("CLEF rejects unknown question fields before HTTP", async () => {
+    const transport = createClefTestTransport();
+    const evaluate = createClefUsageDiagnostics({
+        accountId,
+        apiToken,
+        fetch: transport.fetch,
+    });
+    const question = { ...input.questions.rule, unexpected: "value" };
+    expect(
+        await evaluate({ state: "source", questions: { rule: question } }),
+    ).toEqual({
+        kind: "invalid-input",
+        completeness: "not-proven",
+        message: "Invalid Clef question. No request was sent.",
     });
     expect(transport.requests).toHaveLength(0);
 });
@@ -823,8 +864,6 @@ test("CLEF rejects accessor-backed input without invoking the getter", async () 
         fetch: transport.fetch,
     });
     const question = input.questions["rule"];
-    if (question === undefined)
-        throw new Error("Test fixture is missing its question.");
     let getterCalls = 0;
     const accessorQuestion = Object.defineProperty(
         { ...question },
@@ -887,6 +926,16 @@ test("CLEF preserves null-prototype state key order in the request hash", () => 
     expect(prepared.requestHash).toBe(
         "c0fde95d23fcf046fefba8d8873cc14d1162ba099c17805e9c70456ac541c98b",
     );
+});
+
+test("CLEF hashes the captured input including additional top-level fields", () => {
+    const extendedInput = { metadata: "retained", ...input };
+    const prepared = preparedClefInput(extendedInput);
+    expect(prepared.requestHash).toBe(
+        "847f243f853677e211b97974a1896a87185d0536a2bf186467219d7f3c5ecbcb",
+    );
+    expect(prepared.state).toBe("source");
+    expect(prepared.ids).toEqual([{ internal: "rule", wire: "q0" }]);
 });
 
 test("CLEF rejects instructions that are empty after trimming before HTTP", async () => {

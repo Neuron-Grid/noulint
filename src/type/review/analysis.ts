@@ -1,15 +1,2 @@
-import type { ReviewOutcome, ReviewStatus } from "@/src/type/review/outcome.ts";
-
-export type ReviewOutputChannel = "log" | "warn" | "error";
-
-export type ReviewRow = {
-    rule: string;
-    probability: number;
-    status: ReviewStatus;
-    channel: ReviewOutputChannel;
-};
-
-export type ReviewAnalysis = {
-    rows: ReviewRow[];
-    outcome: ReviewOutcome;
-};
+export type { ReviewAnalysis } from "@/src/reporting/analysis-model.ts";
+export type { ReviewOutputChannel, ReviewRow } from "@/src/reporting/row.ts";

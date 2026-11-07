@@ -1,21 +1,20 @@
 import { expect, test } from "bun:test";
-
-import { hash } from "@/src/review/audit.ts";
-import type { AuditRuleDefinition } from "@/src/review/audit-rules.ts";
+import type { AuditRuleDefinition } from "@/src/audit/audit-rules.ts";
 import {
     DEFAULT_AUDIT_RULE_IDS,
     DEFAULT_AUDIT_RULES,
-} from "@/src/review/audit-rules.ts";
-import { createContextPlan } from "@/src/review/context-plan.ts";
+} from "@/src/audit/audit-rules.ts";
+import { createContextPlan } from "@/src/audit/context-plan.ts";
+import { hash } from "@/src/audit/coverage.ts";
 import {
     createFailedMeceEvaluations,
     createMeceCertificate,
     createMeceEvaluation,
     createMecePlan,
     meceEvaluationContext,
-} from "@/src/review/mece.ts";
-import { QUESTIONS } from "@/src/review/rules.ts";
-import { createReviewSourceSnapshot } from "@/src/review/snapshot.ts";
+} from "@/src/audit/mece.ts";
+import { QUESTIONS } from "@/src/audit/rules.ts";
+import { createReviewSourceSnapshot } from "@/src/audit/snapshot.ts";
 import {
     binding,
     createInput,
@@ -25,6 +24,27 @@ import {
     firstRequest,
     question,
 } from "@/test/mece-test-helpers.ts";
+
+const expectedRelationChunks = (input: ReturnType<typeof createInput>) => {
+    const encoder = new TextEncoder();
+    return [
+        { sourceId: "diff", byteLength: encoder.encode(input.diff).byteLength },
+        {
+            sourceId: "file:src/callee.ts",
+            byteLength: encoder.encode("export function call() {}\n")
+                .byteLength,
+        },
+        {
+            sourceId: "file:src/caller.ts",
+            byteLength: encoder.encode("call();\n").byteLength,
+        },
+    ].map(({ sourceId, byteLength }) => ({
+        sourceId,
+        startByte: 0 as const,
+        endByte: byteLength,
+        byteLength,
+    }));
+};
 
 test("built-in rules create one project-wide obligation each, not one per file", () => {
     const input = createInput([
@@ -188,25 +208,6 @@ test("relation obligations retain their declared sources, edges, and exact byte 
     if (contextPlan === undefined) throw new Error("Expected a context plan.");
 
     expect(plan.obligations).toHaveLength(1);
-    const encoder = new TextEncoder();
-    const expectedChunks = [
-        { sourceId: "diff", byteLength: encoder.encode(input.diff).byteLength },
-        {
-            sourceId: "file:src/callee.ts",
-            byteLength: encoder.encode("export function call() {}\n")
-                .byteLength,
-        },
-        {
-            sourceId: "file:src/caller.ts",
-            byteLength: encoder.encode("call();\n").byteLength,
-        },
-    ].map(({ sourceId, byteLength }) => ({
-        sourceId,
-        startByte: 0 as const,
-        endByte: byteLength,
-        byteLength,
-    }));
-
     expect(contextPlan.requiredSources).toEqual([
         "@diff",
         "src/callee.ts",
@@ -227,7 +228,7 @@ test("relation obligations retain their declared sources, edges, and exact byte 
                 byteLength,
             }),
         ),
-    ).toEqual(expectedChunks);
+    ).toEqual(expectedRelationChunks(input));
     expect(contextPlan.byteCoverage).toEqual({
         complete: true,
         coveredBytes: contextPlan.byteCoverage.totalBytes,
@@ -332,7 +333,7 @@ test("known but excluded relation sources remain planned and fail closed", () =>
     expect(contextPlan.capability.admitted).toBe(false);
     expect(request.admitted).toBe(false);
     expect(
-        createFailedMeceEvaluations(plan, request, "not sent")[0]
+        createFailedMeceEvaluations(plan, request, { reason: "not sent" })[0]
             ?.questionState,
     ).toBe("generated-not-sent");
     expect(() => createMeceCertificate(plan, [])).toThrow();
@@ -364,11 +365,9 @@ test("un-snapshotted exclusions remain in the expected source set and redact fai
     ]);
     expect(plan.contextPlans[0]?.missingSources).toEqual(["src/secret.ts"]);
     expect(
-        createFailedMeceEvaluations(
-            plan,
-            request,
-            new Error("api key: do-not-persist"),
-        )[0]?.error.reason,
+        createFailedMeceEvaluations(plan, request, {
+            reason: new Error("api key: do-not-persist"),
+        })[0]?.error.reason,
     ).not.toContain("do-not-persist");
 });
 

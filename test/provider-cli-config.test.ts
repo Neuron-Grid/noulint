@@ -2,10 +2,9 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 import { main } from "@/src/cli/cli.ts";
 import { runReview } from "@/src/review/review.ts";
-import type { Fetch } from "@/src/type/review/request.ts";
 import { createCliRunner } from "@/test/cli-test-helpers.ts";
 import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import {
@@ -128,8 +127,12 @@ test("CLI defaults to TypeSafe despite unselected Cloudflare credentials", async
             ["--staged", "--cwd", cwd],
             PROJECT_ROOT,
             reviewThrough(http.fetch),
-            environment,
-            captureOutput().output,
+            {
+                environment,
+                output: captureOutput().output,
+                loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
+            },
         );
     });
 
@@ -163,11 +166,15 @@ test("selected TypeSafe without a key ignores Cloudflare credentials and library
             PROJECT_ROOT,
             reviewThrough(http.fetch),
             {
-                NOULINT_PROVIDER: "typesafe",
-                CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
-                CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN,
+                environment: {
+                    NOULINT_PROVIDER: "typesafe",
+                    CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
+                    CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN,
+                },
+                output: captureOutput().output,
+                loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
-            captureOutput().output,
         );
     });
     const library = withTemporaryRepository((cwd) => {
@@ -194,11 +201,15 @@ test("selected Cloudflare does not fall back to an available TypeSafe key", asyn
             PROJECT_ROOT,
             reviewThrough(http.fetch),
             {
-                NOULINT_PROVIDER: "cloudflare",
-                CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN,
-                TYPESAFE_API_KEY: typesafeKey,
+                environment: {
+                    NOULINT_PROVIDER: "cloudflare",
+                    CLOUDFLARE_API_TOKEN: CLOUDFLARE_TOKEN,
+                    TYPESAFE_API_KEY: typesafeKey,
+                },
+                output: captureOutput().output,
+                loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
-            captureOutput().output,
         );
     });
 
@@ -223,11 +234,15 @@ test("selected Cloudflare reports a missing token when its account ID is valid",
             PROJECT_ROOT,
             reviewThrough(http.fetch),
             {
-                NOULINT_PROVIDER: "cloudflare",
-                CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
-                TYPESAFE_API_KEY: TYPESAFE_KEY,
+                environment: {
+                    NOULINT_PROVIDER: "cloudflare",
+                    CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID,
+                    TYPESAFE_API_KEY: TYPESAFE_KEY,
+                },
+                output: captureOutput().output,
+                loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
-            captureOutput().output,
         );
     });
 
@@ -261,8 +276,12 @@ test("CLI requires experimental opt-in for Cloudflare and accepts its explicit f
             ["--staged", "--cwd", cwd],
             PROJECT_ROOT,
             reviewThrough(http.fetch),
-            environment,
-            warnings.output,
+            {
+                environment,
+                output: warnings.output,
+                loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
+            },
         );
     });
     if (withoutOptIn.status !== "ERROR")
@@ -277,8 +296,12 @@ test("CLI requires experimental opt-in for Cloudflare and accepts its explicit f
             ["--experimental-provider", "--staged", "--cwd", cwd],
             PROJECT_ROOT,
             reviewThrough(http.fetch),
-            environment,
-            warnings.output,
+            {
+                environment,
+                output: warnings.output,
+                loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
+            },
         );
     });
 
@@ -299,15 +322,23 @@ test("CLI help and version bypass invalid provider configuration without credent
         ["--help"],
         PROJECT_ROOT,
         reviewThrough(http.fetch),
-        environment,
-        output.output,
+        {
+            environment,
+            output: output.output,
+            loadUserConfiguration: async () => undefined,
+            assertExclusionOverrideUnchanged: () => {},
+        },
     );
     const versionOutcome = await main(
         ["--version"],
         PROJECT_ROOT,
         reviewThrough(http.fetch),
-        environment,
-        output.output,
+        {
+            environment,
+            output: output.output,
+            loadUserConfiguration: async () => undefined,
+            assertExclusionOverrideUnchanged: () => {},
+        },
     );
 
     expect(help.status).toBe(0);

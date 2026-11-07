@@ -1,8 +1,8 @@
-import { InputLimitError } from "../src/review/provider-errors.ts";
-import { checkClefResponse } from "../src/review/providers/clef/integrity.ts";
-import { createClefUsageDiagnostics } from "../src/review/providers/cloudflare-clef.ts";
-import type { ClefModel } from "../src/type/api/config.ts";
-import type { Fetch } from "../src/type/review/request.ts";
+import { checkClefResponse } from "@/src/adapters/providers/clef/response.ts";
+import { createClefUsageDiagnostics } from "@/src/adapters/providers/cloudflare-clef.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { InputLimitError } from "@/src/audit/provider-errors.ts";
+import type { ClefModel } from "@/src/config/model.ts";
 
 // Historical, manually invoked, billable usage-counter diagnostic only. It does not prove coverage;
 // use scripts/verify-system-one.ts for regular provider conformance checks.
@@ -44,8 +44,14 @@ const usageFromResponseBody = (
 };
 
 type Emit = (line: string) => void;
+type HostedDependencies = Readonly<{
+    environment: NodeJS.ProcessEnv;
+    transport: Fetch;
+    now: () => number;
+    output: { log: Emit; error: Emit };
+}>;
 
-type MeteredRequest = { request: number; usage: HostedUsage | undefined };
+type MeteredRequest = { usage: HostedUsage | undefined };
 
 /** Totals over the metered requests; a request without parsed usage is counted as unknown. */
 const meterSummary = (requests: readonly MeteredRequest[]) => {
@@ -84,7 +90,7 @@ const createUsageMeter = (
             await response.clone().text(),
             model,
         );
-        metered.push({ request, usage });
+        metered.push({ usage });
         emit(
             JSON.stringify({
                 request,
@@ -195,11 +201,9 @@ const runDiagnostics = async (
  */
 const main = async (
     args: readonly string[],
-    environment: NodeJS.ProcessEnv,
-    transport: Fetch,
-    now: () => number,
-    output: { log: Emit; error: Emit },
+    dependencies: HostedDependencies,
 ) => {
+    const { environment, transport, now, output } = dependencies;
     const { model, extra } = parseArguments(args);
     const accountId = environment["CLOUDFLARE_ACCOUNT_ID"];
     const apiToken = environment["CLOUDFLARE_API_TOKEN"];
@@ -233,15 +237,14 @@ const main = async (
 };
 
 if (import.meta.main) {
-    const exitCode = await main(
-        process.argv.slice(2),
-        process.env,
-        (url, init) => fetch(url, init),
-        () => performance.now(),
-        {
+    const exitCode = await main(process.argv.slice(2), {
+        environment: process.env,
+        transport: (url, init) => fetch(url, init),
+        now: () => performance.now(),
+        output: {
             log: (line) => console.log(line),
             error: (line) => console.error(line),
         },
-    );
+    });
     if (exitCode !== 0) process.exitCode = exitCode;
 }

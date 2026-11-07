@@ -1,21 +1,21 @@
 import { expect, test } from "bun:test";
-
-import { assessSystemOneRequestBudget } from "@/src/review/capabilities.ts";
 import {
     createSystemOneAdapter,
     type SystemOneWireProtocol,
-} from "@/src/review/providers/system-one/adapter.ts";
-import { resolveSystemOneBinding } from "@/src/review/providers/system-one/catalog.ts";
+} from "@/src/adapters/providers/system-one/adapter.ts";
+import { resolveSystemOneBinding } from "@/src/adapters/providers/system-one/catalog.ts";
 import {
     normalizeSystemOneResponse,
     reportedUsageFrom,
     SystemOneProviderError,
     SystemOneReadinessError,
-} from "@/src/review/providers/system-one/core.ts";
+} from "@/src/adapters/providers/system-one/core.ts";
+import { assessSystemOneRequestBudget } from "@/src/audit/capabilities.ts";
 import type {
     SystemOneEvaluationContext,
+    SystemOneProviderModelBinding,
     SystemOneUsageAttempt,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
 import {
     answers,
     captureFetch,
@@ -108,7 +108,7 @@ test("capability readiness gates every protocol before HTTP", async () => {
 });
 
 test("adapter configuration is fixed before caller-owned options can change", async () => {
-    const binding = structuredClone(clefBinding);
+    const binding: SystemOneProviderModelBinding = structuredClone(clefBinding);
     const protocol = fixtureProtocol();
     const transport = captureFetch(() => plainResponse({}));
     const replacement = captureFetch(() => plainResponse({}));
@@ -141,8 +141,19 @@ test("adapter configuration is fixed before caller-owned options can change", as
 
 test("an incomplete wire answer mapping fails closed with the attempt ledger", async () => {
     const transport = captureFetch(() => plainResponse({}));
+    const binding: SystemOneProviderModelBinding = {
+        ...clefBinding,
+        capabilities: {
+            ...clefBinding.capabilities,
+            retry: {
+                ...clefBinding.capabilities.retry,
+                initialBackoffMs: 0,
+                maxBackoffMs: 0,
+            },
+        },
+    };
     const provider = createSystemOneAdapter({
-        binding: clefBinding,
+        binding,
         protocol: fixtureProtocol({
             normalize: (payload, wireRequest, model) => {
                 const normalized = normalizeSystemOneResponse(
@@ -162,20 +173,19 @@ test("an incomplete wire answer mapping fails closed with the attempt ledger", a
         (error: unknown) => error,
     );
 
-    expect(failure).toBeInstanceOf(SystemOneProviderError);
-    expect((failure as SystemOneProviderError).message).toBe(
-        "Fixture response was invalid (HTTP 200).",
-    );
-    expect((failure as SystemOneProviderError).usage).toEqual([
-        {
+    if (!(failure instanceof SystemOneProviderError))
+        throw new Error("Incomplete answer mapping did not fail as expected.");
+    expect(failure.message).toBe("Fixture response was invalid (HTTP 200).");
+    expect(failure.usage).toEqual(
+        Array.from({ length: 4 }, (_, index) => ({
             phase: "evaluation",
-            attempt: 1,
-            retry: false,
+            attempt: index + 1,
+            retry: index > 0,
             outcome: "failed",
             httpStatus: 200,
             usage: { unit: "tokens", input: 9, output: 2 },
-        },
-    ]);
+        })),
+    );
 });
 
 test("System One errors retain an immutable copy of their usage attempts", () => {

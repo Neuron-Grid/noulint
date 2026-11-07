@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-
-import { buildLocationCandidates } from "@/src/review/locations.ts";
-import type { ReviewInput } from "@/src/type/review/source.ts";
+import type { ReviewInput } from "@/src/audit/input.ts";
+import { buildLocationCandidates } from "@/src/audit/locations.ts";
 
 const labels = {
     change: "test",
@@ -411,51 +410,52 @@ test("ambiguous raw-space headers are rejected even when both splits match", () 
     expect(coverage).toEqual({ candidates: [], unsupported: true });
 });
 
+const unsupportedDiffSections = [
+    "diff --git a/valid-before.ts b/valid-before.ts",
+    "--- a/valid-before.ts",
+    "+++ b/valid-before.ts",
+    "@@ -1 +1 @@",
+    "-before",
+    "+after",
+    "diff --git a/bad-count.ts b/bad-count.ts",
+    "--- a/bad-count.ts",
+    "+++ b/bad-count.ts",
+    "@@ -1,2 +1 @@",
+    "-only one old line",
+    "+one new line",
+    "diff --git a/bad-range.ts b/bad-range.ts",
+    "--- a/bad-range.ts",
+    "+++ b/bad-range.ts",
+    "@@ -0,1 +1 @@",
+    "-invalid old start",
+    "+new line",
+    "diff --git a/binary.dat b/binary.dat",
+    "Binary files a/binary.dat and b/binary.dat differ",
+    "diff --cc combined.ts",
+    "index 1111111,2222222..3333333",
+    "@@@ -1,1 -1,1 +1,1 @@@",
+    "diff -ru old/external.ts new/external.ts",
+    "--- old/external.ts",
+    "+++ new/external.ts",
+    "@@ -1 +1 @@",
+    "-external old",
+    "+external new",
+    "diff --git a/not-listed.ts b/not-listed.ts",
+    "--- a/not-listed.ts",
+    "+++ b/not-listed.ts",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "diff --git a/valid-after.ts b/valid-after.ts",
+    "--- a/valid-after.ts",
+    "+++ b/valid-after.ts",
+    "@@ -2 +2 @@",
+    "-before",
+    "+after",
+    "",
+].join("\n");
+
 test("malformed, binary, combined, external, and unlisted diff sections stay unsupported", () => {
-    const diff = [
-        "diff --git a/valid-before.ts b/valid-before.ts",
-        "--- a/valid-before.ts",
-        "+++ b/valid-before.ts",
-        "@@ -1 +1 @@",
-        "-before",
-        "+after",
-        "diff --git a/bad-count.ts b/bad-count.ts",
-        "--- a/bad-count.ts",
-        "+++ b/bad-count.ts",
-        "@@ -1,2 +1 @@",
-        "-only one old line",
-        "+one new line",
-        "diff --git a/bad-range.ts b/bad-range.ts",
-        "--- a/bad-range.ts",
-        "+++ b/bad-range.ts",
-        "@@ -0,1 +1 @@",
-        "-invalid old start",
-        "+new line",
-        "diff --git a/binary.dat b/binary.dat",
-        "Binary files a/binary.dat and b/binary.dat differ",
-        "diff --cc combined.ts",
-        "index 1111111,2222222..3333333",
-        "@@@ -1,1 -1,1 +1,1 @@@",
-        "diff -ru old/external.ts new/external.ts",
-        "--- old/external.ts",
-        "+++ new/external.ts",
-        "@@ -1 +1 @@",
-        "-external old",
-        "+external new",
-        "diff --git a/not-listed.ts b/not-listed.ts",
-        "--- a/not-listed.ts",
-        "+++ b/not-listed.ts",
-        "@@ -1 +1 @@",
-        "-old",
-        "+new",
-        "diff --git a/valid-after.ts b/valid-after.ts",
-        "--- a/valid-after.ts",
-        "+++ b/valid-after.ts",
-        "@@ -2 +2 @@",
-        "-before",
-        "+after",
-        "",
-    ].join("\n");
     const coverage = buildLocationCandidates(
         createInput({
             source: "diff",
@@ -466,7 +466,7 @@ test("malformed, binary, combined, external, and unlisted diff sections stay uns
                 "binary.dat",
                 "valid-after.ts",
             ],
-            diff,
+            diff: unsupportedDiffSections,
         }),
     );
 

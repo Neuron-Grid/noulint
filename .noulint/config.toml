@@ -1,0 +1,11 @@
+exclude = [
+    "eval/prompt-quality/",
+    "docs/",
+    "README.md",
+    "README-ja.md",
+    "LICENSE",
+    ".gitlab-ci.yml",
+    ".gitignore",
+    "biome.json",
+    ".agent/",
+]

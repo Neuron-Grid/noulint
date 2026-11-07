@@ -7,7 +7,7 @@ fail() {
     exit 1
 }
 
-# 各関数は結果をシェル変数に設定します。fail はサブシェルを使わずにスクリプト全体を終了します。
+# fail はインストール全体を終了させるため、同じシェルで呼び出します。
 
 # タグの条件を.gitlab-ci.ymlとそろえ、改行を含む入力はgrepに渡さず拒否します。
 validate_tag() {
@@ -133,39 +133,34 @@ download_assets() {
 }
 
 # この実行ファイルのチェックサム1行だけを受け付け、余分な行や別のファイル名は拒否します。
-# 期待するdigestを expected に設定します。
-read_expected_digest() {
-    exec 3< "$checksum_file"
-    IFS= read -r checksum_line <&3 || fail "Malformed $artifact.sha256: expected a newline-terminated entry."
+# 引数は実行ファイル、チェックサム、配布物名、OS、タグの順です。
+verify_digest() {
+    exec 3< "$2"
+    IFS= read -r checksum_line <&3 || fail "Malformed $3.sha256: expected a newline-terminated entry."
     extra_line=
     if IFS= read -r extra_line <&3 || [ -n "$extra_line" ]; then
-        fail "Malformed $artifact.sha256: expected exactly one entry."
+        fail "Malformed $3.sha256: expected exactly one entry."
     fi
     exec 3<&-
     expected=${checksum_line%% *}
     case "$expected" in
-        ''|*[!0123456789abcdef]*) fail "Malformed $artifact.sha256: expected a lowercase SHA-256 digest." ;;
+        ''|*[!0123456789abcdef]*) fail "Malformed $3.sha256: expected a lowercase SHA-256 digest." ;;
     esac
-    [ "${#expected}" -eq 64 ] && [ "$checksum_line" = "$expected  $artifact" ] ||
-        fail "Malformed $artifact.sha256: expected the digest and exact artifact name."
-}
-
-# 取得した実行ファイルのSHA-256が expected と一致することを確認します。
-verify_digest() {
-    if [ "$os" = Darwin ]; then
-        digest_output=$(shasum -a 256 "$binary") || fail "Could not hash $artifact."
+    [ "${#expected}" -eq 64 ] && [ "$checksum_line" = "$expected  $3" ] ||
+        fail "Malformed $3.sha256: expected the digest and exact artifact name."
+    if [ "$4" = Darwin ]; then
+        digest_output=$(shasum -a 256 "$1") || fail "Could not hash $3."
     else
-        digest_output=$(sha256sum "$binary") || fail "Could not hash $artifact."
+        digest_output=$(sha256sum "$1") || fail "Could not hash $3."
     fi
     actual=${digest_output%% *}
-    [ "$actual" = "$expected" ] || fail "SHA-256 mismatch for $artifact in release $tag; existing installation was not changed."
+    [ "$actual" = "$expected" ] || fail "SHA-256 mismatch for $3 in release $5; existing installation was not changed."
 }
 
 binary=$stage_dir/$artifact
 checksum_file=$binary.sha256
 download_assets
-read_expected_digest
-verify_digest
+verify_digest "$binary" "$checksum_file" "$artifact" "$os" "$tag"
 
 chmod 0755 "$binary" || fail "Could not make $artifact executable."
 version_output=$("$binary" --version) || fail "Downloaded $artifact failed --version; existing installation was not changed."
@@ -175,6 +170,8 @@ version_output=$("$binary" --version) || fail "Downloaded $artifact failed --ver
 backup=$stage_dir/previous-noulint
 had_previous=no
 if [ -e "$destination" ] || [ -L "$destination" ]; then
+    [ -f "$destination" ] || [ -L "$destination" ] ||
+        fail "$destination is not a regular file or symlink; cannot replace it."
     cp -pP "$destination" "$backup" || fail "Could not back up $destination; existing installation was not changed."
     had_previous=yes
 fi

@@ -1,16 +1,21 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
 import { runReview } from "@/src/index.ts";
-import type { MeceCertificate } from "@/src/review/mece.ts";
+import type { ReviewOutput, ReviewReportLine } from "@/src/reporting/model.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
-import { collectReviewInput } from "@/src/review/source.ts";
-import type {
-    ReviewOutput,
-    ReviewReportLine,
-} from "@/src/type/review/report.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
 import { createClefTestTransport } from "@/test/clef-test-helpers.ts";
 import { withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
@@ -58,6 +63,42 @@ const typeSafeFetchFor =
         });
     };
 
+type LegacyRequest = { url: string; authorization: string | null };
+
+const expectLegacyReviewOutcomes = (
+    outcomes: Awaited<ReturnType<typeof runReview>>[],
+    requests: LegacyRequest[],
+) => {
+    expect(outcomes.slice(0, 2)).toEqual([
+        { status: "PASS", exitCode: 0 },
+        { status: "PASS", exitCode: 0 },
+    ]);
+    expect(outcomes[2]).toMatchObject({
+        status: "ERROR",
+        exitCode: 2,
+        message:
+            "Audit incomplete: 20 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
+    });
+    const incomplete = outcomes[2];
+    if (incomplete?.status !== "ERROR")
+        throw new Error("Expected an incomplete MECE audit.");
+    expect(incomplete.auditFailure?.certificate).toBe("not-issued");
+    expect(requests).toEqual([
+        {
+            url: "https://api.typesafe.ai/v1/systemone",
+            authorization: "Bearer legacy-default-key",
+        },
+        {
+            url: "https://proxy.example/review/v1/systemone",
+            authorization: "Bearer legacy-custom-key",
+        },
+        ...Array.from({ length: 4 }, () => ({
+            url: "https://api.typesafe.ai/v1/systemone",
+            authorization: "Bearer legacy-default-key",
+        })),
+    ]);
+};
+
 test("public API legacy options keep TypeSafe routing and reject incomplete responses", async () => {
     const requests: Array<{ url: string; authorization: string | null }> = [];
     const responses = [
@@ -71,7 +112,7 @@ test("public API legacy options keep TypeSafe routing and reject incomplete resp
             authorization: new Headers(init?.headers).get("authorization"),
         });
         return Response.json({
-            answers: responses[requests.length - 1],
+            answers: responses[Math.min(requests.length - 1, 2)],
             model: "jev-1.13.0",
             usage: { input_tokens: 1, output_tokens: 1 },
         });
@@ -107,35 +148,8 @@ test("public API legacy options keep TypeSafe routing and reject incomplete resp
             }),
         ),
     ];
-    expect(outcomes.slice(0, 2)).toEqual([
-        { status: "PASS", exitCode: 0 },
-        { status: "PASS", exitCode: 0 },
-    ]);
-    expect(outcomes[2]).toMatchObject({
-        status: "ERROR",
-        exitCode: 2,
-        message:
-            "Audit incomplete: 20 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
-    });
-    const incomplete = outcomes[2];
-    if (!incomplete || incomplete.status !== "ERROR")
-        throw new Error("Expected an incomplete MECE audit.");
-    expect(incomplete.auditFailure?.certificate).toBe("not-issued");
-    expect(requests).toEqual([
-        {
-            url: "https://api.typesafe.ai/v1/systemone",
-            authorization: "Bearer legacy-default-key",
-        },
-        {
-            url: "https://proxy.example/review/v1/systemone",
-            authorization: "Bearer legacy-custom-key",
-        },
-        {
-            url: "https://api.typesafe.ai/v1/systemone",
-            authorization: "Bearer legacy-default-key",
-        },
-    ]);
-});
+    expectLegacyReviewOutcomes(outcomes, requests);
+}, 15_000);
 
 test("programmatic detail limits are validated before input collection", async () => {
     const outcome = await withTemporaryRepository((cwd) =>
@@ -323,4 +337,38 @@ test("a custom endpoint key is required only when content needs sending", async 
         changed.status === "ERROR" ? changed.message : undefined,
         "NOULINT_API_KEY",
     );
+});
+
+test("an empty project target is a no-op unless a certificate is requested", async () => {
+    const repository = mkdtempSync(join(tmpdir(), "noulint-empty-project-"));
+    const certificateDirectory = mkdtempSync(
+        join(tmpdir(), "noulint-empty-certificate-"),
+    );
+    const certificatePath = join(certificateDirectory, "certificate.json");
+    const run = (path?: string) => {
+        const { output } = collectOutput();
+        return runReview({
+            cwd: repository,
+            source: "project",
+            output,
+            ...(path === undefined ? {} : { certificatePath: path }),
+        });
+    };
+
+    try {
+        execFileSync("git", ["init", "--quiet"], {
+            cwd: repository,
+            stdio: "pipe",
+        });
+        expect(await run()).toEqual({ status: "PASS", exitCode: 0 });
+        expect(await run(certificatePath)).toEqual({
+            status: "ERROR",
+            exitCode: 2,
+            message: "Empty audit target: no certificate was produced.",
+        });
+        expect(existsSync(certificatePath)).toBe(false);
+    } finally {
+        rmSync(repository, { recursive: true, force: true });
+        rmSync(certificateDirectory, { recursive: true, force: true });
+    }
 });

@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type { ReviewFileContext } from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
 import { main } from "@/src/cli/cli.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
 import type { ReviewOutcome } from "@/src/review/review.ts";
 import { runReview } from "@/src/review/review.ts";
-import type { ReviewOutput } from "@/src/type/review/report.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
-import type { ReviewFileContext } from "@/src/type/review/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
@@ -155,7 +156,12 @@ const captureMainScenarios = async (
         runReview({ ...options, fetch });
     const outcomes = await Promise.all(
         scenarios.map(({ args }) =>
-            main(args, PROJECT_ROOT, review, testEnvironment(), write),
+            main(args, PROJECT_ROOT, review, {
+                environment: testEnvironment(),
+                output: write,
+                loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
+            }),
         ),
     );
     return { outcomes, requests, output };
@@ -177,22 +183,7 @@ const questionInstructions = (request: RequestPayload, id: string) => {
     return question.instructions;
 };
 
-const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
-    const run = await withTemporaryRepository((cwd) => {
-        changeTrackedFile(cwd);
-        return captureMainScenarios(
-            cwd,
-            [{ args: argsFor(cwd, ...detailOptions) }],
-            (request) =>
-                reviewResponse(request, {
-                    baseline: THREE_NON_PASS_ANSWERS,
-                    detail: 0.84,
-                }),
-        );
-    });
-
-    expect(run.outcomes).toEqual([{ status: "BLOCK", exitCode: 1 }]);
-    expect(run.requests).toHaveLength(2);
+const expectDetailRequests = (run: MainRun) => {
     expect(
         run.requests.map(({ url, authorization }) => [url, authorization]),
     ).toEqual([
@@ -216,7 +207,9 @@ const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
             `Original review question:\n${question}`,
         );
     }
+};
 
+const expectDetailOutput = (run: MainRun) => {
     expect(
         run.output.all.filter((line) => line.startsWith("Original:")),
     ).toEqual([
@@ -260,6 +253,25 @@ const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
         "Overall integrity/conformance usage: known usage requests=0, known input=0, known output=0 tokens; unknown usage requests=0",
         "Overall total provider usage: known usage requests=2, known input=14, known output=6 tokens; unknown usage requests=0",
     ]);
+};
+
+const expectThreeNonPassDetails = async (detailOptions: readonly string[]) => {
+    const run = await withTemporaryRepository((cwd) => {
+        changeTrackedFile(cwd);
+        return captureMainScenarios(
+            cwd,
+            [{ args: argsFor(cwd, ...detailOptions) }],
+            (request) =>
+                reviewResponse(request, {
+                    baseline: THREE_NON_PASS_ANSWERS,
+                    detail: 0.84,
+                }),
+        );
+    });
+    expect(run.outcomes).toEqual([{ status: "BLOCK", exitCode: 1 }]);
+    expect(run.requests).toHaveLength(2);
+    expectDetailRequests(run);
+    expectDetailOutput(run);
 };
 
 for (const [label, detailOptions] of [
@@ -475,16 +487,16 @@ test("a detail API failure publishes no normal report or certificate and hides r
     const outcome = run.outcomes[0];
     if (outcome?.status !== "ERROR")
         throw new Error("Expected detail audit failure.");
-    expect(outcome.usageAttempts).toHaveLength(2);
+    expect(outcome.usageAttempts).toHaveLength(5);
     expect(run.outcomes).toMatchObject([
         {
             status: "ERROR",
             exitCode: 2,
             message:
-                "Detail audit is incomplete; no certificate or normal verdict was published.",
+                "Audit incomplete: 1 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
         },
     ]);
-    expect(run.requests).toHaveLength(2);
+    expect(run.requests).toHaveLength(5);
     expect(Object.keys(callAt(run, 1).payload.questions)).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
     ]);
@@ -501,7 +513,7 @@ test("a detail API failure publishes no normal report or certificate and hides r
     expect(displayed).not.toContain(API_KEY);
     expect(displayed).not.toContain(PRIVATE_CODE);
     expect(displayed).not.toContain(PRIVATE_STATE);
-});
+}, 15_000);
 
 test("an incomplete normal response is ERROR and never starts details", async () => {
     const run = await withTemporaryRepository((cwd) => {
@@ -521,10 +533,10 @@ test("an incomplete normal response is ERROR and never starts details", async ()
     });
     expect(run.outcomes[0]?.status).toBe("ERROR");
     expect(run.outcomes[0]?.exitCode).toBe(2);
-    expect(run.requests).toHaveLength(1);
+    expect(run.requests).toHaveLength(4);
     expect(run.output.all.join("\n")).not.toContain("PASS");
     expect(run.output.all.join("\n")).not.toContain("DETAIL");
-});
+}, 15_000);
 
 test("an unmatched detail response is an error and publishes no normal report", async () => {
     const run = await withTemporaryRepository((cwd) => {
@@ -553,16 +565,16 @@ test("an unmatched detail response is an error and publishes no normal report", 
     const outcome = run.outcomes[0];
     if (outcome?.status !== "ERROR")
         throw new Error("Expected detail audit failure.");
-    expect(outcome.usageAttempts).toHaveLength(2);
+    expect(outcome.usageAttempts).toHaveLength(5);
     expect(run.outcomes).toMatchObject([
         {
             status: "ERROR",
             exitCode: 2,
             message:
-                "Detail audit is incomplete; no certificate or normal verdict was published.",
+                "Audit incomplete: 1 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
         },
     ]);
-    expect(run.requests).toHaveLength(2);
+    expect(run.requests).toHaveLength(5);
     expect(Object.keys(callAt(run, 1).payload.questions)).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
     ]);
@@ -575,29 +587,9 @@ test("an unmatched detail response is an error and publishes no normal report", 
         ),
     ).toBe(false);
     expect(run.output.all).not.toContain("Audit integrity: verified");
-});
+}, 15_000);
 
-test("staged detail locations use HEAD and index snapshots, not later worktree content", async () => {
-    const run = await withTemporaryRepository((cwd) => {
-        const indexContent =
-            'const indexSnapshot = "INDEX_SNAPSHOT_MARKER";\nexport const tracked = 2;\n';
-        const worktreeContent =
-            'const worktreeSnapshot = "WORKTREE_SNAPSHOT_MARKER";\nexport const tracked = 3;\n';
-        changeTrackedFile(cwd, indexContent);
-        runGit(cwd, ["add", "tracked.ts"]);
-        changeTrackedFile(cwd, worktreeContent);
-
-        return captureMainScenarios(
-            cwd,
-            [{ args: argsFor(cwd, "--staged", "--details=all") }],
-            (request) =>
-                reviewResponse(request, {
-                    baseline: { F01_SHARED_MUTABLE_STATE: 0.8 },
-                    detail: 0.84,
-                }),
-        );
-    });
-
+const expectStagedSnapshotEvidence = (run: MainRun) => {
     expect(run.outcomes).toEqual([{ status: "PASS", exitCode: 0 }]);
     expect(run.requests).toHaveLength(2);
     const baseline = callAt(run, 0).payload;
@@ -635,6 +627,28 @@ test("staged detail locations use HEAD and index snapshots, not later worktree c
         'Related candidate: "tracked.ts":1-2 (new index)',
     );
     expect(run.output.all.join("\n")).not.toContain("WORKTREE_SNAPSHOT_MARKER");
+};
+
+test("staged detail locations use HEAD and index snapshots, not later worktree content", async () => {
+    const run = await withTemporaryRepository((cwd) => {
+        const indexContent =
+            'const indexSnapshot = "INDEX_SNAPSHOT_MARKER";\nexport const tracked = 2;\n';
+        const worktreeContent =
+            'const worktreeSnapshot = "WORKTREE_SNAPSHOT_MARKER";\nexport const tracked = 3;\n';
+        changeTrackedFile(cwd, indexContent);
+        runGit(cwd, ["add", "tracked.ts"]);
+        changeTrackedFile(cwd, worktreeContent);
+        return captureMainScenarios(
+            cwd,
+            [{ args: argsFor(cwd, "--staged", "--details=all") }],
+            (request) =>
+                reviewResponse(request, {
+                    baseline: { F01_SHARED_MUTABLE_STATE: 0.8 },
+                    detail: 0.84,
+                }),
+        );
+    });
+    expectStagedSnapshotEvidence(run);
 });
 
 test("textconv-marked changes retain detail evidence from the supplied source snapshot", async () => {

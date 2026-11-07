@@ -1,4 +1,4 @@
-import type { SystemOneResponseModelRule } from "@/src/type/review/system-one.ts";
+import type { SystemOneResponseModelRule } from "@/src/audit/system-one/model.ts";
 
 /** A provider-reported model name that the rule accepts, as a live response would report it. */
 export const reportedModelFor = (rule: SystemOneResponseModelRule) =>

@@ -5,8 +5,8 @@ import {
     createMeceEvaluation,
     createMecePlan,
     evaluateProviderResult,
-} from "@/src/review/mece.ts";
-import { acceptsReportedModel } from "@/src/review/system-one-response-model.ts";
+} from "@/src/audit/mece.ts";
+import { acceptsReportedModel } from "@/src/audit/system-one-response-model.ts";
 import {
     binding,
     createInput,

@@ -1,11 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
-
-import { analyzeReviewResult, type ReviewRow } from "@/src/review/analysis.ts";
 import {
-    buildDetailReport,
-    buildReviewReport,
-    type ReviewReportLine,
-} from "@/src/review/report.ts";
+    reviewUsageForObservations,
+    totalReviewUsage,
+} from "@/src/audit/usage.ts";
+import {
+    analyzeReviewResult,
+    type ReviewRow,
+} from "@/src/reporting/analysis.ts";
+import type {
+    ReviewDetailResult,
+    ReviewDetailSelection,
+    ReviewDetailTarget,
+} from "@/src/reporting/detail-model.ts";
 import {
     classify,
     printReviewDetails,
@@ -13,16 +19,12 @@ import {
     type ReviewOutput,
     type ReviewResult,
     writeToConsole,
-} from "@/src/review/result.ts";
+} from "@/src/reporting/output.ts";
 import {
-    reviewUsageForObservations,
-    totalReviewUsage,
-} from "@/src/review/usage.ts";
-import type {
-    ReviewDetailResult,
-    ReviewDetailSelection,
-    ReviewDetailTarget,
-} from "@/src/type/review/details.ts";
+    buildDetailReport,
+    buildReviewReport,
+    type ReviewReportLine,
+} from "@/src/reporting/report.ts";
 
 const BLOCKING_RESULT: ReviewResult = {
     answers: {

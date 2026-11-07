@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "languages": [
+    {
+      "id": "typescript",
+      "extensions": [".ts"],
+      "manifest": "typescript/manifest.json"
+    },
+    {
+      "id": "python",
+      "extensions": [".py"],
+      "manifest": "python/manifest.json"
+    },
+    {
+      "id": "rust",
+      "extensions": [".rs"],
+      "manifest": "rust/manifest.json"
+    }
+  ]
+}

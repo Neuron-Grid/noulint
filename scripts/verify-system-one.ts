@@ -1,35 +1,38 @@
-import { resolveApiConfig } from "../src/config/environment.ts";
-import {
-    createSystemOneProvider,
-    resolveSystemOneBinding,
-    resolveSystemOneSelection,
-} from "../src/review/provider-registry.ts";
-import {
-    SystemOneInputLimitError,
-    SystemOneProviderError,
-} from "../src/review/providers/system-one/core.ts";
-import { summarizeSystemOneUsage } from "../src/review/system-one-usage.ts";
-import type { ReviewConnectionOptions } from "../src/type/api/config.ts";
-import type { Fetch } from "../src/type/review/request.ts";
-import type {
-    SystemOneEvaluationContext,
-    SystemOneModelId,
-    SystemOneProvider,
-    SystemOneRequest,
-    SystemOneResult,
-} from "../src/type/review/system-one.ts";
 import {
     answerDiagnostics,
     isRecord,
     readBoundedJson,
-} from "./system-one-verification/diagnostics.ts";
+} from "@/scripts/system-one-verification/diagnostics.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import {
+    createSystemOneProvider,
+    resolveSystemOneBinding,
+    resolveSystemOneSelection,
+} from "@/src/adapters/providers/registry.ts";
+import {
+    SystemOneInputLimitError,
+    SystemOneProviderError,
+} from "@/src/adapters/providers/system-one/core.ts";
+import { assessSystemOneRequestBudget } from "@/src/audit/capabilities.ts";
+import type {
+    BuiltinSystemOneModelId,
+    SystemOneEvaluationContext,
+    SystemOneProviderModelBinding,
+    SystemOneRequest,
+    SystemOneResult,
+} from "@/src/audit/system-one/model.ts";
+import { summarizeSystemOneUsage } from "@/src/audit/system-one-usage.ts";
+import { resolveApiConfig } from "@/src/config/environment.ts";
+import type { ReviewConnectionOptions } from "@/src/config/model.ts";
+import type { SystemOneProvider } from "@/src/engine/ports/system-one.ts";
+import { settle } from "@/src/shared/async.ts";
 
 const USAGE =
     "Usage: bun scripts/verify-system-one.ts --run --model jev|clef|clef-flash [--experimental-opt-in] [--diagnose] [--invalid-wire-request] [--invalid-auth]";
 
 const isSystemOneModelId = (
     value: string | undefined,
-): value is SystemOneModelId =>
+): value is BuiltinSystemOneModelId =>
     value === "jev" || value === "clef" || value === "clef-flash";
 
 const ALLOWED_FLAGS = new Set([
@@ -85,16 +88,12 @@ type CheckReport = {
 };
 
 type Output = { log: (line: string) => void; error: (line: string) => void };
-
-type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
-
-const settle = async <T>(operation: () => Promise<T>): Promise<Settled<T>> => {
-    try {
-        return { ok: true, value: await operation() };
-    } catch (error) {
-        return { ok: false, error };
-    }
-};
+type VerificationDependencies = Readonly<{
+    environment: NodeJS.ProcessEnv;
+    transport: Fetch;
+    now: () => number;
+    output: Output;
+}>;
 
 const errorName = (error: unknown) =>
     error instanceof Error ? error.name : "UnknownError";
@@ -171,12 +170,32 @@ const localProviderOptions = (run: VerificationRun, fetch: Fetch) => {
 };
 
 /**
- * An oversized request must be rejected locally before any HTTP request. Any
- * other result breaks the verification precondition and aborts the run.
+ * Tests configured local byte limits without interpreting an absent limit as
+ * provider capacity. A configured limit must reject before any HTTP request.
  */
 const runLocalInvalidCheck = async (
     run: VerificationRun,
+    binding: SystemOneProviderModelBinding,
 ): Promise<CheckReport> => {
+    const budget = assessSystemOneRequestBudget(VERIFICATION_REQUEST, binding);
+    const { capabilities } = binding;
+    const byteLimits = [
+        budget.maxInputBytes,
+        budget.maxBodyBytes,
+        capabilities.maxStatePlusLongestQuestionTokens == null
+            ? null
+            : capabilities.maxStatePlusLongestQuestionTokens -
+              (capabilities.stateQuestionSafetyMarginTokens ?? 0),
+    ].filter((limit): limit is number => limit !== null);
+    if (byteLimits.length === 0)
+        return {
+            channel: "log",
+            report: {
+                outcome: "local-byte-budget-not-configured",
+                httpRequests: 0,
+            },
+            failed: false,
+        };
     const attempted: string[] = [];
     const localOnlyFetch: Fetch = async (input) => {
         attempted.push(input);
@@ -188,7 +207,10 @@ const runLocalInvalidCheck = async (
         createSystemOneProvider(
             localProviderOptions(run, localOnlyFetch),
         ).evaluate(
-            { ...VERIFICATION_REQUEST, state: "x".repeat(50_000) },
+            {
+                ...VERIFICATION_REQUEST,
+                state: "x".repeat(Math.min(...byteLimits) + 1),
+            },
             run.context,
         ),
     );
@@ -261,7 +283,7 @@ const probeFailureReport = (
 /** Sends the conformance request once and reports its outcome. */
 const runNormalProbe = async (
     run: VerificationRun,
-    provider: SystemOneProvider,
+    provider: Pick<SystemOneProvider, "evaluate">,
 ): Promise<CheckReport> => {
     const outcome = await settle(() =>
         provider.evaluate(VERIFICATION_REQUEST, run.context),
@@ -409,7 +431,7 @@ const runVerification = async (
     const probeFailed =
         run.runNormalProbe &&
         [
-            await execute(() => runLocalInvalidCheck(run)),
+            await execute(() => runLocalInvalidCheck(run, selection.binding)),
             await execute(() => runNormalProbe(run, selection.provider)),
         ].some(Boolean);
     const wireFailed =
@@ -427,13 +449,11 @@ const runVerification = async (
  * Entrypoint: reads arguments, environment, transport, clock, and output only
  * from its parameters, and returns the process exit code.
  */
-const main = async (
+export const main = async (
     args: readonly string[],
-    environment: NodeJS.ProcessEnv,
-    transport: Fetch,
-    now: () => number,
-    output: Output,
+    dependencies: VerificationDependencies,
 ) => {
+    const { environment, transport, now, output } = dependencies;
     const parsed = parseArguments(args);
     const providerId = parsed.modelId === "jev" ? "typesafe" : "cloudflare";
     const configuration = resolveApiConfig({
@@ -470,15 +490,14 @@ const main = async (
 };
 
 if (import.meta.main) {
-    const exitCode = await main(
-        process.argv.slice(2),
-        process.env,
-        globalThis.fetch,
-        Date.now,
-        {
+    const exitCode = await main(process.argv.slice(2), {
+        environment: process.env,
+        transport: globalThis.fetch,
+        now: Date.now,
+        output: {
             log: (line) => console.log(line),
             error: (line) => console.error(line),
         },
-    );
+    });
     if (exitCode !== 0) process.exitCode = exitCode;
 }

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type {
     AuditAggregatedResult,
     AuditRequestEvidence,
-} from "@/src/review/audit.ts";
+} from "@/src/audit/coverage.ts";
 import {
     AuditIntegrityError,
     canonicalJson,
@@ -13,13 +13,10 @@ import {
     hashJson,
     obligationsForInput,
     validateCoreRanges,
-} from "@/src/review/audit.ts";
-import { createReviewSourceSnapshot } from "@/src/review/snapshot.ts";
-import type { NoulQuestion } from "@/src/type/review/request.ts";
-import type {
-    ReviewFileContext,
-    ReviewInput,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/coverage.ts";
+import type { ReviewFileContext, ReviewInput } from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import { createReviewSourceSnapshot } from "@/src/audit/snapshot.ts";
 
 test("canonical JSON preserves sparse array length in its hash identity", () => {
     const sparseArray = Array(1);
@@ -135,6 +132,21 @@ const aggregatedResultsFor = (ids: readonly string[]) =>
         probability: 0.2,
         status: "PASS" as const,
     })) satisfies AuditAggregatedResult[];
+
+test.each([undefined, null])(
+    "audit plans reject a malformed criterion before hashing: %j",
+    (criterion) => {
+        const questions = createQuestions();
+        const criteria = questionFor(questions, "F02").criteria;
+        if (criteria === undefined)
+            throw new Error("Expected question criteria.");
+        Reflect.set(criteria, "true", criterion);
+
+        expect(() => createAuditPlan(projectInput(), questions)).toThrow(
+            "Audit rule-manifest failed: a rule question is not a valid Noul question.",
+        );
+    },
+);
 
 test("deepFreeze reaches descendants of frozen parents and stops on cycles", () => {
     const child = { value: 1 };
@@ -360,13 +372,12 @@ test("explicit question scopes create only their file obligations and enter the 
         F01: ["src/b.ts"],
         F02: ["src/a.ts"],
     });
-    const certificate = createAuditCertificate(
-        plan,
-        completeIds(plan),
-        completeIds(plan),
-        [evidenceFor(completeIds(plan))],
-        aggregatedResultsFor(completeIds(plan)),
-    );
+    const certificate = createAuditCertificate(plan, {
+        evaluated: completeIds(plan),
+        aggregated: completeIds(plan),
+        requests: [evidenceFor(completeIds(plan))],
+        aggregatedResults: aggregatedResultsFor(completeIds(plan)),
+    });
     const pathByScopeId = new Map(
         plan.snapshot.files.map(({ path, scopeId }) => [scopeId, path]),
     );
@@ -609,49 +620,14 @@ test("a missing question batch cannot silently reduce request obligations", () =
     ).toThrow(/Audit rule-manifest failed/);
 });
 
-test("a complete certificate records both exact sets and verified request evidence without source data", () => {
-    const input = projectInput([
-        sourceFile("private/path.ts", "PRIVATE_SOURCE_MARKER"),
-    ]);
-    const questions = createQuestions();
-    questionFor(questions, "F01").instructions =
-        "Check the first rule. PRIVATE_SOURCE_MARKER";
-    const plan = createAuditPlan(input, questions);
-    const ids = completeIds(plan);
-    const requests = [
-        evidenceFor(ids.slice(0, 1), [
-            { stage: "actual-1", inputTokens: 12, outputTokens: 4 },
-            { stage: "probe-only-1", inputTokens: 3, outputTokens: 0 },
-        ]),
-        {
-            ...evidenceFor(ids.slice(1), [
-                {
-                    stage: "actual",
-                    kind: "evaluation",
-                    inputTokens: 12,
-                    outputTokens: 4,
-                },
-                {
-                    stage: "actual-final",
-                    kind: "integrity",
-                    inputTokens: 12,
-                    outputTokens: 4,
-                },
-                { stage: "actual-1", kind: "integrity", status: 413 },
-            ]),
-            method: "cloudflare-clef-usage-plateau-v1",
-            questionSetHash: "c".repeat(64),
-        },
-    ];
-    const resultRecords = aggregatedResultsFor(ids);
-    const certificate = createAuditCertificate(
-        plan,
-        [...ids].reverse(),
-        ids,
-        requests,
-        [...resultRecords].reverse(),
-    );
-
+const expectCompleteCertificateRecord = (context: {
+    plan: ReturnType<typeof createAuditPlan>;
+    ids: string[];
+    requests: ReturnType<typeof evidenceFor>[];
+    resultRecords: ReturnType<typeof aggregatedResultsFor>;
+    certificate: ReturnType<typeof createAuditCertificate>;
+}) => {
+    const { plan, ids, requests, resultRecords, certificate } = context;
     expect(certificate).toMatchObject({
         snapshotHash: plan.snapshotHash,
         ruleManifestHash: plan.ruleManifestHash,
@@ -689,12 +665,28 @@ test("a complete certificate records both exact sets and verified request eviden
     expect(certificate.aggregated).toEqual([...ids].sort());
     expect(certificate.aggregatedResults).toEqual(resultRecords);
     expect(certificate.aggregationHash).toMatch(/^[0-9a-f]{64}$/);
+    expectCertificateEvidence({
+        plan,
+        ids,
+        requests,
+        resultRecords,
+        certificate,
+    });
+};
+
+const expectCertificateEvidence = (context: {
+    plan: ReturnType<typeof createAuditPlan>;
+    ids: string[];
+    requests: ReturnType<typeof evidenceFor>[];
+    resultRecords: ReturnType<typeof aggregatedResultsFor>;
+    certificate: ReturnType<typeof createAuditCertificate>;
+}) => {
+    const { plan, ids, requests, resultRecords, certificate } = context;
     expect(() =>
-        createAuditCertificate(
-            plan,
-            ids,
-            ids,
-            [
+        createAuditCertificate(plan, {
+            evaluated: ids,
+            aggregated: ids,
+            requests: [
                 {
                     ...evidenceFor(ids, [
                         {
@@ -708,29 +700,27 @@ test("a complete certificate records both exact sets and verified request eviden
                     method: "cloudflare-clef-usage-plateau-v1",
                 },
             ],
-            resultRecords,
-        ),
+            aggregatedResults: resultRecords,
+        }),
     ).toThrow(/Audit request-evidence failed/);
-    const reorderedCertificate = createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        requests,
-        resultRecords,
-    );
+    const reorderedCertificate = createAuditCertificate(plan, {
+        evaluated: ids,
+        aggregated: ids,
+        requests: requests,
+        aggregatedResults: resultRecords,
+    });
     expect(reorderedCertificate.aggregationHash).toBe(
         certificate.aggregationHash,
     );
     const changedResultRecords = resultRecords.map((record, index) =>
         index === 0 ? { ...record, probability: 0.25 } : record,
     );
-    const changedResultCertificate = createAuditCertificate(
-        plan,
-        ids,
-        ids,
-        requests,
-        changedResultRecords,
-    );
+    const changedResultCertificate = createAuditCertificate(plan, {
+        evaluated: ids,
+        aggregated: ids,
+        requests: requests,
+        aggregatedResults: changedResultRecords,
+    });
     expect(changedResultCertificate.aggregationHash).not.toBe(
         certificate.aggregationHash,
     );
@@ -745,6 +735,57 @@ test("a complete certificate records both exact sets and verified request eviden
         plan.ruleManifestHash,
     );
     expect(certificate.requests[1]?.questionSetHash).toBe("c".repeat(64));
+};
+
+test("a complete certificate records both exact sets and verified request evidence without source data", () => {
+    const input = projectInput([
+        sourceFile("private/path.ts", "PRIVATE_SOURCE_MARKER"),
+    ]);
+    const questions = createQuestions();
+    questionFor(questions, "F01").instructions =
+        "Check the first rule. PRIVATE_SOURCE_MARKER";
+    const plan = createAuditPlan(input, questions);
+    const ids = completeIds(plan);
+    const requests = [
+        evidenceFor(ids.slice(0, 1), [
+            { stage: "actual-1", inputTokens: 12, outputTokens: 4 },
+            { stage: "probe-only-1", inputTokens: 3, outputTokens: 0 },
+        ]),
+        {
+            ...evidenceFor(ids.slice(1), [
+                {
+                    stage: "actual",
+                    kind: "evaluation",
+                    inputTokens: 12,
+                    outputTokens: 4,
+                },
+                {
+                    stage: "actual-final",
+                    kind: "integrity",
+                    inputTokens: 12,
+                    outputTokens: 4,
+                },
+                { stage: "actual-1", kind: "integrity", status: 413 },
+            ]),
+            method: "cloudflare-clef-usage-plateau-v1",
+            questionSetHash: "c".repeat(64),
+        },
+    ];
+    const resultRecords = aggregatedResultsFor(ids);
+    const certificate = createAuditCertificate(plan, {
+        evaluated: [...ids].reverse(),
+        aggregated: ids,
+        requests: requests,
+        aggregatedResults: [...resultRecords].reverse(),
+    });
+
+    expectCompleteCertificateRecord({
+        plan,
+        ids,
+        requests,
+        resultRecords,
+        certificate,
+    });
 });
 
 test("evaluation rejects a missing rule obligation, duplicate IDs, and unknown IDs", () => {
@@ -759,25 +800,23 @@ test("evaluation rejects a missing rule obligation, duplicate IDs, and unknown I
 
     for (const evaluated of invalidSets) {
         expect(() =>
-            createAuditCertificate(
-                plan,
-                evaluated,
-                ids,
-                request,
-                aggregatedResultsFor(ids),
-            ),
+            createAuditCertificate(plan, {
+                evaluated: evaluated,
+                aggregated: ids,
+                requests: request,
+                aggregatedResults: aggregatedResultsFor(ids),
+            }),
         ).toThrow(/Audit evaluation failed/);
     }
 
     let failure: unknown;
     try {
-        createAuditCertificate(
-            plan,
-            ids.slice(1),
-            ids,
-            request,
-            aggregatedResultsFor(ids),
-        );
+        createAuditCertificate(plan, {
+            evaluated: ids.slice(1),
+            aggregated: ids,
+            requests: request,
+            aggregatedResults: aggregatedResultsFor(ids),
+        });
     } catch (error) {
         failure = error;
     }
@@ -802,13 +841,12 @@ test("aggregation rejects missing, duplicate, and unknown obligation IDs", () =>
 
     for (const aggregated of invalidSets) {
         expect(() =>
-            createAuditCertificate(
-                plan,
-                ids,
-                aggregated,
-                request,
-                aggregatedResultsFor(ids),
-            ),
+            createAuditCertificate(plan, {
+                evaluated: ids,
+                aggregated: aggregated,
+                requests: request,
+                aggregatedResults: aggregatedResultsFor(ids),
+            }),
         ).toThrow(/Audit aggregation failed/);
     }
 });
@@ -843,7 +881,12 @@ test("aggregated result records require exact IDs, valid probabilities, and matc
 
     for (const aggregatedResults of invalidResults) {
         expect(() =>
-            createAuditCertificate(plan, ids, ids, requests, aggregatedResults),
+            createAuditCertificate(plan, {
+                evaluated: ids,
+                aggregated: ids,
+                requests: requests,
+                aggregatedResults: aggregatedResults,
+            }),
         ).toThrow(/Audit aggregation failed/);
     }
 });
@@ -853,41 +896,42 @@ test("request evidence must have hash-shaped hashes and verified request records
     const ids = completeIds(plan);
 
     expect(() =>
-        createAuditCertificate(plan, ids, ids, [], aggregatedResultsFor(ids)),
+        createAuditCertificate(plan, {
+            evaluated: ids,
+            aggregated: ids,
+            requests: [],
+            aggregatedResults: aggregatedResultsFor(ids),
+        }),
     ).toThrow(/Audit request-evidence failed/);
     expect(() =>
-        createAuditCertificate(
-            plan,
-            ids,
-            ids,
-            [{ ...evidenceFor(ids), requestHash: "not-a-hash" }],
-            aggregatedResultsFor(ids),
-        ),
+        createAuditCertificate(plan, {
+            evaluated: ids,
+            aggregated: ids,
+            requests: [{ ...evidenceFor(ids), requestHash: "not-a-hash" }],
+            aggregatedResults: aggregatedResultsFor(ids),
+        }),
     ).toThrow(/Audit request-evidence failed/);
     expect(() =>
-        createAuditCertificate(
-            plan,
-            ids,
-            ids,
-            [{ ...evidenceFor(ids), questionSetHash: "not-a-hash" }],
-            aggregatedResultsFor(ids),
-        ),
+        createAuditCertificate(plan, {
+            evaluated: ids,
+            aggregated: ids,
+            requests: [{ ...evidenceFor(ids), questionSetHash: "not-a-hash" }],
+            aggregatedResults: aggregatedResultsFor(ids),
+        }),
     ).toThrow(/Audit request-evidence failed/);
     expect(
-        createAuditCertificate(
-            plan,
-            ids,
-            ids,
-            [evidenceFor(ids)],
-            aggregatedResultsFor(ids),
-        ).requests[0]?.questionSetHash,
+        createAuditCertificate(plan, {
+            evaluated: ids,
+            aggregated: ids,
+            requests: [evidenceFor(ids)],
+            aggregatedResults: aggregatedResultsFor(ids),
+        }).requests[0]?.questionSetHash,
     ).toBe("b".repeat(64));
     expect(() =>
-        createAuditCertificate(
-            plan,
-            ids,
-            ids,
-            [
+        createAuditCertificate(plan, {
+            evaluated: ids,
+            aggregated: ids,
+            requests: [
                 {
                     ...evidenceFor(ids, [
                         { stage: "calibration-overflow", status: 600 },
@@ -895,8 +939,8 @@ test("request evidence must have hash-shaped hashes and verified request records
                     method: "cloudflare-clef-usage-plateau-v1",
                 },
             ],
-            aggregatedResultsFor(ids),
-        ),
+            aggregatedResults: aggregatedResultsFor(ids),
+        }),
     ).toThrow(/Audit request-evidence failed/);
 });
 
@@ -911,13 +955,12 @@ test("request evidence rejects missing, duplicate, and unknown obligation IDs", 
 
     for (const requests of invalidRequests) {
         expect(() =>
-            createAuditCertificate(
-                plan,
-                ids,
-                ids,
-                requests,
-                aggregatedResultsFor(ids),
-            ),
+            createAuditCertificate(plan, {
+                evaluated: ids,
+                aggregated: ids,
+                requests: requests,
+                aggregatedResults: aggregatedResultsFor(ids),
+            }),
         ).toThrow(/Audit request-evidence failed/);
     }
 });
@@ -935,12 +978,11 @@ test("request evidence rejects usage totals outside the safe integer range", () 
     ]);
 
     expect(() =>
-        createAuditCertificate(
-            plan,
-            ids,
-            ids,
-            [request],
-            aggregatedResultsFor(ids),
-        ),
+        createAuditCertificate(plan, {
+            evaluated: ids,
+            aggregated: ids,
+            requests: [request],
+            aggregatedResults: aggregatedResultsFor(ids),
+        }),
     ).toThrow(/Audit request-evidence failed/);
 });

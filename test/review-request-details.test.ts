@@ -1,19 +1,20 @@
 import { expect, test } from "bun:test";
-import { runReviewRequest } from "@/src/review/request.ts";
-import {
-    createReviewSourceSnapshot,
-    hashSnapshotValue,
-} from "@/src/review/snapshot.ts";
-import type {
-    ReviewDirectoryIdentity,
-    ReviewFileIdentity,
-} from "@/src/type/review/files.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 import type {
     ReviewDetailLimit,
     ReviewFileContext,
     ReviewInput,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import {
+    createReviewSourceSnapshot,
+    hashSnapshotValue,
+} from "@/src/audit/snapshot.ts";
+import type {
+    ReviewDirectoryIdentity,
+    ReviewFileIdentity,
+} from "@/src/audit/source-identity.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
 import {
     completeReviewAnswers,
     recordReport,
@@ -118,14 +119,21 @@ const recordingFetch =
         return respond(request, requests.length - 1);
     };
 
-const baselineResponse = (answers: Record<string, { noul: number }>) =>
+const baselineResponse = (
+    answers: Record<string, { noul: number }>,
+    usage = { input_tokens: 7, output_tokens: 3 },
+) =>
     Response.json({
         answers: completeReviewAnswers(answers),
         model: MODEL,
-        usage: { input_tokens: 7, output_tokens: 3 },
+        usage,
     });
 
-const detailResponse = (request: RequestPayload, probability: number) =>
+const detailResponse = (
+    request: RequestPayload,
+    probability: number,
+    usage = { input_tokens: 7, output_tokens: 3 },
+) =>
     Response.json({
         answers: Object.fromEntries(
             Object.keys(request.questions).map((id) => [
@@ -134,7 +142,7 @@ const detailResponse = (request: RequestPayload, probability: number) =>
             ]),
         ),
         model: MODEL,
-        usage: { input_tokens: 7, output_tokens: 3 },
+        usage,
     });
 
 const errorResponse = (message: string) =>
@@ -207,6 +215,48 @@ test("selects highest-probability detail targets while retaining complete projec
     expect(captured.output.all.join("\n")).not.toContain("secondMarker");
 });
 
+const expectDetailFailure = (
+    captured: ReturnType<typeof recordReport>,
+    outcome: Awaited<ReturnType<typeof runReviewRequest>>,
+) => {
+    expect(
+        captured.report.all.some(
+            (line) =>
+                line.startsWith("Original:") ||
+                line.startsWith("Question:") ||
+                line.startsWith("DETAIL "),
+        ),
+    ).toBe(false);
+    expect(captured.report.all.join("\n")).toContain(
+        "Overall total provider usage:",
+    );
+    expect(captured.report.all.join("\n")).not.toContain(
+        "BLOCK     F01_SHARED_MUTABLE_STATE",
+    );
+    const report =
+        outcome.status === "ERROR" ? outcome.auditFailure : undefined;
+    expect(report).toMatchObject({
+        failureCount: 2,
+        failedEvaluationCount: 2,
+        aggregation: "not-issued",
+        certificate: "not-issued",
+    });
+    expect(report?.errors.map(({ code }) => code)).toEqual([
+        "provider-evaluation-failed",
+        "provider-evaluation-failed",
+    ]);
+    expect(
+        report?.lifecycle.map(({ questionId, questionState, status }) => [
+            questionId,
+            questionState,
+            status,
+        ]),
+    ).toEqual([
+        ["F01_SHARED_MUTABLE_STATE:c1", "sent-unanswered", "ERROR"],
+        ["F02_MUTATION_SCOPE:c1", "sent-unanswered", "ERROR"],
+    ]);
+};
+
 test("a selected detail failure does not refill the limit and hides the raw API error", async () => {
     const input = createInput([
         sourceFile("src/work.ts", "export const workMarker = true;\n"),
@@ -245,32 +295,60 @@ test("a selected detail failure does not refill the limit and hides the raw API 
         status: "ERROR",
         exitCode: 2,
         message:
-            "Detail audit is incomplete; no certificate or normal verdict was published.",
+            "Audit incomplete: 2 obligation(s) in ERROR. Provider evaluation did not complete successfully.",
     });
     expect(beforePublishCalled).toBe(false);
     expect(certificatePublished).toBe(false);
     if (captured.outcome.status !== "ERROR")
         throw new Error("Expected detail audit failure.");
-    expect(captured.outcome.usageAttempts).toHaveLength(2);
-    expect(requests).toHaveLength(2);
+    expect(captured.outcome.usageAttempts).toHaveLength(5);
+    expect(requests).toHaveLength(5);
     expect(Object.keys(requests[1]?.questions ?? {})).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
         "F02_MUTATION_SCOPE:c1",
     ]);
-    expect(
-        captured.output.all.some(
-            (line) =>
-                line.startsWith("Original:") ||
-                line.startsWith("Question:") ||
-                line.startsWith("DETAIL "),
-        ),
-    ).toBe(false);
-    expect(captured.output.all.join("\n")).toContain(
-        "Overall total provider usage:",
-    );
+    expectDetailFailure(recorded, captured.outcome);
     expect(JSON.stringify(captured).includes(API_KEY)).toBe(false);
-    expect(captured.output.all.join("\n")).not.toContain(
-        "BLOCK     F01_SHARED_MUTABLE_STATE",
+    expect(JSON.stringify(captured)).not.toContain("detail rejected with");
+});
+
+test("usage overflow keeps its original detail failure instead of blaming later unsent work", async () => {
+    const input = createInput(
+        Array.from({ length: 17 }, (_, index) =>
+            sourceFile(`src/file-${index}.ts`, "export const value = 1;\n"),
+        ),
+    );
+    const requests: RequestPayload[] = [];
+    const captured = await runWithCapturedConsole(
+        input,
+        1,
+        recordingFetch(requests, (request, index) =>
+            index === 0
+                ? baselineResponse(
+                      { F01_SHARED_MUTABLE_STATE: { noul: 0.8 } },
+                      {
+                          input_tokens: Number.MAX_SAFE_INTEGER,
+                          output_tokens: 0,
+                      },
+                  )
+                : detailResponse(request, 0.1, {
+                      input_tokens: 1,
+                      output_tokens: 0,
+                  }),
+        ),
+    );
+    expect(captured.outcome).toMatchObject({
+        status: "ERROR",
+        message:
+            "Detail audit is incomplete; no certificate or normal verdict was published.",
+    });
+    if (captured.outcome.status !== "ERROR")
+        throw new Error("Expected usage overflow to fail the detail audit.");
+    expect(captured.outcome.auditFailure).toBeUndefined();
+    expect(captured.outcome.usageAttempts).toHaveLength(3);
+    expect(requests).toHaveLength(3);
+    expect(captured.output.all.join("\n")).toContain(
+        "Provider usage totals are invalid; only the attempt ledger is available.",
     );
 });
 
@@ -289,7 +367,7 @@ test("an incomplete baseline request makes no detail request and publishes no no
 
     expect(captured.outcome.status).toBe("ERROR");
     expect(captured.outcome.exitCode).toBe(2);
-    expect(requests).toHaveLength(1);
+    expect(requests).toHaveLength(4);
     expect(requests[0]?.state.review_paths).toEqual(["src/work.ts"]);
     expect(
         captured.output.all.some(

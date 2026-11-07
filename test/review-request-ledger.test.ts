@@ -1,24 +1,23 @@
 import { expect, test } from "bun:test";
-
-import {
-    type createReviewRequest,
-    MeceFinalizationError,
-} from "@/src/review/client.ts";
+import type { ReviewResult } from "@/src/audit/evaluation-result.ts";
+import type { ReviewInput } from "@/src/audit/input.ts";
 import {
     createMeceCertificate,
     createMeceEvaluation,
     createMecePlan,
-} from "@/src/review/mece.ts";
-import { ProviderUsageError } from "@/src/review/provider-errors.ts";
-import { createReviewRequestRecorder as createLedgerRecorder } from "@/src/review/request-ledger.ts";
-import { createReviewRequestRecorder } from "@/src/review/request-recorder.ts";
+} from "@/src/audit/mece.ts";
+import { ProviderUsageError } from "@/src/audit/provider-errors.ts";
+import type { SystemOneUsageAttempt } from "@/src/audit/system-one/model.ts";
+import { createReviewRequestRecorder as createLedgerRecorder } from "@/src/engine/request-ledger.ts";
+import { createReviewRequestRecorder } from "@/src/engine/request-recorder.ts";
 import {
     type ReviewRequestRecord,
     reviewRequestLedger,
-} from "@/src/review/request-records.ts";
-import type { ReviewResult } from "@/src/type/review/response.ts";
-import type { ReviewInput } from "@/src/type/review/source.ts";
-import type { SystemOneUsageAttempt } from "@/src/type/review/system-one.ts";
+} from "@/src/engine/request-records.ts";
+import {
+    type createReviewRequest,
+    MeceFinalizationError,
+} from "@/src/review/client.ts";
 import {
     binding,
     createInput,

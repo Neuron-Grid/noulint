@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import type { MeceCertificate } from "@/src/review/mece.ts";
-import { runReviewRequest } from "@/src/review/request.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSourceName,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/input.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import { runReviewRequest } from "@/src/review/request.ts";
 import {
     completeReviewAnswers,
     recordReport,
@@ -161,7 +162,7 @@ test.each([
     status: number;
     errorType: string;
 }>)(
-    "$source HTTP $status fails closed without partition retry or publication",
+    "$source HTTP $status exhausts request retries without publication",
     async ({ source, status, errorType }) => {
         const input = createInput(source);
         const requests: RequestPayload[] = [];
@@ -185,7 +186,10 @@ test.each([
 
         expect(captured.outcome.status).toBe("ERROR");
         expect(captured.outcome.exitCode).toBe(2);
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(4);
+        expect(
+            new Set(requests.map((request) => JSON.stringify(request))).size,
+        ).toBe(1);
         expect(requests[0]?.state.review_source).toBe(source);
         expect(requests[0]?.state.review_paths).toEqual(["src/file.ts"]);
         expect(requests[0]?.state).not.toHaveProperty("review_scope");

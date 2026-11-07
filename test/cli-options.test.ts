@@ -4,107 +4,107 @@ import { HELP, parseCliOptions } from "@/src/cli/options.ts";
 
 const DEFAULT_CWD = "/default/repository";
 
-test("parses numeric and all detail limits with review modes and targets", () => {
-    const cases = [
-        {
-            args: ["--details", "3"],
-            expected: {
-                ok: true,
-                options: {
-                    action: "review",
-                    cwd: DEFAULT_CWD,
-                    source: "diff",
-                    details: 3,
-                },
+const DETAIL_CASES = [
+    {
+        args: ["--details", "3"],
+        expected: {
+            ok: true,
+            options: {
+                action: "review",
+                cwd: DEFAULT_CWD,
+                source: "diff",
+                details: 3,
             },
         },
-        {
-            args: ["--details=3"],
-            expected: {
-                ok: true,
-                options: {
-                    action: "review",
-                    cwd: DEFAULT_CWD,
-                    source: "diff",
-                    details: 3,
-                },
+    },
+    {
+        args: ["--details=3"],
+        expected: {
+            ok: true,
+            options: {
+                action: "review",
+                cwd: DEFAULT_CWD,
+                source: "diff",
+                details: 3,
             },
         },
-        {
-            args: ["--details", "all"],
-            expected: {
-                ok: true,
-                options: {
-                    action: "review",
-                    cwd: DEFAULT_CWD,
-                    source: "diff",
-                    details: "all",
-                },
+    },
+    {
+        args: ["--details", "all"],
+        expected: {
+            ok: true,
+            options: {
+                action: "review",
+                cwd: DEFAULT_CWD,
+                source: "diff",
+                details: "all",
             },
         },
-        {
-            args: ["--details=all"],
-            expected: {
-                ok: true,
-                options: {
-                    action: "review",
-                    cwd: DEFAULT_CWD,
-                    source: "diff",
-                    details: "all",
-                },
+    },
+    {
+        args: ["--details=all"],
+        expected: {
+            ok: true,
+            options: {
+                action: "review",
+                cwd: DEFAULT_CWD,
+                source: "diff",
+                details: "all",
             },
         },
-        {
-            args: ["--details", "0", "--project"],
-            expected: {
-                ok: true,
-                options: {
-                    action: "review",
-                    cwd: DEFAULT_CWD,
-                    source: "project",
-                    details: 0,
-                },
+    },
+    {
+        args: ["--details", "0", "--project"],
+        expected: {
+            ok: true,
+            options: {
+                action: "review",
+                cwd: DEFAULT_CWD,
+                source: "project",
+                details: 0,
             },
         },
-        {
-            args: ["--staged", "--details=2"],
-            expected: {
-                ok: true,
-                options: {
-                    action: "review",
-                    cwd: DEFAULT_CWD,
-                    source: "staged",
-                    details: 2,
-                },
+    },
+    {
+        args: ["--staged", "--details=2"],
+        expected: {
+            ok: true,
+            options: {
+                action: "review",
+                cwd: DEFAULT_CWD,
+                source: "staged",
+                details: 2,
             },
         },
-        {
-            args: ["--working-tree", "--details", "1"],
-            expected: {
-                ok: true,
-                options: {
-                    action: "review",
-                    cwd: DEFAULT_CWD,
-                    source: "diff",
-                    details: 1,
-                },
+    },
+    {
+        args: ["--working-tree", "--details", "1"],
+        expected: {
+            ok: true,
+            options: {
+                action: "review",
+                cwd: DEFAULT_CWD,
+                source: "diff",
+                details: 1,
             },
         },
-        {
-            args: ["--details", "4", "--cwd", "/review/target"],
-            expected: {
-                ok: true,
-                options: {
-                    action: "review",
-                    cwd: "/review/target",
-                    source: "diff",
-                    details: 4,
-                },
+    },
+    {
+        args: ["--details", "4", "--cwd", "/review/target"],
+        expected: {
+            ok: true,
+            options: {
+                action: "review",
+                cwd: "/review/target",
+                source: "diff",
+                details: 4,
             },
         },
-    ] as const;
+    },
+] as const;
 
-    for (const { args, expected } of cases) {
+test("parses numeric and all detail limits with review modes and targets", () => {
+    for (const { args, expected } of DETAIL_CASES) {
         expect(parseCliOptions(args, DEFAULT_CWD)).toEqual(expected);
     }
 });

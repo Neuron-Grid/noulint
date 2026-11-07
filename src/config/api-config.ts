@@ -3,9 +3,9 @@ import type {
     ResolvedReviewProvider,
     ReviewConnectionOptions,
     ReviewProvider,
-} from "@/src/type/api/config.ts";
+} from "@/src/config/model.ts";
 
-export type { ApiKeyEnvironmentVariable } from "@/src/type/api/config.ts";
+export type { ApiKeyEnvironmentVariable } from "@/src/config/model.ts";
 
 export const DEFAULT_API_URL = "https://api.typesafe.ai";
 
@@ -95,7 +95,8 @@ type ResolvedOf<Name extends ProviderName> = Extract<
 /** A resolved provider whose required credentials are present. */
 type CredentialedReviewProvider =
     | (ResolvedOf<"typesafe"> & { apiKey: string })
-    | (ResolvedOf<"cloudflare"> & { accountId: string; apiToken: string });
+    | (ResolvedOf<"cloudflare"> & { accountId: string; apiToken: string })
+    | ResolvedOf<"custom">;
 
 type CredentialedOf<Name extends ProviderName> = Extract<
     CredentialedReviewProvider,
@@ -158,6 +159,23 @@ const PROVIDER_CONFIGS: { [Name in ProviderName]: ProviderConfig<Name> } = {
                 accountId: provider.accountId,
                 apiToken: provider.apiToken,
             };
+        },
+    },
+    custom: {
+        resolve: (provider) => ({
+            ...provider,
+            definition: {
+                ...provider.definition,
+                base_url: resolveApiUrl(provider.definition.base_url),
+            },
+        }),
+        requireCredentials: (provider) => {
+            const resolved = provider.credentials();
+            const credentials = {
+                ...resolved,
+                headers: Object.freeze({ ...resolved.headers }),
+            };
+            return { ...provider, credentials: () => credentials };
         },
     },
 };

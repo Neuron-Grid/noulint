@@ -8,12 +8,48 @@ import {
     writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { buildSourceContext } from "@/src/review/files.ts";
-import { buildLocationCandidates } from "@/src/review/locations.ts";
+import { buildSourceContext } from "@/src/adapters/files.ts";
+import { collectUnanchoredDiffPaths } from "@/src/adapters/source/git.ts";
+import { sourceStrategies } from "@/src/adapters/source/strategies.ts";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import { buildLocationCandidates } from "@/src/audit/locations.ts";
 import { runReview } from "@/src/review/review.ts";
-import { collectUnanchoredDiffPaths } from "@/src/review/source/git.ts";
-import { collectReviewInput } from "@/src/review/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
+
+test("source strategies reject changes to shared collection policy", () => {
+    const project = sourceStrategies.project;
+    const diff = sourceStrategies.diff;
+    const limits = diff.sourceContextLimits;
+    if (limits === null) throw new Error("Missing diff context limits.");
+    const readDiff = diff.readDiff;
+    const changeLabel = diff.labels.change;
+    const maxFileBytes = limits.maxFileBytes;
+    try {
+        expect(Reflect.set(sourceStrategies, "project", diff)).toBe(false);
+        expect(Reflect.set(diff, "readDiff", () => "changed diff")).toBe(false);
+        expect(Reflect.set(diff.labels, "change", "changed label")).toBe(false);
+        expect(Reflect.set(limits, "maxFileBytes", 1)).toBe(false);
+    } finally {
+        Reflect.set(sourceStrategies, "project", project);
+        Reflect.set(diff, "readDiff", readDiff);
+        Reflect.set(diff.labels, "change", changeLabel);
+        Reflect.set(limits, "maxFileBytes", maxFileBytes);
+    }
+});
+
+test("collected labels are independent of shared policy and later snapshots", () => {
+    withTemporaryRepository((cwd) => {
+        const first = collectReviewInput(cwd, "project");
+        first.labels.change = "first custom label";
+        const second = collectReviewInput(cwd, "project", {
+            completeContext: true,
+        });
+        expect(second.labels.change).toBe("project");
+        first.labels.change = "another custom label";
+        expect(first.labels.change).toBe("another custom label");
+        expect(second.labels.change).toBe("project");
+    });
+});
 
 const createCommittedSensitivePath = (cwd: string) => {
     const path = join(cwd, "credentials.json");
@@ -196,71 +232,78 @@ test("project input includes all reviewable source without diff context limits",
     });
 });
 
+const createIgnoredSourceFixture = (cwd: string) => {
+    mkdirSync(join(cwd, "nested"));
+    writeFileSync(
+        join(cwd, ".gitignore"),
+        "tracked.ts\nforced.ts\nuntracked-ignore.ts\ncredentials.json\n",
+    );
+    writeFileSync(join(cwd, "nested", ".gitignore"), "*.ts\n!keep.ts\n");
+    const ignoredPaths = [
+        "tracked.ts",
+        "forced.ts",
+        "nested/hidden.ts",
+        "credentials.json",
+    ];
+    const allowedPaths = ["public.ts", "nested/keep.ts"];
+
+    for (const path of ignoredPaths) {
+        writeFileSync(join(cwd, path), "IGNORED_INDEX_CONTENT\n");
+    }
+    for (const path of allowedPaths) {
+        writeFileSync(join(cwd, path), "export const visible = 2;\n");
+    }
+    runGit(cwd, ["add", "-f", "--", ...ignoredPaths, ...allowedPaths]);
+    for (const path of ignoredPaths) {
+        writeFileSync(join(cwd, path), "IGNORED_WORKTREE_CONTENT\n");
+    }
+    for (const path of allowedPaths) {
+        writeFileSync(join(cwd, path), "export const visible = 3;\n");
+    }
+    writeFileSync(
+        join(cwd, "untracked-ignore.ts"),
+        "IGNORED_UNTRACKED_CONTENT\n",
+    );
+    return { ignoredPaths, allowedPaths };
+};
+
+const expectIgnoredSourceContentExcluded = (
+    input: ReturnType<typeof collectReviewInput>,
+    fixture: ReturnType<typeof createIgnoredSourceFixture>,
+) => {
+    const { ignoredPaths, allowedPaths } = fixture;
+    const { source } = input;
+    for (const path of [...ignoredPaths, "untracked-ignore.ts"]) {
+        expect(input.changedPaths).not.toContain(path);
+        expect(input.reviewablePaths).not.toContain(path);
+    }
+    for (const path of allowedPaths) {
+        expect(input.reviewablePaths).toContain(path);
+    }
+    expect(JSON.stringify(input)).not.toContain("IGNORED_INDEX_CONTENT");
+    expect(JSON.stringify(input)).not.toContain("IGNORED_WORKTREE_CONTENT");
+    expect(JSON.stringify(input)).not.toContain("IGNORED_UNTRACKED_CONTENT");
+    expect(
+        input.sourceContext.find((file) => file.path === "public.ts")?.content,
+    ).toBe(
+        source === "staged"
+            ? "export const visible = 2;\n"
+            : "export const visible = 3;\n",
+    );
+};
+
 test("Git ignore rules exclude tracked and untracked content in every source mode", () => {
     withTemporaryRepository((cwd) => {
-        mkdirSync(join(cwd, "nested"));
-        writeFileSync(
-            join(cwd, ".gitignore"),
-            "tracked.ts\nforced.ts\nuntracked-ignore.ts\ncredentials.json\n",
-        );
-        writeFileSync(join(cwd, "nested", ".gitignore"), "*.ts\n!keep.ts\n");
-        const ignoredPaths = [
-            "tracked.ts",
-            "forced.ts",
-            "nested/hidden.ts",
-            "credentials.json",
-        ];
-        const allowedPaths = ["public.ts", "nested/keep.ts"];
-
-        for (const path of ignoredPaths) {
-            writeFileSync(join(cwd, path), "IGNORED_INDEX_CONTENT\n");
-        }
-        for (const path of allowedPaths) {
-            writeFileSync(join(cwd, path), "export const visible = 2;\n");
-        }
-        runGit(cwd, ["add", "-f", "--", ...ignoredPaths, ...allowedPaths]);
-        for (const path of ignoredPaths) {
-            writeFileSync(join(cwd, path), "IGNORED_WORKTREE_CONTENT\n");
-        }
-        for (const path of allowedPaths) {
-            writeFileSync(join(cwd, path), "export const visible = 3;\n");
-        }
-        writeFileSync(
-            join(cwd, "untracked-ignore.ts"),
-            "IGNORED_UNTRACKED_CONTENT\n",
-        );
-
+        const fixture = createIgnoredSourceFixture(cwd);
         for (const source of [
             "diff",
             "staged",
             "project",
             "working-tree",
         ] as const) {
-            const input = collectReviewInput(cwd, source);
-
-            for (const path of [...ignoredPaths, "untracked-ignore.ts"]) {
-                expect(input.changedPaths).not.toContain(path);
-                expect(input.reviewablePaths).not.toContain(path);
-            }
-            for (const path of allowedPaths) {
-                expect(input.reviewablePaths).toContain(path);
-            }
-            expect(JSON.stringify(input)).not.toContain(
-                "IGNORED_INDEX_CONTENT",
-            );
-            expect(JSON.stringify(input)).not.toContain(
-                "IGNORED_WORKTREE_CONTENT",
-            );
-            expect(JSON.stringify(input)).not.toContain(
-                "IGNORED_UNTRACKED_CONTENT",
-            );
-            expect(
-                input.sourceContext.find((file) => file.path === "public.ts")
-                    ?.content,
-            ).toBe(
-                source === "staged"
-                    ? "export const visible = 2;\n"
-                    : "export const visible = 3;\n",
+            expectIgnoredSourceContentExcluded(
+                collectReviewInput(cwd, source),
+                fixture,
             );
         }
     });

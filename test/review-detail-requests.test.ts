@@ -1,18 +1,24 @@
 import { expect, test } from "bun:test";
-import { createReviewRequest } from "@/src/review/client.ts";
-import {
-    evaluateReviewDetails,
-    selectDetailTargets,
-} from "@/src/review/details.ts";
-import { printReviewDetails } from "@/src/review/result.ts";
-import type { ReviewDetailScope } from "@/src/type/review/details.ts";
-import type { Fetch, NoulQuestion } from "@/src/type/review/request.ts";
-import type { ReviewResult } from "@/src/type/review/result.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
+import type {
+    ReviewDetailTarget as AuditDetailTarget,
+    ReviewDetailScope,
+} from "@/src/audit/details/model.ts";
+import type { ReviewResult } from "@/src/audit/evaluation-result.ts";
 import type {
     ReviewFileContext,
     ReviewInput,
     ReviewSourceName,
-} from "@/src/type/review/source.ts";
+} from "@/src/audit/input.ts";
+import type { NoulQuestion } from "@/src/audit/questions.ts";
+import { evaluateReviewDetails } from "@/src/engine/details.ts";
+import type {
+    ReviewDetailResult,
+    ReviewDetailTarget,
+} from "@/src/reporting/detail-model.ts";
+import { selectDetailTargets } from "@/src/reporting/detail-selection.ts";
+import { printReviewDetails } from "@/src/reporting/output.ts";
+import { createReviewRequest } from "@/src/review/client.ts";
 
 type RequestState = {
     task: string;
@@ -139,7 +145,15 @@ const questionText = (request: RequestPayload, id: string) => {
     return question.instructions;
 };
 
-test("detail answers map by question ID and keep original review status separate", async () => {
+const questionFor = (request: RequestPayload, id: string) => {
+    const question = Object.entries(request.questions).find(
+        ([questionId]) => questionId === id,
+    )?.[1];
+    if (question === undefined) throw new Error(`Missing question ${id}.`);
+    return question;
+};
+
+const createTwoCandidateDetailRun = async () => {
     const diff = [
         "diff --git a/src/change.ts b/src/change.ts",
         "index 1111111..2222222 100644",
@@ -196,12 +210,26 @@ test("detail answers map by question ID and keep original review status separate
         throw new Error("Expected one detail request and result.");
     }
 
+    return {
+        diff,
+        input,
+        selection,
+        requestPayload,
+        results,
+    };
+};
+
+const expectTwoCandidateRequest = (
+    input: ReviewInput,
+    diff: string,
+    requestPayload: RequestPayload,
+) => {
     expect(Object.keys(requestPayload.questions)).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
         "F01_SHARED_MUTABLE_STATE:c2",
     ]);
     expect(
-        requestPayload.questions["F01_SHARED_MUTABLE_STATE:c1"]?.criteria,
+        questionFor(requestPayload, "F01_SHARED_MUTABLE_STATE:c1").criteria,
     ).toEqual({
         true: "This candidate shows that the supplied change introduced or materially worsened the original violation at the stated location.",
         false: "This candidate does not show that the supplied change introduced or materially worsened the original violation at the stated location.",
@@ -240,7 +268,15 @@ test("detail answers map by question ID and keep original review status separate
     expect(
         questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c2"),
     ).toContain("-old final\n+new final");
+};
 
+const expectTwoCandidateResults = (
+    result: NonNullable<
+        Awaited<
+            ReturnType<typeof createTwoCandidateDetailRun>
+        >["results"][number]
+    >,
+) => {
     expect(result.question).toBe(
         "Does the supplied change introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
     );
@@ -292,9 +328,18 @@ test("detail answers map by question ID and keep original review status separate
             status: "BLOCK",
         },
     ]);
+};
 
-    const output: string[] = [];
-    printReviewDetails(results, selection, ({ message }) =>
+const expectPrintedTwoCandidateResults = (
+    result: NonNullable<
+        Awaited<
+            ReturnType<typeof createTwoCandidateDetailRun>
+        >["results"][number]
+    >,
+    output: string[],
+    selection: ReturnType<typeof selectDetailTargets>,
+) => {
+    printReviewDetails([result], selection, ({ message }) =>
         output.push(message),
     );
     expect(output).toContain(
@@ -306,9 +351,22 @@ test("detail answers map by question ID and keep original review status separate
     expect(output).toContain("  Local result: BLOCK; p=0.940");
     expect(output).not.toContain("const contextOnly = true;");
     expect(result.target.row.status).toBe("WARN");
+};
+
+test("detail answers map by question ID and keep original review status separate", async () => {
+    const run = await createTwoCandidateDetailRun();
+    const result = run.results[0];
+    if (result === undefined) throw new Error("Expected a detail result.");
+    const output: string[] = [];
+    expectTwoCandidateRequest(run.input, run.diff, run.requestPayload);
+    expectTwoCandidateResults(result);
+    expectPrintedTwoCandidateResults(result, output, run.selection);
+    const target = run.selection.targets[0];
+    if (target === undefined) throw new Error("Expected a detail target.");
+    expect(result.target).toBe(target);
 });
 
-test("keeps the planned 16-question batches and never retries an oversized batch", async () => {
+test("keeps logical 16-question batches, retries the failed wire batch, and stops later batches", async () => {
     const content = Array.from(
         { length: 785 },
         (_, index) => `line ${index + 1}\n`,
@@ -324,17 +382,11 @@ test("keeps the planned 16-question batches and never retries an oversized batch
     const selection = selectDetailTargets([scope], "all");
     const requests: RequestPayload[] = [];
     const request = createRequest(requests, (payload, requestIndex) => {
-        if (requestIndex === 0) {
-            return Response.json(
-                { detail: { error_type: "max_tokens_exceeded" } },
-                { status: 400 },
-            );
-        }
-        if (requestIndex === 3) {
+        if (requestIndex > 0) {
             return Response.json(
                 {
                     detail: {
-                        error_type: "invalid_request",
+                        error_type: "max_tokens_exceeded",
                         message: "private api failure marker",
                     },
                 },
@@ -351,28 +403,22 @@ test("keeps the planned 16-question batches and never retries an oversized batch
         "F02_MUTATION_SCOPE",
         "F03_EFFECT_SEPARATION",
     ]);
-    expect(
-        requests.map(({ questions }) => Object.keys(questions).length),
-    ).toEqual([16, 16, 16, 3]);
-    for (const payload of requests) {
+    expect(requests).toHaveLength(5);
+    expect(Object.keys(requests[0]?.questions ?? {})).toHaveLength(6);
+    expect(requests.slice(2)).toEqual(Array(3).fill(requests[1]));
+    for (const payload of requests.slice(0, 2)) {
         expect(payload.state.project_source).toEqual(input.sourceContext);
         expect(payload.state.project_source?.[0]?.content).toBe(content);
         expect(payload.state.evaluation_policy).toContain(DETAIL_FOCUS_POLICY);
     }
-    expect(results.map(({ target }) => target.row.rule)).toEqual([
-        "F01_SHARED_MUTABLE_STATE",
-        "F02_MUTATION_SCOPE",
-        "F03_EFFECT_SEPARATION",
+    expect(Object.keys(requests[1]?.questions ?? {})).toHaveLength(6);
+    expect(
+        results.map(({ status, locations }) => [status, locations.length]),
+    ).toEqual([
+        ["error", 0],
+        ["error", 0],
+        ["error", 0],
     ]);
-    expect(results.map(({ status }) => status)).toEqual([
-        "error",
-        "located",
-        "error",
-    ]);
-    expect(results.map(({ locations }) => locations.length)).toEqual([
-        1, 17, 14,
-    ]);
-    expect(results[0]?.locations[0]?.candidate.id).toBe("c17");
 
     const output: string[] = [];
     printReviewDetails(results, selection, ({ message }) =>
@@ -386,7 +432,7 @@ test("keeps the planned 16-question batches and never retries an oversized batch
     expect(results[0]).not.toHaveProperty("error");
 });
 
-test("a singleton token-limit failure ends without another request", async () => {
+test("a singleton token-limit failure retries four times without another batch", async () => {
     const input = createInput("project", [
         {
             path: "src/file.ts",
@@ -404,7 +450,8 @@ test("a singleton token-limit failure ends without another request", async () =>
             ),
     );
 
-    expect(requests).toHaveLength(1);
+    expect(requests).toHaveLength(4);
+    expect(requests).toEqual(Array(4).fill(requests[0]));
     expect(Object.keys(requests[0]?.questions ?? {})).toEqual([
         "F01_SHARED_MUTABLE_STATE:c1",
     ]);
@@ -495,7 +542,7 @@ for (const scenario of invalidResponseCases) {
             throw new Error("Expected one detail result.");
         }
 
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(4);
         expect(result.status).toBe("error");
         expect(result.locations).toEqual([]);
         expect(result).not.toHaveProperty("error");
@@ -530,6 +577,78 @@ test("duplicate generated question IDs are errors and are not associated", async
     expect(results.map(({ status }) => status)).toEqual(["error", "error"]);
     expect(results.map(({ locations }) => locations)).toEqual([[], []]);
 });
+
+test("engine accepts domain-only detail targets and preserves their references", async () => {
+    const input = createInput("project", [
+        {
+            path: "src/file.ts",
+            content: "const value = 1;\n",
+            truncated: false,
+        },
+    ]);
+    const scope = createScope(input, {
+        F01_SHARED_MUTABLE_STATE: { noul: 0.8 },
+    });
+    const target = {
+        scope,
+        row: {
+            rule: "F01_SHARED_MUTABLE_STATE",
+            probability: 0.8,
+            status: "WARN",
+        },
+    } satisfies AuditDetailTarget;
+    const requests: RequestPayload[] = [];
+    const request = createRequest(requests, (payload) =>
+        successResponse(payload, 0.9),
+    );
+
+    const results = await evaluateReviewDetails([target], request);
+
+    expect(requests).toHaveLength(1);
+    expect(results[0]?.target).toBe(target);
+    expect(results[0]?.target.row).not.toHaveProperty("channel");
+});
+
+const expectMissingCandidateOutcomes = (
+    requestPayload: RequestPayload,
+    results: readonly ReviewDetailResult<ReviewDetailTarget>[],
+    selection: ReturnType<typeof selectDetailTargets>,
+) => {
+    expect(requestPayload.state.review_source).toBe("project");
+    expect(
+        questionFor(requestPayload, "F01_SHARED_MUTABLE_STATE:c1").criteria,
+    ).toEqual({
+        true: "This candidate contains concrete evidence of the original violation at the stated location.",
+        false: "This candidate does not contain concrete evidence of the original violation at the stated location.",
+    });
+    expect(
+        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
+    ).toContain(
+        "Original review question:\nDoes the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
+    );
+    expect(
+        results.map(({ status, unsupported }) => [status, unsupported]),
+    ).toEqual([
+        ["unlocated", false],
+        ["unsupported", true],
+        ["unlocated", false],
+    ]);
+    expect(results[0]?.locations[0]?.probability).toBe(0.2);
+    expect(results[0]?.locations[0]?.status).toBe("PASS");
+    const output: string[] = [];
+    printReviewDetails(results, selection, ({ message }) =>
+        output.push(message),
+    );
+    expect(output).not.toContain(
+        "Warning: Relationships across partitions are omitted.",
+    );
+    expect(output).toContain(
+        "Location status: unsupported input; no related location was identified.",
+    );
+    expect(output.join("\n")).not.toContain(
+        'const projectOnly = "do not print";',
+    );
+};
 
 test("PASS and missing candidates remain unlocated or unsupported", async () => {
     const completeInput = createInput("project", [
@@ -573,39 +692,5 @@ test("PASS and missing candidates remain unlocated or unsupported", async () => 
     if (!requestPayload) {
         throw new Error("Expected a request for the complete project source.");
     }
-    expect(requestPayload.state.review_source).toBe("project");
-    expect(
-        requestPayload.questions["F01_SHARED_MUTABLE_STATE:c1"]?.criteria,
-    ).toEqual({
-        true: "This candidate contains concrete evidence of the original violation at the stated location.",
-        false: "This candidate does not contain concrete evidence of the original violation at the stated location.",
-    });
-    expect(
-        questionText(requestPayload, "F01_SHARED_MUTABLE_STATE:c1"),
-    ).toContain(
-        "Original review question:\nDoes the supplied project source introduce mutable state that is shared across multiple functions, objects, components, threads, tasks, or execution contexts when that sharing is not reasonably necessary?",
-    );
-    expect(
-        results.map(({ status, unsupported }) => [status, unsupported]),
-    ).toEqual([
-        ["unlocated", false],
-        ["unsupported", true],
-        ["unlocated", false],
-    ]);
-    expect(results[0]?.locations[0]?.probability).toBe(0.2);
-    expect(results[0]?.locations[0]?.status).toBe("PASS");
-
-    const output: string[] = [];
-    printReviewDetails(results, selection, ({ message }) =>
-        output.push(message),
-    );
-    expect(output).not.toContain(
-        "Warning: Relationships across partitions are omitted.",
-    );
-    expect(output).toContain(
-        "Location status: unsupported input; no related location was identified.",
-    );
-    expect(output.join("\n")).not.toContain(
-        'const projectOnly = "do not print";',
-    );
+    expectMissingCandidateOutcomes(requestPayload, results, selection);
 });

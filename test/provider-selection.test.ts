@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 
 import { resolveApiConfig } from "@/src/config/environment.ts";
 import type { ReviewOptions } from "@/src/index.ts";
-import { mapSequentially } from "@/src/review/async.ts";
+import { mapSequentially } from "@/src/shared/async.ts";
 import {
     ACCOUNT_ID,
     CLOUDFLARE_TOKEN,

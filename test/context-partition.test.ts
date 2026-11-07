@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { hash } from "@/src/review/audit.ts";
+import { hash } from "@/src/audit/coverage.ts";
 import {
     type CoverageChunk,
     type CoverageSource,
@@ -11,7 +11,7 @@ import {
     type SourceSlice,
     sliceSourceBytes,
     verifyPartitionCoverage,
-} from "@/src/review/partition.ts";
+} from "@/src/audit/partition.ts";
 
 const contentBytes = (slices: readonly SourceSlice[]) =>
     slices.reduce(
@@ -197,31 +197,11 @@ test("multi-byte UTF-8 offsets are exact and never split a character", () => {
     expect(() => sliceSourceBytes(content, 0, 7)).toThrow();
 });
 
-test("coverage proof detects gaps, overlaps, duplicates, unknown sources, and hash mismatches", () => {
-    const source = file("src/a.ts", "line one\nline two\nline three\n");
-    const other = file("src/b.ts", "other\n");
-    const sources = [coverageSource(source), coverageSource(other)];
-    const exact = [
-        [chunk(source, 0, 9), chunk(other, 0, 6)],
-        [chunk(source, 9, 29)],
-    ];
-
-    expect(verifyPartitionCoverage(sources, exact)).toEqual([
-        {
-            sourceId: "file:src/a.ts",
-            mode: "partitioned",
-            byteLength: 29,
-            contentHash: hash(source.content),
-            chunkIds: ["file:src/a.ts:0-9", "file:src/a.ts:9-29"],
-        },
-        {
-            sourceId: "file:src/b.ts",
-            mode: "partitioned",
-            byteLength: 6,
-            contentHash: hash(other.content),
-            chunkIds: ["file:src/b.ts:0-6"],
-        },
-    ]);
+const expectInvalidCoverageRejected = (
+    sources: readonly CoverageSource[],
+    source: PartitionSource,
+    other: PartitionSource,
+) => {
     expect(() =>
         verifyPartitionCoverage(sources, [
             [chunk(source, 0, 9), chunk(other, 0, 6)],
@@ -263,6 +243,33 @@ test("coverage proof detects gaps, overlaps, duplicates, unknown sources, and ha
             [],
         ]),
     ).toThrow(/has no source chunks/);
+};
+
+test("coverage proof detects gaps, overlaps, duplicates, unknown sources, and hash mismatches", () => {
+    const source = file("src/a.ts", "line one\nline two\nline three\n");
+    const other = file("src/b.ts", "other\n");
+    const sources = [coverageSource(source), coverageSource(other)];
+    const exact = [
+        [chunk(source, 0, 9), chunk(other, 0, 6)],
+        [chunk(source, 9, 29)],
+    ];
+    expect(verifyPartitionCoverage(sources, exact)).toEqual([
+        {
+            sourceId: "file:src/a.ts",
+            mode: "partitioned",
+            byteLength: 29,
+            contentHash: hash(source.content),
+            chunkIds: ["file:src/a.ts:0-9", "file:src/a.ts:9-29"],
+        },
+        {
+            sourceId: "file:src/b.ts",
+            mode: "partitioned",
+            byteLength: 6,
+            contentHash: hash(other.content),
+            chunkIds: ["file:src/b.ts:0-6"],
+        },
+    ]);
+    expectInvalidCoverageRejected(sources, source, other);
 });
 
 test("coverage check returns its first failure as data and verification throws the same reason", () => {

@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
-
-import {
-    createReviewRequest,
-    MeceFinalizationError,
-} from "@/src/review/client.ts";
+import { createTypeSafeSystemOneProvider } from "@/src/adapters/providers/typesafe.ts";
+import type { ReviewInput } from "@/src/adapters/source.ts";
+import { createAuditRequest } from "@/src/engine/request.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
+import { MeceFinalizationError } from "@/src/review/client.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
-import type { ReviewInput } from "@/src/review/source.ts";
-import type { ReviewOutput } from "@/src/type/review/report.ts";
+import { binding } from "@/test/mece-test-helpers.ts";
 import { completeReviewAnswers } from "@/test/review-test-helpers.ts";
 
 /** Collects every report line a run writes through its output. */
@@ -48,7 +47,7 @@ const REVIEW_INPUT: ReviewInput = {
     skippedUnsupported: [],
 };
 
-test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
+const runMockedTypeSafeOutcomes = async () => {
     const apiKey = "test-api-key-not-a-secret";
     const authorizationHeaders: string[] = [];
     const requestUrls: string[] = [];
@@ -101,6 +100,29 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
         write,
     );
 
+    return {
+        apiKey,
+        authorizationHeaders,
+        requestUrls,
+        requestModels,
+        output,
+        pass,
+        block,
+        failed,
+    };
+};
+
+test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
+    const {
+        apiKey,
+        authorizationHeaders,
+        requestUrls,
+        requestModels,
+        output,
+        pass,
+        block,
+        failed,
+    } = await runMockedTypeSafeOutcomes();
     expect(pass.exitCode).toBe(0);
     expect(block.exitCode).toBe(1);
     expect(failed.exitCode).toBe(2);
@@ -119,7 +141,8 @@ test("mocked TypeSafe responses map to exit codes 0, 1, and 2", async () => {
 
 test("post-evaluation certificate failure retains every provider attempt", async () => {
     const sentBodies: string[] = [];
-    const request = createReviewRequest({
+    const provider = createTypeSafeSystemOneProvider({
+        binding,
         apiKey: "test-api-key",
         fetch: async (_url, init) => {
             sentBodies.push(String(init?.body));
@@ -140,6 +163,7 @@ test("post-evaluation certificate failure retains every provider attempt", async
             });
         },
     });
+    const request = createAuditRequest({ binding, provider });
     const questions = Object.fromEntries(
         Array.from({ length: 30 }, (_, index) => [
             `q${index}`,
@@ -368,4 +392,47 @@ test("redirect failures use error mode and become redacted request errors", asyn
     expect(outcome.status).toBe("ERROR");
     expect(outcome.exitCode).toBe(2);
     expect(JSON.stringify(outcome)).not.toContain(apiKey);
+});
+
+test("asynchronous snapshot gate completes before certificate or verdict publication", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const publications: unknown[] = [];
+    const { lines, write } = collectOutput();
+    const pending = runReviewRequest(
+        {
+            input: REVIEW_INPUT,
+            apiKey: "test-api-key-not-a-secret",
+            fetch: async () =>
+                Response.json({
+                    answers: completeReviewAnswers(),
+                    model: "jev-1.13.0",
+                    usage: { input_tokens: 1, output_tokens: 1 },
+                }),
+        },
+        (certificates) => {
+            publications.push(certificates);
+        },
+        async () => {
+            entered.resolve();
+            await release.promise;
+            throw new Error("Source changed during asynchronous collection.");
+        },
+        write,
+    );
+    await entered.promise;
+    try {
+        expect(publications).toEqual([]);
+        expect(lines).toEqual([]);
+    } finally {
+        release.resolve();
+    }
+    const outcome = await pending;
+    expect(outcome).toMatchObject({
+        status: "ERROR",
+        exitCode: 2,
+        message: "Source changed during asynchronous collection.",
+    });
+    expect(publications).toEqual([]);
+    expect(lines.some((line) => line.startsWith("F01"))).toBe(false);
 });

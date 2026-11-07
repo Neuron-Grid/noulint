@@ -38,7 +38,7 @@ test("installer release-tag pattern matches GitLab CI", () => {
         fileURLToPath(new URL("../.gitlab-ci.yml", import.meta.url)),
         "utf8",
     );
-    const ciPattern = /RELEASE_TAG_PATTERN: '\/\^(.+)\$\/'/.exec(ci)?.[1];
+    const ciPattern = ci.match(/RELEASE_TAG_PATTERN: '\/\^(.+)\$\/'/u)?.[1];
     expect(ciPattern).toBeDefined();
     const source = readFileSync(installer, "utf8");
     expect(source).toContain(`$versionPattern = '\\A${ciPattern}\\z'`);
@@ -82,6 +82,71 @@ const powerShell =
     Bun.which("pwsh") ??
     (HOST.platform === "win32" ? Bun.which("powershell.exe") : null);
 
+const powerShellEnvironment = (
+    hostEnvironment: Readonly<NodeJS.ProcessEnv>,
+    testEnvironment: Readonly<Record<string, string>> = {},
+) => {
+    const environment: NodeJS.ProcessEnv = {
+        ...Object.fromEntries(
+            Object.entries(hostEnvironment).filter(
+                ([name]) => !name.toUpperCase().startsWith("NOULINT_TEST_"),
+            ),
+        ),
+        NOULINT_INSTALL_SCRIPT: installer,
+        ...testEnvironment,
+    };
+    return environment;
+};
+
+test("PowerShell child environment keeps host settings and isolates test controls", () => {
+    const environment = powerShellEnvironment(
+        {
+            SystemRoot: "synthetic-system-root",
+            PATH: "synthetic-host-path",
+            LOCALAPPDATA: "synthetic-host-local-app-data",
+            NOULINT_TEST_STALE: "synthetic-stale-control",
+            nOuLiNt_TeSt_CHECKSUM: "synthetic-stale-checksum",
+        },
+        {
+            LOCALAPPDATA: "synthetic-case-local-app-data",
+            NOULINT_TEST_CHECKSUM: "synthetic-case-checksum",
+        },
+    );
+
+    expect(environment).toEqual({
+        SystemRoot: "synthetic-system-root",
+        PATH: "synthetic-host-path",
+        LOCALAPPDATA: "synthetic-case-local-app-data",
+        NOULINT_INSTALL_SCRIPT: installer,
+        NOULINT_TEST_CHECKSUM: "synthetic-case-checksum",
+    });
+
+    const childEnvironment = {
+        ...environment,
+        SystemRoot: HOST.systemRoot,
+        PATH: HOST.environment["PATH"] ?? HOST.environment["Path"] ?? "",
+    };
+    const child = Bun.spawnSync({
+        cmd: [
+            process.execPath,
+            "--no-env-file",
+            "-e",
+            "console.log(JSON.stringify({ localAppData: process.env['LOCALAPPDATA'], checksum: process.env['NOULINT_TEST_CHECKSUM'], testControls: Object.keys(process.env).filter((name) => name.toUpperCase().startsWith('NOULINT_TEST_')).sort() }))",
+        ],
+        env: childEnvironment,
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    expect(child.exitCode).toBe(0);
+    expect(new TextDecoder().decode(child.stdout)).toBe(
+        `${JSON.stringify({
+            localAppData: "synthetic-case-local-app-data",
+            checksum: "synthetic-case-checksum",
+            testControls: ["NOULINT_TEST_CHECKSUM"],
+        })}\n`,
+    );
+});
+
 function runPowerShell(
     code: string,
     env: Readonly<Record<string, string>> = {},
@@ -96,11 +161,7 @@ function runPowerShell(
             "-EncodedCommand",
             Buffer.from(code, "utf16le").toString("base64"),
         ],
-        env: {
-            ...HOST.environment,
-            NOULINT_INSTALL_SCRIPT: installer,
-            ...env,
-        },
+        env: powerShellEnvironment(HOST.environment, env),
         stdout: "pipe",
         stderr: "pipe",
         timeout: 15_000,
@@ -176,6 +237,7 @@ if (powerShell) {
         });
     }
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: Tag validation requires a PowerShell runtime.
     test.skip("tag validation requires PowerShell", () => {});
 }
 
@@ -192,6 +254,7 @@ if (powerShell && !windowsX64) {
         );
     });
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: This check requires PowerShell on an unsupported host.
     test.skip("unsupported-platform check requires PowerShell on a non-Windows-x64 host", () => {});
 }
 
@@ -333,6 +396,7 @@ if (-not $state.Disposed) { throw 'user PATH key was not disposed' }
         });
     });
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: Windows registry PATH behavior requires Windows x64 and PowerShell.
     test.skip("injected PATH boundary test requires PowerShell on Windows x64", () => {});
 }
 
@@ -461,6 +525,7 @@ if (Test-PathEntry -PathValue 'C:\\Other' -Directory $expected -ExpandPathEntry 
         });
     }
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: Installer failure checks require Windows x64 and PowerShell.
     test.skip("download and checksum failure tests require Windows x64 and PowerShell", () => {});
 }
 
@@ -515,5 +580,6 @@ if (windowsX64 && existsSync(hostname)) {
         });
     }
 } else {
+    // biome-ignore lint/suspicious/noSkippedTests: Rollback checks require the Windows hostname executable and PowerShell.
     test.skip("rollback tests require hostname.exe on Windows x64 and PowerShell", () => {});
 }

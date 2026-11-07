@@ -21,22 +21,26 @@ import {
     createSnapshotIdentityCapture as compatibilityCreateSnapshotIdentityCapture,
     createWorkingTreeSnapshotFileReader as compatibilityCreateWorkingTreeSnapshotFileReader,
     readWorkingTreeSnapshotFile as compatibilityReadWorkingTreeSnapshotFile,
-} from "@/src/review/snapshot/filesystem.ts";
+} from "@/src/adapters/snapshot/filesystem.ts";
 import {
     captureAbsoluteFileVersion,
     capturePathIdentity,
     captureRootDirectoryIdentity,
     readWorkingTreeSnapshotFile,
-} from "@/src/review/snapshot/node-filesystem.ts";
+} from "@/src/adapters/snapshot/node-filesystem.ts";
 import {
     createSnapshotIdentityCapture,
     createWorkingTreeSnapshotFileReader,
     UnsupportedPathAncestorError,
-} from "@/src/review/snapshot/policy.ts";
+} from "@/src/adapters/snapshot/policy.ts";
+import {
+    identityCaptureFor,
+    type PathState,
+} from "@/src/adapters/source/path-states.ts";
 import {
     assertReviewSnapshotUnchanged,
     collectReviewInput,
-} from "@/src/review/source.ts";
+} from "@/src/adapters/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 
 type SnapshotFileSystem = Parameters<
@@ -96,71 +100,112 @@ test("snapshot filesystem deep exports preserve their previous names", () => {
     );
 });
 
+test("identity capture keeps the first state for duplicate paths", () => {
+    const states = [
+        { path: "tracked.ts", problem: "unsafe" },
+        {
+            path: "tracked.ts",
+            identity: {
+                kind: "git",
+                mode: "100644",
+                objectId: "a".repeat(40),
+                stage: 0,
+            },
+        },
+    ] satisfies PathState[];
+
+    expect(
+        identityCaptureFor("working-tree", undefined, states)("tracked.ts"),
+    ).toEqual({
+        kind: "failed",
+        message: "Source path identity could not be captured.",
+    });
+});
+
+const createClassifiedSourceFixture = (cwd: string) => {
+    const sensitiveMarker = "SENSITIVE_TEST_MARKER";
+    const generatedMarker = "GENERATED_TEST_MARKER";
+    const binaryMarker = Buffer.from([0, 1, 2]);
+    writeFileSync(join(cwd, ".gitignore"), "*.secret\n");
+    writeFileSync(join(cwd, "private.secret"), sensitiveMarker);
+    writeFileSync(join(cwd, "credentials.json"), sensitiveMarker);
+    mkdirSync(join(cwd, "dist"));
+    writeFileSync(join(cwd, "dist", "bundle.js"), generatedMarker);
+    writeFileSync(join(cwd, "binary.dat"), binaryMarker);
+    writeFileSync(join(cwd, "visible.ts"), "export const visible = true;\n");
+    return { sensitiveMarker, generatedMarker, binaryMarker };
+};
+
+const expectSnapshotFileIdentities = (
+    files: NonNullable<
+        ReturnType<typeof collectCompleteProject>["snapshot"]
+    >["files"],
+) => {
+    for (const file of files) {
+        expect(file.contentHash).toMatch(/^[0-9a-f]{64}$/);
+        if (file.identity.kind !== "filesystem") {
+            throw new Error("Expected worktree file identity metadata.");
+        }
+        for (const value of [
+            file.identity.ino,
+            file.identity.size,
+            file.identity.mtimeNs,
+            file.identity.ctimeNs,
+        ]) {
+            expect(value).toMatch(/^\d+$/);
+        }
+    }
+};
+
+const expectSourceClassifications = (
+    snapshot: NonNullable<
+        ReturnType<typeof collectCompleteProject>["snapshot"]
+    >,
+) => {
+    const reasons = new Map(
+        snapshot.exclusions.map(({ path, reason }) => [path, reason]),
+    );
+
+    expect(snapshot.expectedSources).toEqual([
+        ".gitignore",
+        "binary.dat",
+        "credentials.json",
+        "dist/bundle.js",
+        "private.secret",
+        "tracked.ts",
+        "visible.ts",
+    ]);
+    expect(reasons).toEqual(
+        new Map([
+            ["private.secret", "gitignore"],
+            ["credentials.json", "sensitive"],
+            ["dist/bundle.js", "generated"],
+            ["binary.dat", "binary"],
+        ]),
+    );
+    expect(
+        snapshot.exclusions.find(({ path }) => path === "private.secret")
+            ?.policy,
+    ).toEqual({ source: ".gitignore", line: 1, pattern: "*.secret" });
+};
+
 test("complete snapshots classify ignored, sensitive, generated, binary, and included paths", () => {
     withTemporaryRepository((cwd) => {
-        const sensitiveMarker = "SENSITIVE_TEST_MARKER";
-        const generatedMarker = "GENERATED_TEST_MARKER";
-        const binaryMarker = Buffer.from([0, 1, 2]);
-        writeFileSync(join(cwd, ".gitignore"), "*.secret\n");
-        writeFileSync(join(cwd, "private.secret"), sensitiveMarker);
-        writeFileSync(join(cwd, "credentials.json"), sensitiveMarker);
-        mkdirSync(join(cwd, "dist"));
-        writeFileSync(join(cwd, "dist", "bundle.js"), generatedMarker);
-        writeFileSync(join(cwd, "binary.dat"), binaryMarker);
-        writeFileSync(
-            join(cwd, "visible.ts"),
-            "export const visible = true;\n",
-        );
+        const { sensitiveMarker, generatedMarker, binaryMarker } =
+            createClassifiedSourceFixture(cwd);
 
         const input = collectCompleteProject(cwd);
         const snapshot = input.snapshot;
         if (snapshot === undefined) {
             throw new Error("Expected complete source snapshot metadata.");
         }
-        const reasons = new Map(
-            snapshot.exclusions.map(({ path, reason }) => [path, reason]),
-        );
-
-        expect(snapshot.expectedSources).toEqual([
-            ".gitignore",
-            "binary.dat",
-            "credentials.json",
-            "dist/bundle.js",
-            "private.secret",
-            "tracked.ts",
-            "visible.ts",
-        ]);
-        expect(reasons).toEqual(
-            new Map([
-                ["private.secret", "gitignore"],
-                ["credentials.json", "sensitive"],
-                ["dist/bundle.js", "generated"],
-                ["binary.dat", "binary"],
-            ]),
-        );
+        expectSourceClassifications(snapshot);
+        expectSnapshotFileIdentities(snapshot.files);
         expect(
-            snapshot.exclusions.find(({ path }) => path === "private.secret")
-                ?.policy,
-        ).toEqual({ source: ".gitignore", line: 1, pattern: "*.secret" });
-        for (const file of snapshot.files) {
-            expect(file.contentHash).toMatch(/^[0-9a-f]{64}$/);
-            if (file.identity.kind !== "filesystem") {
-                throw new Error("Expected worktree file identity metadata.");
-            }
-            for (const value of [
-                file.identity.ino,
-                file.identity.size,
-                file.identity.mtimeNs,
-                file.identity.ctimeNs,
-            ]) {
-                expect(value).toMatch(/^\d+$/);
-            }
-        }
-        expect(input.sourceContext.map(({ path }) => path).toSorted()).toEqual([
-            ".gitignore",
-            "tracked.ts",
-            "visible.ts",
-        ]);
+            input.sourceContext
+                .map(({ path }) => path)
+                .toSorted((left, right) => left.localeCompare(right)),
+        ).toEqual([".gitignore", "tracked.ts", "visible.ts"]);
         expect({
             containsSensitive: JSON.stringify(input.sourceContext).includes(
                 sensitiveMarker,

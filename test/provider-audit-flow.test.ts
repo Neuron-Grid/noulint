@@ -1,12 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { collectReviewInput } from "@/src/adapters/source.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
 import type { ReviewOptions } from "@/src/index.ts";
 import { createReviewRequest } from "@/src/review/client.ts";
-import type { MeceCertificate } from "@/src/review/mece.ts";
 import { runReviewRequest } from "@/src/review/request.ts";
 import { runReview } from "@/src/review/review.ts";
-import { collectReviewInput } from "@/src/review/source.ts";
 import { runGit, withTemporaryRepository } from "@/test/git-test-helpers.ts";
 import type { RecordedRequest } from "@/test/provider-test-helpers.ts";
 import {
@@ -61,6 +61,105 @@ const expectCertificateRequestHashes = (certificate: MeceCertificate) => {
             ),
         ).toBe(true);
     }
+};
+
+const expectCanonicalRequestContext = (context: {
+    input: ReturnType<typeof collectTemporaryReviewInput>;
+    question: { type: "noul"; instructions: string };
+    recordedRequest: RecordedRequest;
+}) => {
+    const { input, question, recordedRequest } = context;
+    expect(requestBody(recordedRequest).state).toMatchObject({
+        review_source: "project",
+        review_paths: [...PROJECT_FIXTURE_PATHS],
+        project_source: input.sourceContext.map(
+            ({ path, content, truncated }) => ({
+                path,
+                content,
+                truncated,
+            }),
+        ),
+    });
+    expect(requestBody(recordedRequest).questions).toEqual({ q0: question });
+};
+
+const expectCanonicalCertificateEvidence = (certificate: MeceCertificate) => {
+    expect(certificate.integrity.status).toBe("verified");
+    expect(certificate.conformance).toEqual({
+        provider: { mode: "diagnostic-only", inputCoverage: "not-proven" },
+        localSourceByteCoverage: "complete",
+        localPartitionCoverage: "verified",
+        localRequestHashBinding: "verified",
+    });
+    expect(certificate.readiness).toMatchObject({
+        eligibility: "experimental-opt-in",
+        validation: "pending-evidence",
+        status: "experimental-opt-in",
+    });
+    expect(certificate.usage.attempts).toEqual([
+        {
+            phase: "evaluation",
+            attempt: 1,
+            retry: false,
+            outcome: "succeeded",
+            httpStatus: 200,
+            usage: { unit: "tokens", input: 7, output: 3 },
+        },
+    ]);
+    expect(certificate.usage.summary).toMatchObject({
+        evaluationAttempts: 1,
+        conformanceAttempts: 0,
+        retryAttempts: 0,
+        failedAttempts: 0,
+        totalsByUnit: { tokens: { input: 7, output: 3 } },
+        totalsByPhase: {
+            evaluation: { tokens: { input: 7, output: 3 } },
+            conformance: {},
+        },
+        retryUsageByUnit: {},
+        failedUsageByUnit: {},
+    });
+    expectCertificateRequestHashes(certificate);
+};
+
+const expect65QuestionAuditEvidence = (evidence: {
+    result: Awaited<ReturnType<ReturnType<typeof createReviewRequest>>>;
+    certificate: MeceCertificate;
+    requests: readonly RecordedRequest[];
+    model: "clef" | "clef-flash";
+    questionIds: readonly string[];
+}) => {
+    const { result, certificate, requests, model, questionIds } = evidence;
+    expect(result.answers).toEqual(
+        Object.fromEntries(questionIds.map((id) => [id, { noul: 0.1 }])),
+    );
+    expect(certificate.planned).toHaveLength(65);
+    expect(certificate.evaluated).toEqual([...certificate.planned]);
+    expect(certificate.aggregated).toEqual([...certificate.planned]);
+    expect(
+        certificate.requests
+            .map(({ obligationIds }) => obligationIds.length)
+            .toSorted((left, right) => left - right),
+    ).toEqual([1, 64]);
+    expect(
+        certificate.requests
+            .flatMap(({ obligationIds }) => obligationIds)
+            .toSorted(),
+    ).toEqual([...certificate.planned]);
+    expect(certificate.usage.summary).toMatchObject({
+        evaluationAttempts: 2,
+        conformanceAttempts: 0,
+        totalsByUnit: { tokens: { input: 14, output: 6 } },
+    });
+    expectCloudflareRequests(requests, model, 2);
+    expect(
+        requests
+            .map(
+                (request) => Object.keys(requestBody(request).questions).length,
+            )
+            .toSorted((left, right) => left - right),
+    ).toEqual([1, 64]);
+    expectCertificateRequestHashes(certificate);
 };
 
 const cloudflareProviderFor = (model: "clef" | "clef-flash") =>
@@ -156,14 +255,14 @@ test("Cloudflare no-reviewable projects and ignored-only diffs pass without cred
     const http = captureHttp();
     const warnings = captureWarnings();
 
-    const project = withTemporaryRepository((cwd) => {
+    const project = await withTemporaryRepository(async (cwd) => {
         runGit(cwd, ["rm", "tracked.ts"]);
         writeFileSync(join(cwd, "credentials.json"), '{"fixture":true}\n');
         const input = collectReviewInput(cwd, "project");
         return {
             changedPaths: input.changedPaths,
             reviewablePaths: input.reviewablePaths,
-            outcome: runReview({
+            outcome: await runReview({
                 cwd,
                 source: "project",
                 provider: { name: "cloudflare" },
@@ -172,13 +271,13 @@ test("Cloudflare no-reviewable projects and ignored-only diffs pass without cred
             }),
         };
     });
-    const ignoredDiff = withTemporaryRepository((cwd) => {
+    const ignoredDiff = await withTemporaryRepository(async (cwd) => {
         writeFileSync(join(cwd, ".gitignore"), "tracked.ts\n");
         prepareReviewSource(cwd, "diff");
         const input = collectReviewInput(cwd, "diff");
         return {
             changedPaths: input.changedPaths,
-            outcome: runReview({
+            outcome: await runReview({
                 cwd,
                 source: "diff",
                 provider: { name: "cloudflare" },
@@ -240,9 +339,9 @@ for (const model of ["clef", "clef-flash"] as const) {
         expect(outcome.status).toBe("ERROR");
         expect(outcome.exitCode).toBe(2);
         expect(JSON.stringify(outcome)).not.toContain(CLOUDFLARE_TOKEN);
-        expectCloudflareRequests(http.requests, model, 1);
+        expectCloudflareRequests(http.requests, model, 4);
         expect(warnings.messages).toEqual([]);
-    });
+    }, 15_000);
 }
 
 test("canonical Cloudflare certificate binds full context, hashes, usage, and readiness", async () => {
@@ -276,19 +375,10 @@ test("canonical Cloudflare certificate binds full context, hashes, usage, and re
     expect(result.model).toBe("clef-flash");
     expect(result).not.toHaveProperty("requestEvidence");
     expectCloudflareRequests(http.requests, "clef-flash", 1);
-    expect(requestBody(recordedRequest).state).toMatchObject({
-        review_source: "project",
-        review_paths: [...PROJECT_FIXTURE_PATHS],
-        project_source: input.sourceContext.map(
-            ({ path, content, truncated }) => ({
-                path,
-                content,
-                truncated,
-            }),
-        ),
-    });
-    expect(requestBody(recordedRequest).questions).toEqual({
-        q0: question,
+    expectCanonicalRequestContext({
+        input,
+        question,
+        recordedRequest,
     });
     expect(
         certificate.evaluations.map(
@@ -296,42 +386,7 @@ test("canonical Cloudflare certificate binds full context, hashes, usage, and re
         ),
     ).toEqual([questionId]);
     expect(certificate.requests).toHaveLength(1);
-    expect(certificate.integrity.status).toBe("verified");
-    expect(certificate.conformance).toEqual({
-        provider: { mode: "diagnostic-only", inputCoverage: "not-proven" },
-        localSourceByteCoverage: "complete",
-        localPartitionCoverage: "verified",
-        localRequestHashBinding: "verified",
-    });
-    expect(certificate.readiness).toMatchObject({
-        eligibility: "experimental-opt-in",
-        validation: "pending-evidence",
-        status: "experimental-opt-in",
-    });
-    expect(certificate.usage.attempts).toEqual([
-        {
-            phase: "evaluation",
-            attempt: 1,
-            retry: false,
-            outcome: "succeeded",
-            httpStatus: 200,
-            usage: { unit: "tokens", input: 7, output: 3 },
-        },
-    ]);
-    expect(certificate.usage.summary).toMatchObject({
-        evaluationAttempts: 1,
-        conformanceAttempts: 0,
-        retryAttempts: 0,
-        failedAttempts: 0,
-        totalsByUnit: { tokens: { input: 7, output: 3 } },
-        totalsByPhase: {
-            evaluation: { tokens: { input: 7, output: 3 } },
-            conformance: {},
-        },
-        retryUsageByUnit: {},
-        failedUsageByUnit: {},
-    });
-    expectCertificateRequestHashes(certificate);
+    expectCanonicalCertificateEvidence(certificate);
 
     await expect(request(input, { partitioned: true })).rejects.toThrow(
         "Audit scope cannot be narrowed by implicit project partitioning.",
@@ -398,7 +453,7 @@ for (const model of ["clef", "clef-flash"] as const) {
         await expect(request(input, { partitioned: false })).rejects.toThrow(
             "Audit incomplete",
         );
-        expectCloudflareRequests(http.requests, model, 1);
+        expectCloudflareRequests(http.requests, model, 4);
         const recordedRequest = http.requests[0];
         if (recordedRequest === undefined)
             throw new Error("Expected the initial project request.");
@@ -453,37 +508,13 @@ test("65 question obligations are completely covered by the canonical 64-questio
         if (certificate === undefined)
             throw new Error("Expected the completed MECE certificate.");
 
-        expect(result.answers).toEqual(
-            Object.fromEntries(questionIds.map((id) => [id, { noul: 0.1 }])),
-        );
-        expect(certificate.planned).toHaveLength(65);
-        expect(certificate.evaluated).toEqual([...certificate.planned]);
-        expect(certificate.aggregated).toEqual([...certificate.planned]);
-        expect(
-            certificate.requests
-                .map(({ obligationIds }) => obligationIds.length)
-                .toSorted(),
-        ).toEqual([1, 64]);
-        expect(
-            certificate.requests
-                .flatMap(({ obligationIds }) => obligationIds)
-                .toSorted(),
-        ).toEqual([...certificate.planned]);
-        expect(certificate.usage.summary).toMatchObject({
-            evaluationAttempts: 2,
-            conformanceAttempts: 0,
-            totalsByUnit: { tokens: { input: 14, output: 6 } },
+        expect65QuestionAuditEvidence({
+            result,
+            certificate,
+            requests: http.requests,
+            model,
+            questionIds,
         });
-        expectCloudflareRequests(http.requests, model, 2);
-        expect(
-            http.requests
-                .map(
-                    (request) =>
-                        Object.keys(requestBody(request).questions).length,
-                )
-                .toSorted(),
-        ).toEqual([1, 64]);
-        expectCertificateRequestHashes(certificate);
     }
 });
 
@@ -516,7 +547,7 @@ test("runReviewRequest does not call the certificate callback after evaluation f
     expect(outcome.status).toBe("ERROR");
     expect(outcome.exitCode).toBe(2);
     expect(certificates).toEqual([]);
-    expectCloudflareRequests(requests, "clef-flash", 1);
+    expectCloudflareRequests(requests, "clef-flash", 4);
 });
 
 test("Cloudflare detail request preserves its canonical question ID and full object context", async () => {
@@ -598,7 +629,7 @@ test("TypeSafe input-limit failures do not publish a partial audit or partition 
         throw new Error("Expected input-limit failure to be fail-closed.");
     expect(outcome.exitCode).toBe(2);
     expect(outcome.message).toContain("Audit incomplete");
-    expect(http.requests).toHaveLength(1);
+    expect(http.requests).toHaveLength(4);
     const request = http.requests[0];
     if (request === undefined)
         throw new Error("Expected the whole-project TypeSafe request.");

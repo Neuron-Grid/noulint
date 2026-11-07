@@ -1,14 +1,14 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import type { MeceCertificate } from "../src/review/mece.ts";
-import { resolveGitRoot } from "../src/review/source.ts";
-import { sourceReaderFor } from "./certificate-verification/checkout.ts";
+import { sourceReaderFor } from "@/scripts/certificate-verification/checkout.ts";
 import {
     type ReplanOutcome,
     replanCertificate,
     replanSummary,
-} from "./certificate-verification/replan.ts";
-import { verifyCertificateBundle } from "./certificate-verification/verify.ts";
+} from "@/scripts/certificate-verification/replan.ts";
+import { verifyCertificateBundle } from "@/scripts/certificate-verification/verify.ts";
+import { resolveGitRoot } from "@/src/adapters/source.ts";
+import type { MeceCertificate } from "@/src/audit/mece.ts";
 
 const usage =
     "Usage: bun --no-env-file scripts/verify-certificate.ts <bundle.json> [--repo <path>] [--replan]";
@@ -48,16 +48,17 @@ const parseArguments = (args: readonly string[]): ParsedArguments => {
 
 /** Re-plans certificates in order, stopping at the first one the tree does not reproduce. */
 const replanAll = (
-    replan: (certificate: MeceCertificate) => ReplanOutcome,
+    replan: (certificate: MeceCertificate) => Promise<ReplanOutcome>,
     certificates: readonly MeceCertificate[],
     outcomes: readonly ReplanOutcome[] = [],
-): readonly ReplanOutcome[] => {
+): Promise<readonly ReplanOutcome[]> => {
     const [certificate, ...rest] = certificates;
-    if (certificate === undefined) return outcomes;
-    const outcome = replan(certificate);
-    return outcome.status === "not-reproduced"
-        ? [...outcomes, outcome]
-        : replanAll(replan, rest, [...outcomes, outcome]);
+    if (certificate === undefined) return Promise.resolve(outcomes);
+    return replan(certificate).then((outcome) =>
+        outcome.status === "not-reproduced"
+            ? [...outcomes, outcome]
+            : replanAll(replan, rest, [...outcomes, outcome]),
+    );
 };
 
 type Output = { log: (text: string) => void; error: (text: string) => void };
@@ -65,10 +66,10 @@ type Output = { log: (text: string) => void; error: (text: string) => void };
 const json = (value: unknown) => JSON.stringify(value, null, 2);
 
 /** Verifies one bundle against a checkout, optionally re-planning it, and returns the exit code. */
-export const main = (
+export const main = async (
     args: readonly string[],
     output: Output = console,
-): number => {
+): Promise<number> => {
     const parsed = parseArguments(args);
     if (!parsed.ok) {
         output.error(usage);
@@ -80,7 +81,7 @@ export const main = (
     const result = verifyCertificateBundle(bundle, sourceReaderFor(root));
     const outcomes =
         result.status === "verified" && replan
-            ? replanAll(
+            ? await replanAll(
                   (certificate) => replanCertificate(root, certificate),
                   (bundle as { certificates: MeceCertificate[] }).certificates,
               )
@@ -105,4 +106,4 @@ export const main = (
     return result.status === "verified" ? 0 : 1;
 };
 
-if (import.meta.main) process.exitCode = main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

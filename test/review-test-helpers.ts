@@ -1,5 +1,5 @@
-import type { ReviewOutput } from "@/src/type/review/report.ts";
-import type { ReviewResult } from "@/src/type/review/response.ts";
+import type { ReviewResult } from "@/src/audit/evaluation-result.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
 
 // Synthetic fixture, not a recorded API response. Keep IDs independent of production questions.
 const REVIEW_RULE_IDS = [

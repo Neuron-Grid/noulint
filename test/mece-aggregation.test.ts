@@ -1,15 +1,18 @@
 import { expect, test } from "bun:test";
 
-import { aggregateMeceEvaluations } from "@/src/review/mece/aggregation.ts";
-import { createMecePlan } from "@/src/review/mece.ts";
+import { aggregateMeceEvaluations } from "@/src/audit/mece/aggregation.ts";
+import { createMecePlan } from "@/src/audit/mece.ts";
 import {
     bindingWithStateBudget,
     evaluateAll,
     multiFileProject,
+    partitionedRules,
 } from "@/test/partition-test-helpers.ts";
 
 const partitionedPlan = () =>
-    createMecePlan(multiFileProject(), bindingWithStateBudget(20_000));
+    createMecePlan(multiFileProject(), bindingWithStateBudget(20_000), {
+        rules: partitionedRules,
+    });
 
 test("aggregation takes the maximum over every planned partition answer", () => {
     const plan = partitionedPlan();

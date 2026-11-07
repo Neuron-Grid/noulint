@@ -1,19 +1,19 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } from "@/src/review/provider-registry.ts";
 import {
     hashSystemOneRequest,
     SystemOneProviderError,
-} from "@/src/review/providers/system-one/core.ts";
+} from "@/src/adapters/providers/system-one/core.ts";
 import type {
     SystemOneAnswer,
     SystemOneProviderModelBinding,
     SystemOneRequest,
-} from "@/src/type/review/system-one.ts";
+} from "@/src/audit/system-one/model.ts";
 import {
     answers,
     answersForWire,
+    bindingWithCapabilities,
     captureFetch,
     contextFor,
     makeRawResult,
@@ -25,11 +25,30 @@ import {
 
 const PROJECT_ROOT = join(import.meta.dir, "..");
 
+const createNoWaitProvider = (
+    providerCase: (typeof providerCases)[number],
+    fetch: Parameters<(typeof providerCases)[number]["createBoundProvider"]>[1],
+) => {
+    const source = providerCase.binding;
+    const binding: SystemOneProviderModelBinding = bindingWithCapabilities(
+        source,
+        {
+            ...source.capabilities,
+            retry: {
+                ...source.capabilities.retry,
+                initialBackoffMs: 0,
+                maxBackoffMs: 0,
+            },
+        },
+    );
+    return providerCase.createBoundProvider(binding, fetch);
+};
+
 test("Jev provider captures the global fetch at construction", () => {
     const script = `
 import assert from "node:assert/strict";
-const { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "review", "provider-registry.ts"))});
-const { createTypeSafeSystemOneProvider } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "review", "providers", "typesafe.ts"))});
+const { SYSTEM_ONE_PROVIDER_MODEL_BINDINGS } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "adapters", "providers", "registry.ts"))});
+const { createTypeSafeSystemOneProvider } = await import(${JSON.stringify(join(PROJECT_ROOT, "src", "adapters", "providers", "typesafe.ts"))});
 const { contextFor, providerCases, request, successResponse } = await import(${JSON.stringify(join(PROJECT_ROOT, "test", "system-one-test-helpers.ts"))});
 const jevCase = providerCases.find(({ providerId }) => providerId === "typesafe");
 const jevBinding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS.find(({ providerId, modelId }) => providerId === "typesafe" && modelId === "jev");
@@ -68,6 +87,69 @@ assert.equal(replacementFetchCalls, 0);
     expect(result.stderr).toBe("");
 });
 
+test("Jev sends the complete multi-megabyte state through the injected HTTP transport", async () => {
+    const providerCase = providerCases.find(
+        ({ providerId, modelId }) =>
+            providerId === "typesafe" && modelId === "jev",
+    );
+    if (providerCase === undefined)
+        throw new Error("Missing Jev provider fixture.");
+
+    const fullState = `source-start\n${"x".repeat(2 * 1024 * 1024)}\nsource-end`;
+    const transport = captureFetch(() => successResponse(providerCase));
+    const provider = providerCase.createProvider(transport.fetch);
+    const result = await provider.evaluate(
+        { ...request, state: fullState },
+        contextFor(providerCase),
+    );
+
+    expect(result.providerId).toBe("typesafe");
+    expect(transport.requests).toHaveLength(1);
+    const body = transport.requests[0]?.init?.body;
+    if (typeof body !== "string")
+        throw new Error("Jev transport did not receive a serialized body.");
+    expect(body.length).toBeGreaterThan(1_048_576);
+    expect(JSON.parse(body).state).toBe(fullState);
+});
+
+test("Jev provider-side input-limit rejection remains an error with its attempt recorded", async () => {
+    const providerCase = providerCases.find(
+        ({ providerId, modelId }) =>
+            providerId === "typesafe" && modelId === "jev",
+    );
+    if (providerCase === undefined)
+        throw new Error("Missing Jev provider fixture.");
+    const transport = captureFetch(
+        () =>
+            new Response(
+                JSON.stringify({
+                    detail: { error_type: "max_tokens_exceeded" },
+                }),
+                { status: 400 },
+            ),
+    );
+    const provider = createNoWaitProvider(providerCase, transport.fetch);
+
+    await expect(
+        provider.evaluate(request, {
+            ...contextFor(providerCase),
+            usagePhase: "conformance",
+        }),
+    ).rejects.toMatchObject({
+        name: "SystemOneInputLimitError",
+        usage: [
+            {
+                phase: "conformance",
+                attempt: 1,
+                retry: false,
+                outcome: "failed",
+                httpStatus: 400,
+            },
+        ],
+    });
+    expect(transport.requests).toHaveLength(1);
+});
+
 const scoreRoundingResponse = (
     providerCase: (typeof providerCases)[number],
     reportedScore: number,
@@ -97,13 +179,132 @@ const scoreRoundingResponse = (
     );
 };
 
+const invalidConfidenceAnswersFor = (
+    wireAnswers: Record<string, SystemOneAnswer>,
+    choiceId: string,
+) =>
+    JSON.stringify(
+        Object.fromEntries(
+            Object.entries(wireAnswers).map(([id, answer]) => [
+                id,
+                id === choiceId
+                    ? {
+                          type: "choice",
+                          choice: "accept",
+                          probabilities: { accept: 0.8, reject: 0.2 },
+                          confidence: 1.1,
+                      }
+                    : answer,
+            ]),
+        ),
+    );
+
+const changedScoreAnswersFor = (
+    wireAnswers: Record<string, SystemOneAnswer>,
+    scoreId: string,
+    change: (
+        answer: Extract<SystemOneAnswer, { type: "score" }>,
+    ) => Extract<SystemOneAnswer, { type: "score" }>,
+) =>
+    JSON.stringify(
+        Object.fromEntries(
+            Object.entries(wireAnswers).map(([id, answer]) => [
+                id,
+                id === scoreId && answer.type === "score"
+                    ? change(answer)
+                    : answer,
+            ]),
+        ),
+    );
+
+const wrapAnswers = (
+    providerCase: (typeof providerCases)[number],
+    rawAnswers: string,
+) => wrapResponse(providerCase, makeRawResult(providerCase, rawAnswers));
+
+const wrapRawResult = (
+    providerCase: (typeof providerCases)[number],
+    result: string,
+) => wrapResponse(providerCase, result);
+
+const malformedNumericAndDuplicateResponsesFor = (
+    providerCase: (typeof providerCases)[number],
+) => [
+    wrapRawResult(
+        providerCase,
+        makeRawResult(providerCase).replace('"noul":0.91', '"noul":1e999'),
+    ),
+    wrapRawResult(
+        providerCase,
+        makeRawResult(providerCase).replace(
+            '"noul":0.91',
+            '"noul":0.4,"noul":0.5',
+        ),
+    ),
+];
+
+const malformedResponsesFor = (
+    providerCase: (typeof providerCases)[number],
+): string[] => {
+    const wireAnswers = answersForWire(providerCase);
+    const firstAnswer = Object.entries(wireAnswers)[0];
+    if (firstAnswer === undefined)
+        throw new Error("Missing System One answer fixture.");
+    const missingAnswers = JSON.stringify(Object.fromEntries([firstAnswer]));
+    const unknownAnswers = JSON.stringify({
+        ...wireAnswers,
+        unexpected: { type: "noul", noul: 0.2 },
+    });
+    const choiceId =
+        providerCase.binding.questionIdStrategy === "preserve"
+            ? "choice:behavior"
+            : "q1";
+    const invalidConfidence = invalidConfidenceAnswersFor(
+        wireAnswers,
+        choiceId,
+    );
+    const scoreId =
+        providerCase.binding.questionIdStrategy === "preserve"
+            ? "score:quality"
+            : "q2";
+    const invalidScoreLegend = changedScoreAnswersFor(
+        wireAnswers,
+        scoreId,
+        (answer) => ({
+            ...answer,
+            legend: { ...answer.legend, "1": "not submitted" },
+        }),
+    );
+    const invalidWeightedScore = changedScoreAnswersFor(
+        wireAnswers,
+        scoreId,
+        (answer) => ({ ...answer, score: 1.25 }),
+    );
+    return [
+        wrapAnswers(providerCase, missingAnswers),
+        wrapAnswers(providerCase, unknownAnswers),
+        wrapAnswers(providerCase, invalidConfidence),
+        wrapAnswers(providerCase, invalidScoreLegend),
+        wrapAnswers(providerCase, invalidWeightedScore),
+        wrapRawResult(
+            providerCase,
+            makeRawResult(providerCase, JSON.stringify(answers), "wrong-model"),
+        ),
+        ...malformedNumericAndDuplicateResponsesFor(providerCase),
+        "{malformed",
+    ];
+};
+
 for (const providerCase of providerCases) {
     if (providerCase.providerId === "cloudflare") {
         test(`${providerCase.name} ${providerCase.modelId === "clef" ? "normalizes" : "does not inherit"} the three-decimal score normalization`, async () => {
             const transport = captureFetch(() =>
                 scoreRoundingResponse(providerCase, 1.819),
             );
-            const provider = providerCase.createProvider(transport.fetch);
+            const provider = createNoWaitProvider(
+                providerCase,
+                transport.fetch,
+            );
 
             if (providerCase.modelId === "clef") {
                 const result = await provider.evaluate(
@@ -129,7 +330,9 @@ for (const providerCase of providerCases) {
                     provider.evaluate(request, contextFor(providerCase)),
                 ).rejects.toBeInstanceOf(SystemOneProviderError);
             }
-            expect(transport.requests).toHaveLength(1);
+            expect(transport.requests).toHaveLength(
+                providerCase.modelId === "clef" ? 1 : 4,
+            );
         });
     }
 
@@ -138,12 +341,15 @@ for (const providerCase of providerCases) {
             const transport = captureFetch(() =>
                 scoreRoundingResponse(providerCase, reportedScore),
             );
-            const provider = providerCase.createProvider(transport.fetch);
+            const provider = createNoWaitProvider(
+                providerCase,
+                transport.fetch,
+            );
 
             await expect(
                 provider.evaluate(request, contextFor(providerCase)),
             ).rejects.toBeInstanceOf(SystemOneProviderError);
-            expect(transport.requests).toHaveLength(1);
+            expect(transport.requests).toHaveLength(4);
         };
 
         test("Clef rejects mismatches outside its three-decimal rounding bound", async () => {
@@ -167,7 +373,13 @@ for (const providerCase of providerCases) {
         expect(result.modelId).toBe(providerCase.modelId);
         expect(result.requestedModel).toBe(providerCase.requestedModel);
         expect(result.reportedModel).toBe(providerCase.reportedModel);
-        expect(result.capabilityVersion).toBe("system-one-capabilities-v1");
+        expect(result.capabilityVersion).toBe(
+            providerCase.providerId === "custom-provider:fixture"
+                ? "system-one-custom-capabilities-v1"
+                : providerCase.providerId === "typesafe"
+                  ? "system-one-capabilities-v2"
+                  : "system-one-capabilities-v1",
+        );
         expect(result.answers).toEqual(answers);
         expect(result.context.audit?.contextPlanIds).toEqual([
             "context-plan-2",
@@ -189,9 +401,9 @@ for (const providerCase of providerCases) {
         expect(result.hashes.questions).toMatch(/^[a-f0-9]{64}$/u);
         expect(transport.requests).toHaveLength(1);
         expect(transport.requests[0]?.url).toContain(
-            providerCase.modelId === "jev"
-                ? "/v1/systemone"
-                : `/ai/run/@cf/cloudflare/${providerCase.requestedModel}`,
+            providerCase.providerId === "cloudflare"
+                ? `/ai/run/@cf/cloudflare/${providerCase.requestedModel}`
+                : "/v1/systemone",
         );
         expect(String(transport.requests[0]?.init?.body)).toContain(
             providerCase.requestedModel,
@@ -199,118 +411,28 @@ for (const providerCase of providerCases) {
         const sentBody = JSON.parse(String(transport.requests[0]?.init?.body));
         expect(sentBody.state).toEqual(request.state);
         expect(Object.keys(sentBody.questions)).toEqual(
-            providerCase.providerId === "typesafe"
+            providerCase.binding.questionIdStrategy === "preserve"
                 ? Object.keys(request.questions)
                 : ["q0", "q1", "q2"],
         );
     });
 
     test(`${providerCase.name} rejects malformed, duplicate-key and incomplete responses`, async () => {
-        const wireAnswers = answersForWire(providerCase);
-        const firstAnswer = Object.entries(wireAnswers)[0];
-        if (firstAnswer === undefined)
-            throw new Error("Missing System One answer fixture.");
-        const missingAnswers = JSON.stringify(
-            Object.fromEntries([firstAnswer]),
-        );
-        const unknownAnswers = JSON.stringify({
-            ...wireAnswers,
-            unexpected: { type: "noul", noul: 0.2 },
-        });
-        const choiceId =
-            providerCase.providerId === "typesafe" ? "choice:behavior" : "q1";
-        const invalidAnswers = Object.fromEntries(
-            Object.entries(wireAnswers).map(([id, answer]) => [
-                id,
-                id === choiceId
-                    ? {
-                          type: "choice",
-                          choice: "accept",
-                          probabilities: { accept: 0.8, reject: 0.2 },
-                          confidence: 1.1,
-                      }
-                    : answer,
-            ]),
-        );
-        const invalidConfidence = JSON.stringify(invalidAnswers);
-        const scoreId =
-            providerCase.providerId === "typesafe" ? "score:quality" : "q2";
-        const withChangedScore = (
-            change: (
-                answer: Extract<SystemOneAnswer, { type: "score" }>,
-            ) => Extract<SystemOneAnswer, { type: "score" }>,
-        ) => {
-            const entries: Array<[string, SystemOneAnswer]> = [];
-            for (const [id, answer] of Object.entries(wireAnswers)) {
-                entries.push([
-                    id,
-                    id === scoreId && answer.type === "score"
-                        ? change(answer)
-                        : answer,
-                ]);
-            }
-            return JSON.stringify(Object.fromEntries(entries));
-        };
-        const invalidScoreLegend = withChangedScore((answer) => ({
-            ...answer,
-            legend: { ...answer.legend, "1": "not submitted" },
-        }));
-        const invalidWeightedScore = withChangedScore((answer) => ({
-            ...answer,
-            score: 1.25,
-        }));
-        const badResponses = [
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, missingAnswers),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, unknownAnswers),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, invalidConfidence),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, invalidScoreLegend),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase, invalidWeightedScore),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(
-                    providerCase,
-                    JSON.stringify(answers),
-                    "wrong-model",
-                ),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase).replace(
-                    '"noul":0.91',
-                    '"noul":1e999',
-                ),
-            ),
-            wrapResponse(
-                providerCase,
-                makeRawResult(providerCase).replace(
-                    '"noul":0.91',
-                    '"noul":0.4,"noul":0.5',
-                ),
-            ),
-            "{malformed",
-        ];
-
-        for (const body of badResponses) {
+        for (const body of malformedResponsesFor(providerCase)) {
             const transport = captureFetch(() => new Response(body));
-            const provider = providerCase.createProvider(transport.fetch);
+            const provider = providerCase.createBoundProvider(
+                providerCase.binding,
+                transport.fetch,
+            );
+            const context = {
+                ...contextFor(providerCase),
+                usagePhase: "conformance" as const,
+            };
             await expect(
-                provider.evaluate(request, contextFor(providerCase)),
-            ).rejects.toBeInstanceOf(SystemOneProviderError);
+                provider.evaluate(request, context),
+            ).rejects.toMatchObject({
+                usage: [{ phase: "conformance", attempt: 1, retry: false }],
+            });
             expect(transport.requests).toHaveLength(1);
         }
     });
@@ -356,13 +478,7 @@ for (const providerCase of providerCases) {
 
 for (const providerCase of providerCases) {
     test(`${providerCase.name} adapter snapshots its binding at construction`, async () => {
-        const registeredBinding = SYSTEM_ONE_PROVIDER_MODEL_BINDINGS.find(
-            ({ providerId, modelId }) =>
-                providerId === providerCase.providerId &&
-                modelId === providerCase.modelId,
-        );
-        if (registeredBinding === undefined)
-            throw new Error("Missing provider/model binding fixture.");
+        const registeredBinding = providerCase.binding;
         const binding: SystemOneProviderModelBinding =
             structuredClone(registeredBinding);
         const transport = captureFetch(() => successResponse(providerCase));
@@ -404,14 +520,18 @@ for (const providerCase of providerCases) {
         const evaluation = provider.evaluate(mutableRequest, mutableContext);
 
         mutableRequest.state = "mutated after call";
-        const choiceQuestion = mutableRequest.questions["choice:behavior"];
+        const choiceQuestion = Object.values(mutableRequest.questions).find(
+            ({ type }) => type === "choice",
+        );
         if (choiceQuestion === undefined)
             throw new Error("Missing choice question fixture.");
         choiceQuestion.instructions = "mutated after call";
         contextPlanIds[0] = "mutated context plan";
         const sentBody = JSON.parse(String(transport.requests[0]?.init?.body));
         const choiceWireId =
-            providerCase.providerId === "typesafe" ? "choice:behavior" : "q1";
+            providerCase.binding.questionIdStrategy === "preserve"
+                ? "choice:behavior"
+                : "q1";
         expect(sentBody.state).toEqual(request.state);
         expect(sentBody.questions[choiceWireId].instructions).toBe(
             "Choose the best description.",

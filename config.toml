@@ -1,0 +1,28 @@
+version = 1
+model_provider = "experientiallabs"
+model = "review-model"
+
+exclude = [
+    "eval/prompt-quality/",
+    "docs/",
+    "README.md",
+    "README-ja.md",
+    "LICENSE",
+    ".gitlab-ci.yml",
+    ".gitignore",
+    "biome.json",
+    ".agent/"
+]
+
+[model_providers.experientiallabs]
+base_url = "https://api.experientiallabs.ai"
+model = "jev-latest"
+env_key = "EXPERIENTIAL_API_KEY"
+response_model = { match = "prefix", prefix = "jev-" }
+max_questions = 32
+
+[model_providers.experientiallabs.http_headers]
+"X-Client" = "noulint"
+
+[model_providers.experientiallabs.readiness]
+eligibility = "experimental-opt-in"

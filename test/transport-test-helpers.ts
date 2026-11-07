@@ -1,4 +1,4 @@
-import type { Fetch } from "@/src/type/review/request.ts";
+import type { Fetch } from "@/src/adapters/providers/options.ts";
 
 export type TransportCall = { url: string; init: RequestInit | undefined };
 

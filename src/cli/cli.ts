@@ -4,11 +4,12 @@ import { resolve } from "node:path";
 
 import packageMetadata from "@/package.json" with { type: "json" };
 import { HELP, parseCliOptions } from "@/src/cli/options.ts";
-import { resolveApiConfig } from "@/src/config/environment.ts";
-import { writeToConsole } from "@/src/review/result.ts";
+import type { UserConfiguration } from "@/src/config/user-config.ts";
+import type { ReviewOutput } from "@/src/reporting/model.ts";
+import type { ReviewOutcome } from "@/src/reporting/outcome.ts";
+import { writeToConsole } from "@/src/reporting/output.ts";
+import { resolveCliConnection } from "@/src/review/cli-configuration.ts";
 import { resolveGitRoot, runReview } from "@/src/review/review.ts";
-import type { ReviewOutcome } from "@/src/type/review/outcome.ts";
-import type { ReviewOutput } from "@/src/type/review/report.ts";
 
 const VERSION = `noulint ${packageMetadata.version}`;
 
@@ -21,6 +22,13 @@ const cliError = (message: string): ReviewOutcome => ({
     message,
 });
 
+type CliRuntime = Readonly<{
+    environment: NodeJS.ProcessEnv;
+    output?: ReviewOutput;
+    loadUserConfiguration?: () => Promise<UserConfiguration | undefined>;
+    assertExclusionOverrideUnchanged?: () => void;
+}>;
+
 /**
  * Runs one CLI invocation from explicit process inputs; only the entrypoint
  * below reads `process.argv`, `process.cwd()`, and `process.env`.
@@ -29,9 +37,9 @@ export const main = async (
     args: readonly string[],
     processCwd: string,
     review: typeof runReview,
-    environment: NodeJS.ProcessEnv,
-    output: ReviewOutput = writeToConsole,
+    runtime: CliRuntime,
 ): Promise<ReviewOutcome> => {
+    const { environment, output = writeToConsole } = runtime;
     const parsed = parseCliOptions(args, processCwd);
 
     if (!parsed.ok) {
@@ -49,7 +57,14 @@ export const main = async (
     }
 
     try {
-        const connection = resolveApiConfig(environment);
+        const connection = await resolveCliConnection(
+            environment,
+            runtime.loadUserConfiguration,
+        );
+        if (runtime.assertExclusionOverrideUnchanged !== undefined) {
+            connection.assertExclusionOverrideUnchanged =
+                runtime.assertExclusionOverrideUnchanged;
+        }
         const requestedCwd = resolve(processCwd, parsed.options.cwd);
         const repositoryRoot = resolveGitRoot(requestedCwd);
 
@@ -104,13 +119,10 @@ const reportOutcome = (outcome: ReviewOutcome, output: ReviewOutput) => {
 
 if (import.meta.main) {
     process.exitCode = reportOutcome(
-        await main(
-            process.argv.slice(2),
-            process.cwd(),
-            runReview,
-            process.env,
-            writeToConsole,
-        ),
+        await main(process.argv.slice(2), process.cwd(), runReview, {
+            environment: process.env,
+            output: writeToConsole,
+        }),
         writeToConsole,
     );
 }

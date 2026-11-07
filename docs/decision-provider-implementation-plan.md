@@ -1,8 +1,10 @@
 # System One providerの実装状態と検証記録
 
-この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-11。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。2026-10-10のself-auditはJevのadmission budgetでfail-closedしました。2026-10-11に決定論的なcontext partitionを導入し、self-auditはexit 0で、verifiedなcertificateを公開して完了しました。readinessは変更しておらず、Noulint coreのproduction readinessは未承認です。
+コードの現在の配置と依存境界は[provider設計](decision-providers.md)を参照してください。日付付きの記録にある`src/review/`の内部パスは、その測定時点の配置です。監査ロジックは`src/audit/`、実行は`src/engine/`、外部I/Oは`src/adapters/`と`src/git/`、表示は`src/reporting/`が所有します。
 
-現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。暗黙のsource partition fallbackやprovider fallbackで完全性不足を隠しません。2026-10-11からは、`source-partitions` ruleのcontextが予算を超える場合に限り、HTTP前に決定論的なcontext partitionを計画します。被覆と集約はcertificateで証明します（[2026-10-11記録](#2026-10-11-deterministic-context-partitions)）。Cloudflareの正式保証待ちと、警告だけで続行する中間方針は現在の要件ではありません。
+この文書は現在の実装状態と過去の作業履歴を分けて記録します。更新日: 2026-10-24。現行仕様は[provider設計](decision-providers.md)、根拠とreadinessは[研究記録](decision-provider-research.md)を参照してください。built-in ruleはdefinition version 3で`source-partitions`を使います。各partition内で評価した結果の最大値をobligationの結果にします。certificateと表示には`partition-local`の評価範囲を記録し、partitionをまたぐ関係を評価した証明にはしません。Jevのrequest capsは`null`で、24,000 bytesはpartition配送の目安であり、Jevのadmission上限ではありません。旧partition self-auditのcertificateは当時の契約に対する履歴で、現行仕様の証明には使えません。2026-10-10・11の実行結果は日付付きの履歴です。
+
+現行実装はcanonical `SystemOneProvider`境界を使い、全providerでSource、Rule、Question、AuditObligation、ContextPlan、Evaluation、Aggregation、Certificateを検証します。欠落や不明はERRORです。built-in 20 ruleのdefinition versionは3で、`source-partitions`を標準とします。各partitionの最大値を集約し、評価範囲は`partition-local`と明示します。partitionをまたぐ意味的な関係は保証しません。派生detail questionは親ruleのpolicyを継承し、質問anchorを使う場合はそのanchorも継承・検証します。Jevのrequest capsは`null`のままです。24,000 bytesはpartition配送の目安で、admission reject capではありません。provider送信とregression検証の実行結果は、確認後に研究記録へ追記します。
 
 下の初期工程と日付別記録は、その時点の計画・実装・実測を保存した履歴です。古い`jev-latest`、partition、Clef calibration、実API結果の記述を現行仕様へ適用しないでください。現行のpending項目は本書末尾を参照してください。
 
@@ -10,11 +12,11 @@
 
 | ID | 工程 | 依存 | 現在の状態 |
 | --- | --- | --- | --- |
-| P0 | Capabilityとadmission予算 | なし | Catalogのローカル上限を実装。限定adapter API evidenceを記録。Hosted service limitの保証はない |
+| P0 | Capabilityとadmission予算 | なし | Clef系のローカルadmission上限とJevのresponse上限を実装。Jevのrequest capsは`null`。24,000 bytesはpartition配送の目安で、admission reject capではない。限定adapter API evidenceを記録。Hosted service limitの保証はない |
 | P1 | Canonical System One境界 | なし | provider、model、binding、strict response validationを実装。current regression suiteは435 passed、5 skipped、0 failed |
 | P2 | Provider adapter | P0、P1 | Jev `1.13.0`とClef/Clef-flash bindingを実装。Clefはopt-in。通常経路に校正probeなし。限定API conformanceを記録。full audit evidenceはpending |
-| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。暗黙のsource partition fallbackなし。2026-10-11にHTTP前の決定論的context partitionとmax-over-partitions集約を追加 |
-| P4 | 検証と文書 | P3 | regression test、typecheck、build、lintは成功。2026-10-10のself-auditはJev予算でfail-closed。2026-10-11のpartition導入後はexit 0でverified certificateを発行。Jevは利用者の判断で`self-audited`へ昇格。core production readinessは未承認 |
+| P3 | CLIと監査workflow | P1、P2 | immutable snapshot、ContextPlan、obligation集約、certificateを接続。built-in ruleはdefinition version 3の`source-partitions`を使い、partitionごとの最大値を集約する。certificateと表示に`partition-local`範囲を示し、partitionをまたぐ関係は保証しない。派生detailは親policyとquestion anchorsを継承する |
+| P4 | 検証と文書 | P3 | R01〜R04の修正を反映。対象回帰、型互換、Biome/CI、self-auditの検証結果は未記録であり、完了後に本書末尾へ追加する |
 
 ```mermaid
 flowchart TD
@@ -83,7 +85,7 @@ TypeSafeの`max_tokens_exceeded`は、現在のHTTP `400`と`detail.error_type`�
 4. P0で決めた入力予算、質問数上限、タイムアウト、リダイレクト拒否、上限付き再試行を適用する。
 5. HTTP境界を注入した契約テストを書く。固定raw応答と独立した期待値で変換結果と失敗を検証する。
 
-タイムアウトはレスポンスbodyの読み取りまで含めて制限します。再試行の回数・待ち時間・対象コードを記録し、TypeSafe SDKの再試行へさらに共通リトライを重ねません。Cloudflareの日次枠超過と一時容量不足は区別し、未知の`400`、不正応答、認証失敗を再試行しません。切断・タイムアウト後のPOST再送は重複処理・課金の可能性があります。
+タイムアウトはレスポンスbodyの読み取りまで含めて制限します。通常評価ではHTTP 200以外のstatus、timeout、不正なHTTP 200応答、接続段階のDNS・到達不可・拒否接続以外の例外を、初回を含め最大4 attemptまで同一requestで再試行します。DNS解決失敗、ネットワーク到達不可、接続拒否では再試行しません。失敗が確定した後は通常評価の後続requestと詳細監査の後続batchを停止し、未送信として記録します。各attemptの結果とusageを保持します。待ち時間は初期100 ms、倍率2、`Retry-After`の適用と1秒上限を維持します。通常評価の各attempt deadlineはbinding設定を使います（TypeSafe 30秒、Clef/Clef-flash 120秒）。旧TypeSafe SDK evaluator、conformance、診断の固有挙動はこの通常評価契約の対象外です。
 
 `413`はbodyサイズ超過です。context上限と同一扱いしません。縮小が有効と確認できた失敗だけを、上限エラーとしてワークフローへ渡します。
 
@@ -154,17 +156,20 @@ bun --no-env-file run build
 
 | ファイル | 責務・利用する部品 |
 | --- | --- |
-| `src/config/api-config.ts`、`src/type/api/config.ts` | `resolveApiConfig`、`resolveApiUrl`、キー環境変数型。 |
+| `src/config/api-config.ts`、`src/config/model.ts` | `resolveApiConfig`、`resolveApiUrl`、接続option型。 |
 | `src/cli/cli.ts`、`src/cli/options.ts` | `main`、`HELP`、設定の引き渡し。 |
-| `src/type/review/request.ts`、`src/type/review/source.ts` | 質問・接続型、`ReviewOptions`。 |
-| `src/review/client.ts`、`rules.ts` | `buildReviewState`、`createReviewRequest`、`questionsForSource`、質問生成。 |
-| `src/review/review.ts`、`request.ts`、`details.ts` | `runReview`の認証確認、通常要求、上限判定、詳細要求・検証。 |
+| `src/audit/questions.ts`、`src/audit/rules.ts`、`src/audit/state.ts` | 質問、rule、監査stateの定義と生成。 |
+| `src/audit/mece.ts`、`src/engine/request.ts`、`src/engine/execute.ts` | MECE planの検証、provider port経由のrequest実行、評価収集。 |
+| `src/adapters/source.ts`、`src/adapters/source/audit-snapshot.ts`、`src/audit/snapshot.ts` | source収集、完全snapshot、再検証。 |
+| `src/review/review.ts`、`src/review/request.ts`、`src/review/prepare.ts` | 認証確認、監査workflow、certificate公開前の完了処理。 |
+| `src/reporting/`、`src/cli/` | 判定の表示形式、終了コード、CLI引数。 |
+| `src/type/` | 既存型pathから所有moduleへのnamed re-export。 |
 
-`src/type/review/response.ts`の内部型は再利用します。`src/review/partition.ts`の分割処理、`analysis.ts`の閾値、表示・Git収集・除外方針は原則変更しません。`src/index.ts`は必要な公開型が増える場合だけ変更候補です。
+監査型は所有moduleからimportし、互換性が必要な型は`src/type/`から再exportします。partitioningは`src/audit/partition.ts`、判定閾値は`src/audit/verdict.ts`が所有します。公開APIは`src/index.ts`です。
 
 ### 追加ファイルとテストfixture
 
-追加候補は`src/review/providers/typesafe.ts`、`cloudflare-clef.ts`、共通契約・回答検証の小さなモジュールです。共通型を置くなら既存の`src/type`を使います。これらのパスは未作成で、ファイル名・分割粒度は確定ではありません。
+Provider adapterは`src/adapters/providers/`、共通System One契約と回答検証は`src/audit/system-one/`、provider portは`src/engine/ports/`にあります。新providerの追加時は、既存registry、catalog、shared conformance testsを使います。
 
 | 既存テスト | 更新時の注意 |
 | --- | --- |
@@ -483,11 +488,11 @@ bun --no-env-file test "test/cloudflare-clef.test.ts" "test/decision-providers.t
 | partition間の関係 | 当時の旧CLIはpartitionを使っていた。2026-10-10のMECE経路はsource partitionを使わなかった。2026-10-11からは、HTTP前に計画したcontext partitionを`source-partitions` ruleに限り使う。partition間の関係はまとめて評価しない。 |
 | CLI usage表示 | 当時のCLIでevaluation、integrity/conformance、totalを分けて表示した。これらのrequest値は請求額ではない。 |
 
-## Current implementation status (2026-10-10)
+## Historical implementation status (2026-10-10)
 
 この節は2026-10-10時点の状態です。context partition導入後の状態と検証は[2026-10-11記録](#2026-10-11-deterministic-context-partitions)を参照してください。
 
-現行コードはprovider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使います。TypeSafeの既定modelは`jev-1.13.0`で、eligibilityは`baseline`、manifest validationは`verified-adapter`です。certificate readinessはfull self-auditが必要なため`pending-evidence`のままで、production-readyではありません。ClefとClef-flashは`experimental-opt-in`で、CLIでは`--experimental-provider`が必要です。
+当時のコードはprovider、model、provider/model bindingを分けたcanonical `SystemOneProvider`経路を使っていました。TypeSafeの既定modelは`jev-1.13.0`で、eligibilityは`baseline`、manifest validationは`verified-adapter`でした。certificate readinessはfull self-auditが必要なため`pending-evidence`で、production-readyではありませんでした。ClefとClef-flashは`experimental-opt-in`で、CLIでは`--experimental-provider`が必要でした。
 
 監査計画はsource snapshot、ruleとquestionのmanifest、AuditObligation、ContextPlan、provider request、evaluation、aggregation、certificateを結びます。既定の20 ruleはglobal scopeで、project全体またはdiff全体を必要とします。custom ruleはfileまたはrelation scopeを宣言できます。ContextPlanはrequired source、dependency relation、全byte範囲とcontent hashを固定します。question batchを分ける場合もsource contextは縮小しません。予算を超えたrequest、欠落source、snapshot mutation、responseやobligation集合の不一致は送信前または集約時にERRORとなり、source partitionやprovider fallbackで成功扱いしません。
 
