@@ -324,16 +324,17 @@ test("built-in certificates with unbounded local request budgets retain version 
 });
 
 test("custom re-plan uses the embedded binding and detects edited evidence", async () => {
-    withTemporaryRepository(async (root) => {
+    await withTemporaryRepository(async (root) => {
         writeFileSync(join(root, "tracked.ts"), "export const tracked = 1;\n");
         const input = collectReviewInput(root, "project", {
             completeContext: true,
         });
         const plan = createMecePlan(input, customBinding());
         const certificate = createMeceCertificate(plan, evaluateAll(plan));
-        expect((await replanCertificate(root, certificate)).status).toBe(
-            "reproduced",
-        );
+        expect(
+            (await replanCertificate(root, certificate, async () => undefined))
+                .status,
+        ).toBe("reproduced");
 
         if (
             certificate.version !== 3 ||

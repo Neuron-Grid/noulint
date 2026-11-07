@@ -76,6 +76,7 @@ test("CLI selects diff, staged, project, and working-tree alias modes", async ()
                         {
                             environment: {},
                             loadUserConfiguration: async () => undefined,
+                            assertExclusionOverrideUnchanged: () => {},
                         },
                     ),
             ),
@@ -155,6 +156,7 @@ test("CLI forwards details only when the option was supplied", async () => {
                     {
                         environment: {},
                         loadUserConfiguration: async () => undefined,
+                        assertExclusionOverrideUnchanged: () => {},
                     },
                 ),
             ),
@@ -228,6 +230,7 @@ test("CLI selects the key environment variable from the endpoint configuration",
                     {
                         environment,
                         loadUserConfiguration: async () => undefined,
+                        assertExclusionOverrideUnchanged: () => {},
                     },
                 ),
             ),
@@ -278,6 +281,7 @@ test("CLI rejects orphan custom keys and invalid endpoint URLs safely", async ()
                 main(["--cwd", cwd], PROJECT_ROOT, review, {
                     environment,
                     loadUserConfiguration: async () => undefined,
+                    assertExclusionOverrideUnchanged: () => {},
                 }),
             ),
         ),

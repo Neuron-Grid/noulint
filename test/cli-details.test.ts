@@ -160,6 +160,7 @@ const captureMainScenarios = async (
                 environment: testEnvironment(),
                 output: write,
                 loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             }),
         ),
     );

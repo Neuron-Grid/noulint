@@ -131,6 +131,7 @@ test("CLI defaults to TypeSafe despite unselected Cloudflare credentials", async
                 environment,
                 output: captureOutput().output,
                 loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
         );
     });
@@ -172,6 +173,7 @@ test("selected TypeSafe without a key ignores Cloudflare credentials and library
                 },
                 output: captureOutput().output,
                 loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
         );
     });
@@ -206,6 +208,7 @@ test("selected Cloudflare does not fall back to an available TypeSafe key", asyn
                 },
                 output: captureOutput().output,
                 loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
         );
     });
@@ -238,6 +241,7 @@ test("selected Cloudflare reports a missing token when its account ID is valid",
                 },
                 output: captureOutput().output,
                 loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
         );
     });
@@ -276,6 +280,7 @@ test("CLI requires experimental opt-in for Cloudflare and accepts its explicit f
                 environment,
                 output: warnings.output,
                 loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
         );
     });
@@ -295,6 +300,7 @@ test("CLI requires experimental opt-in for Cloudflare and accepts its explicit f
                 environment,
                 output: warnings.output,
                 loadUserConfiguration: async () => undefined,
+                assertExclusionOverrideUnchanged: () => {},
             },
         );
     });
@@ -320,6 +326,7 @@ test("CLI help and version bypass invalid provider configuration without credent
             environment,
             output: output.output,
             loadUserConfiguration: async () => undefined,
+            assertExclusionOverrideUnchanged: () => {},
         },
     );
     const versionOutcome = await main(
@@ -330,6 +337,7 @@ test("CLI help and version bypass invalid provider configuration without credent
             environment,
             output: output.output,
             loadUserConfiguration: async () => undefined,
+            assertExclusionOverrideUnchanged: () => {},
         },
     );
 

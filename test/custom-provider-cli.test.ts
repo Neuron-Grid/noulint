@@ -126,11 +126,8 @@ const runCliReview = (
         environment,
         output,
         loadUserConfiguration: async () => configuration,
-        ...(assertExclusionOverrideUnchanged === undefined
-            ? {}
-            : {
-                  assertExclusionOverrideUnchanged,
-              }),
+        assertExclusionOverrideUnchanged:
+            assertExclusionOverrideUnchanged ?? (() => {}),
     });
 };
 
