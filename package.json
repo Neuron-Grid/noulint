@@ -1,6 +1,6 @@
 {
   "name": "noulint",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "TypeSafe AI semantic design review CLI for Git diffs and project source",
   "module": "src/index.ts",
   "type": "module",
