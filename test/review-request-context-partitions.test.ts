@@ -89,6 +89,7 @@ const run = async (
     details?: number,
 ) => {
     const requests: RequestPayload[] = [];
+    const retryDelays: number[] = [];
     const published: Array<readonly MeceCertificate[]> = [];
     const recorded = recordReport();
     const fetch: Fetch = async (_url, init) => {
@@ -102,13 +103,22 @@ const run = async (
             apiKey: API_KEY,
             apiUrl: "https://api.typesafe.ai",
             fetch,
+            waitForTypeSafeRetry: async (delayMs) => {
+                retryDelays.push(delayMs);
+            },
             ...(details === undefined ? {} : { details }),
         },
         (bundle) => published.push(bundle),
         undefined,
         recorded.output,
     );
-    return { outcome, requests, published, lines: recorded.report.all };
+    return {
+        outcome,
+        requests,
+        retryDelays,
+        published,
+        lines: recorded.report.all,
+    };
 };
 
 const expectCompletePartitionCoverage = (
@@ -385,51 +395,45 @@ for (const failureCase of [
         },
     })),
 ]) {
-    test(
-        `an admitted whole-context request with ${failureCase.name} fails closed`,
-        async () => {
-            const result = await run(smallProject(), (_body) =>
-                failureCase.fail(),
-            );
+    test(`an admitted whole-context request with ${failureCase.name} fails closed`, async () => {
+        const result = await run(smallProject(), (_body) => failureCase.fail());
 
-            expect(result.outcome.status).toBe("ERROR");
-            expect(result.outcome.exitCode).toBe(2);
-            expect(result.requests).toHaveLength(failureCase.attempts);
-            expect(
-                new Set(result.requests.map((body) => JSON.stringify(body)))
-                    .size,
-            ).toBe(1);
-            expect(result.published).toEqual([]);
-            expect(result.lines.join("\n")).not.toContain(
-                "Audit integrity: verified",
-            );
-            expect(result.lines.join("\n")).not.toContain(API_KEY);
-            if (result.outcome.status !== "ERROR")
-                throw new Error("Expected an incomplete audit.");
-            const report = result.outcome.auditFailure;
-            if (report === undefined)
-                throw new Error("Expected a failure report.");
-            const states = report.lifecycle.map(
-                ({ questionState }) => questionState,
-            );
-            expect(
-                states.filter((state) => state === "sent-unanswered"),
-            ).toHaveLength(20);
-            expect(
-                report.errors.filter(({ code }) => code === "request-not-sent"),
-            ).toHaveLength(0);
-            expect(report.aggregation).toBe("not-issued");
-            expect(report.certificate).toBe("not-issued");
-            expect(report.failureCount).toBe(20);
-            expect(
-                report.partitionPlans.every(
-                    ({ partitionIds }) => partitionIds.length === 1,
-                ),
-            ).toBe(true);
-            // Real retry backoff needs headroom when the full suite runs concurrently.
-        },
-        failureCase.attempts > 1 ? 15_000 : 5_000,
-    );
+        expect(result.outcome.status).toBe("ERROR");
+        expect(result.outcome.exitCode).toBe(2);
+        expect(result.requests).toHaveLength(failureCase.attempts);
+        expect(result.retryDelays).toEqual(
+            failureCase.attempts > 1 ? [100, 200, 400] : [],
+        );
+        expect(
+            new Set(result.requests.map((body) => JSON.stringify(body))).size,
+        ).toBe(1);
+        expect(result.published).toEqual([]);
+        expect(result.lines.join("\n")).not.toContain(
+            "Audit integrity: verified",
+        );
+        expect(result.lines.join("\n")).not.toContain(API_KEY);
+        if (result.outcome.status !== "ERROR")
+            throw new Error("Expected an incomplete audit.");
+        const report = result.outcome.auditFailure;
+        if (report === undefined) throw new Error("Expected a failure report.");
+        const states = report.lifecycle.map(
+            ({ questionState }) => questionState,
+        );
+        expect(
+            states.filter((state) => state === "sent-unanswered"),
+        ).toHaveLength(20);
+        expect(
+            report.errors.filter(({ code }) => code === "request-not-sent"),
+        ).toHaveLength(0);
+        expect(report.aggregation).toBe("not-issued");
+        expect(report.certificate).toBe("not-issued");
+        expect(report.failureCount).toBe(20);
+        expect(
+            report.partitionPlans.every(
+                ({ partitionIds }) => partitionIds.length === 1,
+            ),
+        ).toBe(true);
+    });
 }
 
 const smallProject = () =>

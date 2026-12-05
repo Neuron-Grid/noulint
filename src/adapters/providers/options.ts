@@ -8,6 +8,8 @@ export type EvaluateDecision = (input: DecisionInput) => Promise<ReviewResult>;
 
 export type ReviewClientOptions = ReviewConnectionOptions & {
     fetch?: Fetch;
+    /** Optional TypeSafe retry waiter; defaults to the provider timer. */
+    waitForTypeSafeRetry?: (delayMs: number) => Promise<void>;
     experimentalOptIn?: boolean;
 };
 
