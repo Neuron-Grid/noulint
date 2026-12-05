@@ -18,6 +18,7 @@ export { createTypeSafeEvaluator } from "@/src/adapters/providers/typesafe/decis
 
 export type TypeSafeSystemOneOptions = TypeSafeClientOptions & {
     binding: SystemOneProviderModelBinding;
+    wait?: (delayMs: number) => Promise<void>;
 };
 
 /** The TypeSafe wire protocol: pinned endpoint path under the configured base URL. */
@@ -59,5 +60,6 @@ export const createTypeSafeSystemOneProvider = (
         binding,
         protocol,
         fetch: options.fetch ?? captureGlobalFetch(),
+        ...(options.wait === undefined ? {} : { wait: options.wait }),
     });
 };
