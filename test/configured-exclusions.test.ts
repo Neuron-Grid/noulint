@@ -561,22 +561,94 @@ test.each(["diff", "project", "staged", "working-tree"] as const)(
     },
 );
 
-test("ignores legacy .noulint.json exclusion settings", () => {
+test.each(["diff", "project", "staged", "working-tree"] as const)(
+    "%s requires migration from legacy exclusions before provider requests",
+    async (source) => {
+        await withTemporaryRepository(async (cwd) => {
+            writeFileSync(join(cwd, "excluded.ts"), "export const old = 1;\n");
+            writeFileSync(
+                join(cwd, ".noulint.json"),
+                '{"exclude":["excluded.ts"]}\n',
+            );
+            commitAll(cwd);
+            writeFileSync(join(cwd, "excluded.ts"), "LEGACY_CONFIG_MARKER\n");
+            writeFileSync(
+                join(cwd, "tracked.ts"),
+                "ALLOWED_MIGRATION_MARKER\n",
+            );
+            if (source === "staged")
+                runGit(cwd, ["add", "excluded.ts", "tracked.ts"]);
+
+            const bodies: string[] = [];
+            const review = () =>
+                runReview({
+                    cwd,
+                    source,
+                    apiKey: "configured-exclusion-test-key",
+                    fetch: async (url, init) => {
+                        bodies.push(String(init?.body));
+                        return answeringFetch(url, init);
+                    },
+                });
+
+            const rejected = await review();
+            expect(rejected).toMatchObject({ status: "ERROR", exitCode: 2 });
+            if (rejected.status !== "ERROR")
+                throw new Error("Expected legacy migration failure.");
+            expect(rejected.message).toContain("Legacy .noulint.json");
+            expect(rejected.message).toContain(".noulint/config.toml");
+            expect(rejected.message).not.toContain("excluded.ts");
+            expect(bodies).toEqual([]);
+
+            writeConfig(cwd, ["excluded.ts"]);
+            if (source === "staged") {
+                expect(await review()).toMatchObject({
+                    status: "ERROR",
+                    exitCode: 2,
+                });
+                expect(bodies).toEqual([]);
+                runGit(cwd, ["add", ".noulint/config.toml"]);
+            }
+
+            expect(await review()).toEqual({ status: "PASS", exitCode: 0 });
+            expect(bodies.length).toBeGreaterThan(0);
+            expect(bodies.join("\n")).toContain("ALLOWED_MIGRATION_MARKER");
+            expect(bodies.join("\n")).not.toContain("LEGACY_CONFIG_MARKER");
+        });
+    },
+);
+
+test("staged review does not use a worktree-only legacy marker", () => {
     withTemporaryRepository((cwd) => {
-        writeFileSync(join(cwd, "excluded.ts"), "LEGACY_CONFIG_MARKER\n");
+        writeFileSync(join(cwd, ".noulint.json"), '{"exclude":[]}\n');
+        writeFileSync(join(cwd, "tracked.ts"), "export const tracked = 2;\n");
+        runGit(cwd, ["add", "tracked.ts"]);
+
+        const input = collectReviewInput(cwd, "staged", {
+            completeContext: true,
+        });
+        expect(input.reviewablePaths).toContain("tracked.ts");
+        expect(input.snapshot).not.toHaveProperty("exclusionConfig");
+    });
+});
+
+test("an explicit empty user exclusion policy takes precedence over the legacy marker", () => {
+    withTemporaryRepository((cwd) => {
         writeFileSync(
             join(cwd, ".noulint.json"),
-            '{"exclude":["excluded.ts"]}\n',
+            '{"exclude":["tracked.ts"]}\n',
         );
 
         const input = collectReviewInput(cwd, "project", {
             completeContext: true,
+            exclusionOverride: [],
+            exclusionOrigin: "user",
         });
-        expect(input.reviewablePaths).toContain("excluded.ts");
-        expect(
-            input.sourceContext.map(({ content }) => content).join("\n"),
-        ).toContain("LEGACY_CONFIG_MARKER");
-        expect(input.snapshot).not.toHaveProperty("exclusionConfig");
+        expect(input.reviewablePaths).toContain("tracked.ts");
+        expect(input.snapshot?.exclusionConfig).toMatchObject({
+            source: "user",
+            exclude: [],
+        });
     });
 });
 

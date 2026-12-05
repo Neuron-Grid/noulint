@@ -15,12 +15,45 @@ import { hashSnapshotValue } from "@/src/audit/snapshot.ts";
 import { exactKeys } from "@/src/audit/system-one/json-shape.ts";
 
 const CONFIG_PATH = ".noulint/config.toml";
+const LEGACY_CONFIG_PATH = ".noulint.json";
 
 const invalidConfiguration = (reason: string) =>
     new Error(`Invalid ${CONFIG_PATH}: ${reason}. No source was sent.`);
 
 const isMissing = (error: unknown) =>
     error instanceof Error && "code" in error && error.code === "ENOENT";
+
+/** Detects the legacy marker in the selected source without reading its contents. */
+const hasLegacyConfiguration = (
+    root: string,
+    source: ReviewSourceName,
+    index: GitIndexSnapshot | undefined,
+) => {
+    if (source === "staged")
+        return index?.entriesByPath.has(LEGACY_CONFIG_PATH) === true;
+    try {
+        capturePathIdentity(root, LEGACY_CONFIG_PATH);
+        return true;
+    } catch (error) {
+        if (isMissing(error)) return false;
+        throw invalidConfiguration(
+            "legacy configuration cannot be inspected safely",
+        );
+    }
+};
+
+const assertNoLegacyConfiguration = (
+    root: string,
+    source: ReviewSourceName,
+    index: GitIndexSnapshot | undefined,
+) => {
+    if (!hasLegacyConfiguration(root, source, index)) return;
+    const stageHint =
+        source === "staged" ? " Stage the TOML file before retrying." : "";
+    throw new Error(
+        `Legacy ${LEGACY_CONFIG_PATH} is unsupported. Move its exclude entries to ${CONFIG_PATH} as a TOML exclude array.${stageHint} No source was sent.`,
+    );
+};
 
 const readWorkingTreeConfiguration = (root: string) => {
     try {
@@ -84,11 +117,14 @@ const readConfigurationFile = (
     if (source === "staged" && index === undefined) {
         throw invalidConfiguration("staged configuration index is unavailable");
     }
-    if (source === "staged" && !index?.entriesByPath.has(CONFIG_PATH))
-        return undefined;
-    return source === "staged"
-        ? indexFileReader(index)(CONFIG_PATH, root)
-        : readWorkingTreeConfiguration(root);
+    const read =
+        source === "staged"
+            ? index?.entriesByPath.has(CONFIG_PATH)
+                ? indexFileReader(index)(CONFIG_PATH, root)
+                : undefined
+            : readWorkingTreeConfiguration(root);
+    if (read === undefined) assertNoLegacyConfiguration(root, source, index);
+    return read;
 };
 
 const parseExclusionPaths = (content: Buffer) => {

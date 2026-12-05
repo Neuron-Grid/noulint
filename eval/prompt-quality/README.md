@@ -151,14 +151,12 @@ bun --no-env-file scripts/eval-prompt-quality.ts summarize --split dev <結果.j
 
 ## self-auditとの関係
 
-サンプルには意図的な違反が含まれます。Noulint repository rootの`.noulint.json`に次の設定を置くと、このディレクトリ全体を`noulint --project`のself-auditから除外できます。
+サンプルには意図的な違反が含まれます。Noulint repository rootの`.noulint/config.toml`の`exclude`配列に次のパスを追加すると、このディレクトリ全体を`noulint --project`のself-auditから除外できます。既存の除外項目は残してください。
 
-```json
-{
-    "exclude": [
-        "eval/prompt-quality/"
-    ]
-}
+```toml
+exclude = ["eval/prompt-quality/"]
 ```
 
-この設定はサンプル、manifest、dataset registry、このREADMEに適用されます。評価ハーネスは各サンプルを一時Git repositoryへコピーして、公開API `runReview`（`source: "project"`）と独立certificate verifierを実行します。一時repositoryには親repositoryの`.noulint.json`をコピーしないため、設定による除外は評価対象へ影響しません。ハーネス実装`scripts/eval-prompt-quality.ts`はself-auditの対象に残ります。
+旧`.noulint.json`しかない場合は、ソースを送信する前にレビューが止まります。旧`exclude`の項目は上記のTOML配列へ移してください。
+
+この設定はサンプル、manifest、dataset registry、このREADMEに適用されます。評価ハーネスは各サンプルを一時Git repositoryへコピーして、公開API `runReview`（`source: "project"`）と独立certificate verifierを実行します。一時repositoryには親repositoryの`.noulint/config.toml`をコピーしないため、設定による除外は評価対象へ影響しません。ハーネス実装`scripts/eval-prompt-quality.ts`はself-auditの対象に残ります。
