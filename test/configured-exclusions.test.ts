@@ -652,6 +652,44 @@ test("an explicit empty user exclusion policy takes precedence over the legacy m
     });
 });
 
+test("losing TOML after source collection stops before the first provider request", async () => {
+    await withTemporaryRepository(async (cwd) => {
+        writeFileSync(join(cwd, "excluded.ts"), "SNAPSHOT_EXCLUSION_MARKER\n");
+        writeFileSync(
+            join(cwd, ".noulint.json"),
+            '{"exclude":["excluded.ts"]}\n',
+        );
+        writeConfig(cwd, ["excluded.ts"]);
+        commitAll(cwd);
+        let removed = false;
+        let calls = 0;
+
+        const outcome = await runReview({
+            cwd,
+            source: "project",
+            apiKey: "configured-exclusion-test-key",
+            output: ({ message }) => {
+                if (!removed && message.startsWith("SKIP configured source:")) {
+                    rmSync(join(cwd, ".noulint", "config.toml"));
+                    removed = true;
+                }
+            },
+            fetch: async (url, init) => {
+                calls += 1;
+                return answeringFetch(url, init);
+            },
+        });
+
+        expect(removed).toBe(true);
+        expect(outcome).toMatchObject({
+            status: "ERROR",
+            exitCode: 2,
+            message: expect.stringContaining("Legacy .noulint.json"),
+        });
+        expect(calls).toBe(0);
+    });
+});
+
 test("rejects unsafe paths in an explicit exclusion override", () => {
     withTemporaryRepository((cwd) => {
         expect(() =>

@@ -338,6 +338,36 @@ test("missing, blank, and .env-only API keys fail a required review safely", () 
     });
 });
 
+test.each(["--project", "--staged"] as const)(
+    "CLI %s exits before resolving API credentials for legacy-only exclusions",
+    (mode) => {
+        withTemporaryRepository((cwd) => {
+            writeFileSync(
+                join(cwd, "tracked.ts"),
+                "CLI_LEGACY_SOURCE_MARKER\n",
+            );
+            writeFileSync(
+                join(cwd, ".noulint.json"),
+                '{"exclude":["tracked.ts"]}\n',
+            );
+            if (mode === "--staged")
+                runGit(cwd, ["add", "tracked.ts", ".noulint.json"]);
+
+            const result = runCli([mode, "--cwd", cwd], { cwd });
+            expect(result.status).toBe(2);
+            expect(result.stdout).toBe("");
+            expect(result.stderr).toContain("noulint: Legacy .noulint.json");
+            expect(result.stderr).toContain(".noulint/config.toml");
+            expect(result.stderr).toContain("No source was sent.");
+            expect(result.stderr).not.toContain("TYPESAFE_API_KEY");
+            expect(result.stderr).not.toContain("CLI_LEGACY_SOURCE_MARKER");
+            expect(result.stderr.includes("Stage the TOML file")).toBe(
+                mode === "--staged",
+            );
+        });
+    },
+);
+
 test("a missing Git executable produces an actionable error", () => {
     const result = runCli([], {
         environment: { PATH: "/nonexistent/noulint-no-git" },
