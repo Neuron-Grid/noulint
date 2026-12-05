@@ -89,6 +89,7 @@ const run = async (
     details?: number,
 ) => {
     const requests: RequestPayload[] = [];
+    const retryDelays: number[] = [];
     const published: Array<readonly MeceCertificate[]> = [];
     const recorded = recordReport();
     const fetch: Fetch = async (_url, init) => {
@@ -102,13 +103,22 @@ const run = async (
             apiKey: API_KEY,
             apiUrl: "https://api.typesafe.ai",
             fetch,
+            waitForTypeSafeRetry: async (delayMs) => {
+                retryDelays.push(delayMs);
+            },
             ...(details === undefined ? {} : { details }),
         },
         (bundle) => published.push(bundle),
         undefined,
         recorded.output,
     );
-    return { outcome, requests, published, lines: recorded.report.all };
+    return {
+        outcome,
+        requests,
+        retryDelays,
+        published,
+        lines: recorded.report.all,
+    };
 };
 
 const expectCompletePartitionCoverage = (
@@ -325,6 +335,7 @@ test("an admitted default project is evaluated and certified with its whole cont
 
     expect(result.outcome).toEqual({ status: "BLOCK", exitCode: 1 });
     expect(result.requests).toHaveLength(1);
+    expect(result.retryDelays).toEqual([]);
     expect(result.requests[0]?.state.review_paths.toSorted()).toEqual(
         ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts"].toSorted(),
     );
@@ -385,52 +396,85 @@ for (const failureCase of [
         },
     })),
 ]) {
-    test(
-        `an admitted whole-context request with ${failureCase.name} fails closed`,
-        async () => {
-            const result = await run(smallProject(), (_body) =>
-                failureCase.fail(),
-            );
+    test(`an admitted whole-context request with ${failureCase.name} fails closed`, async () => {
+        const result = await run(smallProject(), (_body) => failureCase.fail());
 
-            expect(result.outcome.status).toBe("ERROR");
-            expect(result.outcome.exitCode).toBe(2);
-            expect(result.requests).toHaveLength(failureCase.attempts);
-            expect(
-                new Set(result.requests.map((body) => JSON.stringify(body)))
-                    .size,
-            ).toBe(1);
-            expect(result.published).toEqual([]);
-            expect(result.lines.join("\n")).not.toContain(
-                "Audit integrity: verified",
-            );
-            expect(result.lines.join("\n")).not.toContain(API_KEY);
-            if (result.outcome.status !== "ERROR")
-                throw new Error("Expected an incomplete audit.");
-            const report = result.outcome.auditFailure;
-            if (report === undefined)
-                throw new Error("Expected a failure report.");
-            const states = report.lifecycle.map(
-                ({ questionState }) => questionState,
-            );
-            expect(
-                states.filter((state) => state === "sent-unanswered"),
-            ).toHaveLength(20);
-            expect(
-                report.errors.filter(({ code }) => code === "request-not-sent"),
-            ).toHaveLength(0);
-            expect(report.aggregation).toBe("not-issued");
-            expect(report.certificate).toBe("not-issued");
-            expect(report.failureCount).toBe(20);
-            expect(
-                report.partitionPlans.every(
-                    ({ partitionIds }) => partitionIds.length === 1,
-                ),
-            ).toBe(true);
-            // Real retry backoff needs headroom when the full suite runs concurrently.
-        },
-        failureCase.attempts > 1 ? 15_000 : 5_000,
-    );
+        expect(result.outcome.status).toBe("ERROR");
+        expect(result.outcome.exitCode).toBe(2);
+        expect(result.requests).toHaveLength(failureCase.attempts);
+        expect(result.retryDelays).toEqual(
+            failureCase.attempts > 1 ? [100, 200, 400] : [],
+        );
+        expect(
+            new Set(result.requests.map((body) => JSON.stringify(body))).size,
+        ).toBe(1);
+        expect(result.published).toEqual([]);
+        expect(result.lines.join("\n")).not.toContain(
+            "Audit integrity: verified",
+        );
+        expect(result.lines.join("\n")).not.toContain(API_KEY);
+        if (result.outcome.status !== "ERROR")
+            throw new Error("Expected an incomplete audit.");
+        const report = result.outcome.auditFailure;
+        if (report === undefined) throw new Error("Expected a failure report.");
+        const states = report.lifecycle.map(
+            ({ questionState }) => questionState,
+        );
+        expect(
+            states.filter((state) => state === "sent-unanswered"),
+        ).toHaveLength(20);
+        expect(
+            report.errors.filter(({ code }) => code === "request-not-sent"),
+        ).toHaveLength(0);
+        expect(report.aggregation).toBe("not-issued");
+        expect(report.certificate).toBe("not-issued");
+        expect(report.failureCount).toBe(20);
+        expect(
+            report.partitionPlans.every(
+                ({ partitionIds }) => partitionIds.length === 1,
+            ),
+        ).toBe(true);
+    });
 }
+
+test.each([2, 4])(
+    "whole-context recovery on attempt %i publishes one verified certificate",
+    async (successAttempt) => {
+        const result = await run(smallProject(), (body, index) =>
+            index + 1 === successAttempt
+                ? respond(body, () => 0.1)
+                : Response.json(
+                      { detail: "temporarily unavailable" },
+                      { status: 503, headers: { "retry-after-ms": "250" } },
+                  ),
+        );
+        expect(result.outcome).toEqual({ status: "PASS", exitCode: 0 });
+        expect(result.requests).toHaveLength(successAttempt);
+        expect(
+            new Set(result.requests.map((body) => JSON.stringify(body))).size,
+        ).toBe(1);
+        expect(result.retryDelays).toEqual(
+            [250, 250, 400].slice(0, successAttempt - 1),
+        );
+        expect(result.published).toHaveLength(1);
+        expect(result.published[0]).toHaveLength(1);
+        const certificate = result.published[0]?.[0];
+        if (certificate === undefined)
+            throw new Error("Expected a certificate.");
+        expect(certificate.integrity.status).toBe("verified");
+        expect(
+            certificate.usage.attempts.map(({ attempt, httpStatus }) => [
+                attempt,
+                httpStatus,
+            ]),
+        ).toEqual(
+            Array.from({ length: successAttempt }, (_, index) => [
+                index + 1,
+                index + 1 === successAttempt ? 200 : 503,
+            ]),
+        );
+    },
+);
 
 const smallProject = () =>
     projectInput(
