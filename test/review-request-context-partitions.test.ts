@@ -335,6 +335,7 @@ test("an admitted default project is evaluated and certified with its whole cont
 
     expect(result.outcome).toEqual({ status: "BLOCK", exitCode: 1 });
     expect(result.requests).toHaveLength(1);
+    expect(result.retryDelays).toEqual([]);
     expect(result.requests[0]?.state.review_paths.toSorted()).toEqual(
         ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts"].toSorted(),
     );
@@ -435,6 +436,45 @@ for (const failureCase of [
         ).toBe(true);
     });
 }
+
+test.each([2, 4])(
+    "whole-context recovery on attempt %i publishes one verified certificate",
+    async (successAttempt) => {
+        const result = await run(smallProject(), (body, index) =>
+            index + 1 === successAttempt
+                ? respond(body, () => 0.1)
+                : Response.json(
+                      { detail: "temporarily unavailable" },
+                      { status: 503, headers: { "retry-after-ms": "250" } },
+                  ),
+        );
+        expect(result.outcome).toEqual({ status: "PASS", exitCode: 0 });
+        expect(result.requests).toHaveLength(successAttempt);
+        expect(
+            new Set(result.requests.map((body) => JSON.stringify(body))).size,
+        ).toBe(1);
+        expect(result.retryDelays).toEqual(
+            [250, 250, 400].slice(0, successAttempt - 1),
+        );
+        expect(result.published).toHaveLength(1);
+        expect(result.published[0]).toHaveLength(1);
+        const certificate = result.published[0]?.[0];
+        if (certificate === undefined)
+            throw new Error("Expected a certificate.");
+        expect(certificate.integrity.status).toBe("verified");
+        expect(
+            certificate.usage.attempts.map(({ attempt, httpStatus }) => [
+                attempt,
+                httpStatus,
+            ]),
+        ).toEqual(
+            Array.from({ length: successAttempt }, (_, index) => [
+                index + 1,
+                index + 1 === successAttempt ? 200 : 503,
+            ]),
+        );
+    },
+);
 
 const smallProject = () =>
     projectInput(
